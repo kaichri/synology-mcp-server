@@ -21,23 +21,52 @@ from oauth_config import OAuthConfig
 from oauth_server import OAuthService
 
 
+WRITE_TOOLS = frozenset({
+    "openclaw_cron_add",
+    "openclaw_cron_update",
+    "openclaw_cron_remove",
+    "openclaw_cron_run",
+})
+
+
 class ToolSecurityMetadata:
-    """SDK context middleware returns wire dictionaries, including tool extensions."""
+    """SDK context middleware returns wire dictionaries and enforces per-tool OAuth scopes."""
     async def __call__(self, ctx, call_next):
+        oauth = ctx.request.scope.get("mcp_external_oauth") if ctx.request is not None else None
+        if oauth is not None and ctx.method == "tools/call":
+            tool_name = ctx.params.get("name") if isinstance(ctx.params, dict) else getattr(ctx.params, "name", None)
+            scopes = ctx.request.scope.get("mcp_oauth_scopes") or set()
+            if tool_name in WRITE_TOOLS and "mcp:write" not in scopes:
+                description = "mcp:write scope is required"
+                challenge = auth_challenge(oauth.config, "insufficient_scope", description, scope="mcp:write")
+                result = CallToolResult(
+                    content=[TextContent(type="text", text=description)],
+                    is_error=True,
+                    meta={"mcp/www_authenticate": [challenge]},
+                )
+                return result.model_dump(by_alias=True, exclude_none=True)
         result = await call_next(ctx)
         if ctx.method == "tools/list" and isinstance(result, dict) and "tools" in result:
-            external = ctx.request is not None and ctx.request.scope.get("mcp_external_oauth") is not None
-            schemes = [{"type": "oauth2", "scopes": ["mcp:read"]}] if external else [{"type": "noauth"}]
-            return {**result, "tools": [
-                {**tool, "securitySchemes": schemes,
-                 "_meta": {**tool.get("_meta", {}), "securitySchemes": schemes}}
-                for tool in result["tools"]]}
+            external = oauth is not None
+            tools = []
+            for tool in result["tools"]:
+                if external:
+                    req_scope = "mcp:write" if tool.get("name") in WRITE_TOOLS else "mcp:read"
+                    schemes = [{"type": "oauth2", "scopes": [req_scope]}]
+                else:
+                    schemes = [{"type": "noauth"}]
+                tools.append({
+                    **tool,
+                    "securitySchemes": schemes,
+                    "_meta": {**tool.get("_meta", {}), "securitySchemes": schemes},
+                })
+            return {**result, "tools": tools}
         return result
 
 
-def auth_challenge(config, error=None, description=None):
+def auth_challenge(config, error=None, description=None, scope="mcp:read"):
     value = ('Bearer resource_metadata="' + config.public_base_url
-             + '/.well-known/oauth-protected-resource", scope="mcp:read"')
+             + f'/.well-known/oauth-protected-resource", scope="{scope}"')
     if error:
         value += f', error="{error}"'
     if description:
@@ -81,6 +110,7 @@ class ExternalAuthorization:
         auth_headers = [value.decode("latin-1") for key, value in scope["headers"] if key == b"authorization"]
         valid, insufficient, error = False, False, None
         legacy_used = False
+        token_scopes = set()
         if len(auth_headers) == 1:
             parts = auth_headers[0].split()
             if len(parts) == 2 and parts[0].lower() == "bearer" and len(parts[1]) <= 8192:
@@ -90,10 +120,12 @@ class ExternalAuthorization:
                 if self.oauth.config.allow_legacy_token and legacy and secrets.compare_digest(token.encode(), legacy.encode()):
                     valid = True
                     legacy_used = True
+                    token_scopes = {"mcp:read"}
                 else:
                     try:
                         claims = await run_in_threadpool(self.oauth.verify_access, token)
-                        insufficient = "mcp:read" not in claims["scope"].split()
+                        token_scopes = set(claims["scope"].split())
+                        insufficient = "mcp:read" not in token_scopes
                         valid = not insufficient
                     except (jwt.InvalidTokenError, ValueError, TypeError):
                         error = "invalid_token"
@@ -123,6 +155,7 @@ class ExternalAuthorization:
         scope = dict(scope)
         # Not a header: cannot be selected by the client or the reverse proxy.
         scope["mcp_external_oauth"] = self.oauth
+        scope["mcp_oauth_scopes"] = token_scopes
         if legacy_used:
             # Existing mcp_dart clients also use the legacy token over the Internet.
             scope["headers"] = _clamp_protocol_headers(scope["headers"])
@@ -227,6 +260,11 @@ async def serve(mcp):
             try:
                 from exa_provider import close_shared_clients
                 await close_shared_clients()
+            except Exception:
+                pass
+            try:
+                from openclaw_client import close_shared_clients as close_openclaw_clients
+                await close_openclaw_clients()
             except Exception:
                 pass
             oauth.store.close()

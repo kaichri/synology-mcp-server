@@ -389,5 +389,343 @@
       "type": "object"
     },
     "outputSchema": null
+  },
+  "openclaw_status": {
+    "inputSchema": {
+      "properties": {},
+      "title": "openclaw_statusArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_agents_list": {
+    "inputSchema": {
+      "properties": {},
+      "title": "openclaw_agents_listArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_cron_list": {
+    "inputSchema": {
+      "properties": {
+        "include_disabled": {
+          "default": true,
+          "title": "Include Disabled",
+          "type": "boolean"
+        },
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent Id"
+        },
+        "query": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Query"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enabled"
+        },
+        "limit": {
+          "default": 50,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "title": "openclaw_cron_listArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_cron_get": {
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "title": "openclaw_cron_getArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_cron_runs": {
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        }
+      },
+      "title": "openclaw_cron_runsArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_cron_add": {
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "schedule": {
+          "additionalProperties": true,
+          "title": "Schedule",
+          "type": "object"
+        },
+        "payload": {
+          "additionalProperties": true,
+          "title": "Payload",
+          "type": "object"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "session_target": {
+          "default": "isolated",
+          "title": "Session Target",
+          "type": "string"
+        },
+        "wake_mode": {
+          "default": "now",
+          "title": "Wake Mode",
+          "type": "string"
+        },
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent Id"
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delivery"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "delete_after_run": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delete After Run"
+        },
+        "declaration_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Declaration Key"
+        },
+        "failure_alert": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Failure Alert"
+        }
+      },
+      "required": [
+        "name",
+        "schedule",
+        "payload"
+      ],
+      "title": "openclaw_cron_addArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_cron_update": {
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "patch": {
+          "additionalProperties": true,
+          "title": "Patch",
+          "type": "object"
+        },
+        "expected_config_revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Config Revision"
+        }
+      },
+      "required": [
+        "job_id",
+        "patch"
+      ],
+      "title": "openclaw_cron_updateArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_cron_remove": {
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "title": "openclaw_cron_removeArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_cron_run": {
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "mode": {
+          "default": "force",
+          "title": "Mode",
+          "type": "string"
+        },
+        "wait_timeout_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wait Timeout Ms"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "title": "openclaw_cron_runArguments",
+      "type": "object"
+    },
+    "outputSchema": null
   }
 }

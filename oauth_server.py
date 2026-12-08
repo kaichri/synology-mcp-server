@@ -371,7 +371,7 @@ class OAuthService(AuthorizationServer):
         scope = req.scope or "mcp:read"
         escape = html.escape
         labels = {"mcp:read": "MCP-Tools zum Lesen und Abrufen verwenden",
-                  "mcp:write": "Schreibzugriff (derzeit keine Schreibtools vorhanden)",
+                  "mcp:write": "Schreibzugriff auf OpenClaw-Cron-Jobs (Erstellen, Ändern, Ausführen, Löschen)",
                   "offline_access": "Verbindung ohne erneute Anmeldung automatisch erneuern"}
         permissions = "".join("<li>" + escape(labels[s]) + "</li>" for s in scope.split()
                               if s != "offline_access")

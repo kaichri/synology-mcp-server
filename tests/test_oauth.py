@@ -13,7 +13,7 @@ import jwt
 import pytest
 from starlette.testclient import TestClient
 
-from listeners import create_apps
+from listeners import WRITE_TOOLS, create_apps
 from oauth_config import OAuthConfig
 from oauth_server import COOKIE, OAuthService
 from oauth_store import digest
@@ -146,9 +146,10 @@ def test_all_exposed_tools_have_explicit_boolean_annotations(apps, listener):
         hints = tool["annotations"]
         for name in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
             assert name in hints and type(hints[name]) is bool, (tool["name"], name)
-        assert hints["readOnlyHint"] is True
-        assert hints["destructiveHint"] is False
-        assert hints["idempotentHint"] is True
+        is_write = tool["name"] in WRITE_TOOLS
+        assert hints["readOnlyHint"] is (not is_write)
+        assert hints["destructiveHint"] is (tool["name"] == "openclaw_cron_remove")
+        assert hints["idempotentHint"] is (not is_write)
         assert hints["openWorldHint"] is (tool["name"] != "current_time")
 
 
@@ -223,7 +224,8 @@ def test_full_oauth_flow_identical_tools_and_call(apps):
         assert tool["_meta"]["securitySchemes"] == [{"type": "noauth"}]
         assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"]
     for tool in public_tools:
-        assert tool["_meta"]["securitySchemes"] == [{"type": "oauth2", "scopes": ["mcp:read"]}]
+        expected_scope = "mcp:write" if tool["name"] in WRITE_TOOLS else "mcp:read"
+        assert tool["_meta"]["securitySchemes"] == [{"type": "oauth2", "scopes": [expected_scope]}]
         assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"]
     assert [{k: v for k, v in t.items() if k not in ("_meta", "securitySchemes")} for t in lan_tools] == [
         {k: v for k, v in t.items() if k not in ("_meta", "securitySchemes")} for t in public_tools]
@@ -231,9 +233,10 @@ def test_full_oauth_flow_identical_tools_and_call(apps):
     actual = {t["name"]: {k: t.get(k) for k in ["inputSchema", "outputSchema"]} for t in lan_tools}
     assert actual == expected
     for tool in lan_tools:
-        assert tool["annotations"]["readOnlyHint"] is True
-        assert tool["annotations"]["destructiveHint"] is False
-        assert tool["annotations"]["idempotentHint"] is True
+        is_write = tool["name"] in WRITE_TOOLS
+        assert tool["annotations"]["readOnlyHint"] is (not is_write)
+        assert tool["annotations"]["destructiveHint"] is (tool["name"] == "openclaw_cron_remove")
+        assert tool["annotations"]["idempotentHint"] is (not is_write)
     for client, headers in [(lan, lan_headers), (public, public_headers)]:
         result = rpc_response(client.post("/mcp", json={"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                                        "params": {"name": "current_time", "arguments": {}}}, headers=headers))

@@ -1188,6 +1188,137 @@ async def x_search_user(username: str, query: str, limit: int = 20, refresh: boo
     return await call_provider("search", query=query, limit=limit, from_user=username, refresh=refresh)
 
 
+# ============================================================
+# OPENCLAW (admin-http-rpc over private LAN/Docker)
+# ============================================================
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def openclaw_status() -> dict:
+    """Read OpenClaw Gateway health, runtime status, cron scheduler status, and local write/delivery policy."""
+    from openclaw_client import call_openclaw
+    return await call_openclaw("status")
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def openclaw_agents_list() -> dict:
+    """List configured OpenClaw agents and any server-side agent allowlist."""
+    from openclaw_client import call_openclaw
+    return await call_openclaw("agents_list")
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def openclaw_cron_list(
+    include_disabled: bool = True,
+    agent_id: str | None = None,
+    query: str | None = None,
+    enabled: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    """List OpenClaw cron jobs with optional filtering and pagination."""
+    from openclaw_client import call_openclaw
+    return await call_openclaw(
+        "cron_list",
+        include_disabled=include_disabled,
+        agent_id=agent_id,
+        query=query,
+        enabled=enabled,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def openclaw_cron_get(job_id: str) -> dict:
+    """Read one OpenClaw cron job definition and current configRevision by job_id."""
+    from openclaw_client import call_openclaw
+    return await call_openclaw("cron_get", job_id=job_id)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def openclaw_cron_runs(
+    job_id: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+    status: str | None = None,
+) -> dict:
+    """Read OpenClaw cron execution history for one job_id or across all jobs."""
+    from openclaw_client import call_openclaw
+    return await call_openclaw("cron_runs", job_id=job_id, limit=limit, offset=offset, status=status)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+async def openclaw_cron_add(
+    name: str,
+    schedule: dict,
+    payload: dict,
+    enabled: bool = True,
+    session_target: str = "isolated",
+    wake_mode: str = "now",
+    agent_id: str | None = None,
+    delivery: dict | None = None,
+    description: str | None = None,
+    delete_after_run: bool | None = None,
+    declaration_key: str | None = None,
+    failure_alert: dict | bool | None = None,
+) -> dict:
+    """Create or converge an OpenClaw cron job (requires mcp:write and OPENCLAW_ALLOW_WRITE=true).
+
+    Only schedule kinds at/every/cron and payload kinds agentTurn/systemEvent are allowed.
+    External delivery is restricted to authorized Telegram chat IDs; omitted delivery defaults to mode='none'.
+    """
+    from openclaw_client import call_openclaw
+    return await call_openclaw(
+        "cron_add",
+        name=name,
+        schedule=schedule,
+        payload=payload,
+        enabled=enabled,
+        session_target=session_target,
+        wake_mode=wake_mode,
+        agent_id=agent_id,
+        delivery=delivery,
+        description=description,
+        delete_after_run=delete_after_run,
+        declaration_key=declaration_key,
+        failure_alert=failure_alert,
+    )
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+async def openclaw_cron_update(
+    job_id: str,
+    patch: dict,
+    expected_config_revision: str | None = None,
+) -> dict:
+    """Update an OpenClaw cron job after validating the resulting full job definition (requires mcp:write)."""
+    from openclaw_client import call_openclaw
+    return await call_openclaw(
+        "cron_update",
+        job_id=job_id,
+        patch=patch,
+        expected_config_revision=expected_config_revision,
+    )
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True))
+async def openclaw_cron_remove(job_id: str) -> dict:
+    """Delete an OpenClaw cron job by explicit job_id (requires mcp:write)."""
+    from openclaw_client import call_openclaw
+    return await call_openclaw("cron_remove", job_id=job_id)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+async def openclaw_cron_run(
+    job_id: str,
+    mode: str = "force",
+    wait_timeout_ms: int | None = None,
+) -> dict:
+    """Trigger an OpenClaw cron job after validating its stored definition against security policies (requires mcp:write)."""
+    from openclaw_client import call_openclaw
+    return await call_openclaw("cron_run", job_id=job_id, mode=mode, wait_timeout_ms=wait_timeout_ms)
+
+
 if __name__ == "__main__":
     from listeners import main
     main(mcp)
