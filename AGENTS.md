@@ -1,0 +1,31 @@
+# Repository Agent Instructions (`synology-mcp-server`)
+
+Concise project-specific engineering conventions for coding agents working in this repository.
+
+## Architecture & Integration Principles
+
+- **Prefer native existing interfaces over custom implementations:** Before building a custom client or sidecar, check what the target service already ships in the deployed version.
+- **Keep CK MCP as the central integration point:** Avoid extra MCP servers, external relay services, SSH/Docker-exec bridges, or direct database/JSON file manipulation.
+- **OpenClaw integration (`v2026.10.8`):**
+  - Do **not** upgrade OpenClaw solely for the official MCP Relay (high migration/DSM-kernel risk, unnecessary for cron administration).
+  - Prefer the bundled **`admin-http-rpc`** plugin (`POST /api/v1/admin/rpc` via existing `httpx`) over a custom WebSocket RPC client unless WebSocket-only methods are explicitly requested.
+  - Keep OpenClaw optional (`OPENCLAW_URL` / `OPENCLAW_GATEWAY_TOKEN` unset must never break server startup or other MCP tools).
+  - See [docs/openclaw-integration.md](docs/openclaw-integration.md) for the full ADR, RPC allowlist, security model, and remaining hardening items.
+
+## Security & Public Repository Hygiene
+
+- **Never commit real deployment details or secrets:** Keep real NAS IPs, hostnames, SSH ports, usernames, Telegram chat IDs, job IDs, API keys, gateway tokens, and Argon2id hashes strictly in ignored local files (`.env`, `config.env`, `secrets/`) or machine-local agent docs. Use generic placeholders (`mcp.example.com`, `<NAS_LAN_IP>`) in tracked files.
+- **Preserve OAuth & scope boundaries:** External write tools must enforce `mcp:write` server-side in `listeners.py` (in addition to `OPENCLAW_ALLOW_WRITE`). Legacy static bearer tokens remain read-only.
+- **Never commit or delete untracked personal files** present in the local workspace root.
+
+## OAuth & Network Troubleshooting Heuristics
+
+- **Check TCP and HTTPS reachability before debugging OAuth or MCP:** If MCP read calls from ChatGPT succeed while browser-based OAuth authorization from the local LAN times out, suspect **NAT-Loopback / Split-DNS** first rather than OAuth, Reverse Proxy, or MCP bugs.
+- **HTTP 404 on `/` is a positive reachability signal:** During `curl --resolve <host>:443:<lan-ip> https://<host>/` tests, an HTTP 404 from nginx proves working TLS and reverse-proxy routing (only `/mcp`, `/oauth/*`, and `/.well-known/*` exist).
+- **Known local workaround:** A temporary `hosts`-file entry mapping the public hostname to the NAS LAN IP unblocks LAN browser OAuth; Split-DNS is the recommended permanent fix. See [docs/openclaw-integration.md](docs/openclaw-integration.md#5-oauth-browser-troubleshooting-nat-loopback--split-dns).
+- **After deploying new tools or scopes:** Remind the user to refresh Tool Discovery / reconnect the MCP connector in ChatGPT so new tools and `mcp:write` consent take effect.
+
+## Verification
+
+- Run the full offline test suite (`python -m pytest -q`) before committing; keep `tests/tool_schemas.json` synchronized with all exposed MCP tools.
+- Pure documentation commits do not require redeploying the Synology container.

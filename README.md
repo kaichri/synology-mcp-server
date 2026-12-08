@@ -312,6 +312,8 @@ Expected flow:
 
 Published issuer metadata currently enables the stable callback `https://chatgpt.com/connector_platform_oauth_redirect`. The actual client metadata document is authoritative. LAN clients and existing static Internet token clients remain usable in parallel.
 
+After deploying new tools or scopes (such as `mcp:write` for OpenClaw cron writes), reconnect the connector in ChatGPT to refresh Tool Discovery and OAuth consent. If browser-based OAuth from your local LAN times out while MCP read calls continue working, check for a **NAT-Loopback / Split-DNS** issue before debugging OAuth or the reverse proxy — see [OpenClaw integration & OAuth networking troubleshooting](docs/openclaw-integration.md#5-oauth-browser-troubleshooting-nat-loopback--split-dns).
+
 ## curl tests
 
 The server uses **Streamable HTTP with sessions and SSE**. A plain GET to `/mcp` without an MCP session is not a complete functional test and may return a transport error. Use POST `initialize` instead. These examples use Bash; on Windows use `curl.exe` and appropriate shell quoting. Replace `<NAS_LAN_IP>` and the example public hostname before running requests.
@@ -503,6 +505,16 @@ Exa contents, about 1 GiB browser RAM, and no demonstrated general-content benef
 X remains a separate possible future browser integration. No production browser
 dependency was added. See [Exa implementation and verification](docs/exa-provider-verification.md)
 and the historical [browser PoC report](docs/web-browser-architecture.md).
+
+## OpenClaw integration
+
+An optional, slim HTTP client ([`openclaw_client.py`](openclaw_client.py)) integrates with a private OpenClaw instance (`v2026.10.8`) via OpenClaw's bundled **`admin-http-rpc`** plugin (`POST /api/v1/admin/rpc`) using the existing `httpx` dependency (no new Python packages, no WebSocket client, no device pairing, no OpenClaw upgrade).
+
+- **Read tools (`mcp:read`):** `openclaw_status`, `openclaw_agents_list`, `openclaw_cron_list`, `openclaw_cron_get`, `openclaw_cron_runs`.
+- **Write tools (`mcp:write` + `OPENCLAW_ALLOW_WRITE=true`):** `openclaw_cron_add`, `openclaw_cron_update`, `openclaw_cron_remove`, `openclaw_cron_run`.
+- **Configuration:** Set optional `OPENCLAW_URL`, `OPENCLAW_GATEWAY_TOKEN` (or `*_FILE`), `OPENCLAW_ALLOW_WRITE`, `OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS`, and `OPENCLAW_ALLOWED_AGENTS` in ignored `config.env`. When unset or unreachable, all other MCP tools continue operating normally.
+
+See [OpenClaw integration architecture, security, and OAuth NAT-loopback troubleshooting](docs/openclaw-integration.md) for full details.
 
 ## Specifications and deployment limits
 
