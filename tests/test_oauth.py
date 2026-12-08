@@ -150,7 +150,12 @@ def test_all_exposed_tools_have_explicit_boolean_annotations(apps, listener):
         assert hints["readOnlyHint"] is (not is_write)
         assert hints["destructiveHint"] is (tool["name"] == "openclaw_cron_remove")
         assert hints["idempotentHint"] is (not is_write)
-        assert hints["openWorldHint"] is (tool["name"] != "current_time")
+        assert hints["openWorldHint"] is (tool["name"] not in {
+            "current_time",
+            "openclaw_resources_list",
+            "openclaw_resource_get",
+            "openclaw_resource_update",
+        })
 
 
 def test_lan_without_auth_and_external_requires_auth(apps):

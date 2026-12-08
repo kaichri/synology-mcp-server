@@ -1319,6 +1319,58 @@ async def openclaw_cron_run(
     return await call_openclaw("cron_run", job_id=job_id, mode=mode, wait_timeout_ms=wait_timeout_ms)
 
 
+# ============================================================
+# OPENCLAW GENERIC RESOURCES (server-side registered IDs only)
+# ============================================================
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+async def openclaw_resources_list(
+    kind: str | None = None,
+    job: str | None = None,
+) -> dict:
+    """List server-side registered OpenClaw job resources with type, jobs, access flags, revision, and status metadata."""
+    from openclaw_resources import list_resources
+    return await asyncio.to_thread(list_resources, kind=kind, job=job)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+async def openclaw_resource_get(
+    resource_id: str,
+    metadata_only: bool = False,
+    include_schema: bool = False,
+) -> dict:
+    """Read one server-side registered OpenClaw resource (config, source, or status) by stable resource_id."""
+    from openclaw_resources import get_resource
+    return await asyncio.to_thread(
+        get_resource,
+        resource_id=resource_id,
+        metadata_only=metadata_only,
+        include_schema=include_schema,
+    )
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
+async def openclaw_resource_update(
+    resource_id: str,
+    expected_revision: str,
+    content: dict | list,
+    dry_run: bool = False,
+) -> dict:
+    """Validate and atomically update a writable OpenClaw JSON configuration resource (requires mcp:write and OPENCLAW_ALLOW_RESOURCE_WRITE=true).
+
+    Requires expected_revision from openclaw_resource_get for optimistic concurrency control.
+    Set dry_run=true to validate and preview the resulting revision without writing.
+    """
+    from openclaw_resources import update_resource
+    return await asyncio.to_thread(
+        update_resource,
+        resource_id=resource_id,
+        expected_revision=expected_revision,
+        content=content,
+        dry_run=dry_run,
+    )
+
+
 if __name__ == "__main__":
     from listeners import main
     main(mcp)

@@ -727,5 +727,104 @@
       "type": "object"
     },
     "outputSchema": null
+  },
+  "openclaw_resources_list": {
+    "inputSchema": {
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "job": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job"
+        }
+      },
+      "title": "openclaw_resources_listArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_resource_get": {
+    "inputSchema": {
+      "properties": {
+        "resource_id": {
+          "title": "Resource Id",
+          "type": "string"
+        },
+        "metadata_only": {
+          "default": false,
+          "title": "Metadata Only",
+          "type": "boolean"
+        },
+        "include_schema": {
+          "default": false,
+          "title": "Include Schema",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "resource_id"
+      ],
+      "title": "openclaw_resource_getArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_resource_update": {
+    "inputSchema": {
+      "properties": {
+        "resource_id": {
+          "title": "Resource Id",
+          "type": "string"
+        },
+        "expected_revision": {
+          "title": "Expected Revision",
+          "type": "string"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "items": {},
+              "type": "array"
+            }
+          ],
+          "title": "Content"
+        },
+        "dry_run": {
+          "default": false,
+          "title": "Dry Run",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "resource_id",
+        "expected_revision",
+        "content"
+      ],
+      "title": "openclaw_resource_updateArguments",
+      "type": "object"
+    },
+    "outputSchema": null
   }
 }

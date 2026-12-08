@@ -28,6 +28,7 @@ dist/
 
 # Environment variables and local credentials
 config.env
+openclaw-resources.json
 .env
 .env.*
 secrets/

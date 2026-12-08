@@ -26,6 +26,7 @@ WRITE_TOOLS = frozenset({
     "openclaw_cron_update",
     "openclaw_cron_remove",
     "openclaw_cron_run",
+    "openclaw_resource_update",
 })
 
 
