@@ -50,6 +50,8 @@ REVISION_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 TICKER_RE = re.compile(r"^[A-Za-z0-9._^=%-]{1,24}$")
 COINGECKO_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+TELEGRAM_SUPERGROUP_ID_RE = re.compile(r"^-100\d{5,20}$")
+TELEGRAM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
 DEFAULT_MAX_BYTES = 131_072  # 128 KiB
 MAX_ALLOWED_BYTES = 524_288  # 512 KiB hard ceiling
 DEFAULT_MAX_DEPTH = 12
@@ -490,8 +492,74 @@ def _semantic_validate_market_monitor_v1(content: Any) -> None:
             seen_isins.add(isin)
 
 
+def _semantic_validate_telegram_topics_v1(content: Any) -> None:
+    """Resource-specific semantic invariants for telegram-topics.config.
+
+    Security boundary: a resource update can NEVER authorize a new Telegram group.
+    Every group.chatId must already be present in OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS.
+    """
+    if not isinstance(content, dict) or content.get("schemaVersion") != 1:
+        raise ResourceError("validation_error", "Telegram topics config must be an object with schemaVersion=1.")
+    groups = content.get("groups")
+    if not isinstance(groups, list) or not groups:
+        raise ResourceError("validation_error", "Telegram topics config must contain a non-empty 'groups' list.")
+
+    raw_allowed = os.getenv("OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS", "")
+    allowed_chat_ids = {item.strip().removeprefix("telegram:") for item in raw_allowed.split(",") if item.strip()}
+
+    seen_group_ids: set[str] = set()
+    seen_chat_ids: set[str] = set()
+    seen_topic_ids: set[str] = set()
+    for g_idx, group in enumerate(groups):
+        if not isinstance(group, dict):
+            raise ResourceError("validation_error", f"groups[{g_idx}] must be an object.")
+        gid = group.get("id")
+        chat_id = group.get("chatId")
+        if not isinstance(gid, str) or not TELEGRAM_SLUG_RE.fullmatch(gid):
+            raise ResourceError("validation_error", f"groups[{g_idx}] has invalid id.")
+        if gid in seen_group_ids:
+            raise ResourceError("validation_error", f"Duplicate group id '{gid}'.")
+        seen_group_ids.add(gid)
+
+        if not isinstance(chat_id, str) or not TELEGRAM_SUPERGROUP_ID_RE.fullmatch(chat_id):
+            raise ResourceError("validation_error", f"groups[{g_idx}] ('{gid}'): chatId must be a valid negative supergroup ID (-100...).")
+        if chat_id in seen_chat_ids:
+            raise ResourceError("validation_error", f"Duplicate group chatId '{chat_id}'.")
+        seen_chat_ids.add(chat_id)
+
+        if not allowed_chat_ids or chat_id not in allowed_chat_ids:
+            raise ResourceError(
+                "group_not_authorized",
+                f"Group '{gid}' chatId is not in the admin-controlled OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS allowlist.",
+            )
+
+        topics = group.get("topics")
+        if not isinstance(topics, list) or not topics:
+            raise ResourceError("validation_error", f"groups[{g_idx}] ('{gid}') must contain a non-empty 'topics' list.")
+        seen_threads: set[int] = set()
+        for t_idx, topic in enumerate(topics):
+            if not isinstance(topic, dict):
+                raise ResourceError("validation_error", f"groups[{g_idx}].topics[{t_idx}] must be an object.")
+            tid_slug = topic.get("id")
+            thread_id = topic.get("threadId")
+            is_general = bool(topic.get("isGeneral", False))
+            if not isinstance(tid_slug, str) or not TELEGRAM_SLUG_RE.fullmatch(tid_slug):
+                raise ResourceError("validation_error", f"groups[{g_idx}].topics[{t_idx}] has invalid id.")
+            if tid_slug in seen_topic_ids:
+                raise ResourceError("validation_error", f"Duplicate topic id '{tid_slug}'.")
+            seen_topic_ids.add(tid_slug)
+            if type(thread_id) is not int or not 1 <= thread_id <= 2_147_483_647:
+                raise ResourceError("validation_error", f"Topic '{tid_slug}' threadId must be a positive integer.")
+            if is_general and thread_id != 1:
+                raise ResourceError("validation_error", f"Topic '{tid_slug}' marked isGeneral=true must use threadId=1.")
+            if thread_id in seen_threads:
+                raise ResourceError("validation_error", f"Duplicate threadId {thread_id} in group '{gid}'.")
+            seen_threads.add(thread_id)
+
+
 SEMANTIC_VALIDATORS = {
     "market-monitor-v1": _semantic_validate_market_monitor_v1,
+    "telegram-topics-v1": _semantic_validate_telegram_topics_v1,
 }
 
 

@@ -343,6 +343,125 @@
           }
         }
       }
+    },
+    {
+      "id": "telegram-topics.config",
+      "name": "Telegram Forum Topics Registry",
+      "description": "Declarative registry of logical Telegram forum topic delivery targets inside admin-authorized supergroups.",
+      "kind": "config",
+      "jobs": [
+        "Market Monitor",
+        "Crypto Monitor",
+        "Stock Watchlist",
+        "Market News",
+        "Weather",
+        "YouTube Monitor"
+      ],
+      "path": "/openclaw-job-configs/telegram-topics.json",
+      "readable": true,
+      "writable": true,
+      "maxBytes": 32768,
+      "semanticValidator": "telegram-topics-v1",
+      "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "groups"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "groups": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "x-uniqueBy": [
+              "id",
+              "chatId"
+            ],
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "name",
+                "chatId",
+                "enabled",
+                "topics"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]{1,47}$"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "chatId": {
+                  "type": "string",
+                  "pattern": "^-100[0-9]{5,20}$"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "topics": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "x-uniqueBy": [
+                    "id",
+                    "threadId"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "name",
+                      "threadId",
+                      "enabled"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9][a-z0-9_-]{1,47}$"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120
+                      },
+                      "threadId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "isGeneral": {
+                        "type": "boolean"
+                      },
+                      "description": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "maxLength": 200
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

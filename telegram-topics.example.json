@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "groups": [
+    {
+      "id": "openclaw",
+      "name": "OpenClaw",
+      "chatId": "-1001234567890",
+      "enabled": true,
+      "topics": [
+        {
+          "id": "general",
+          "name": "Allgemein",
+          "threadId": 1,
+          "enabled": true,
+          "isGeneral": true,
+          "description": "General assistant and ad-hoc questions"
+        },
+        {
+          "id": "portfolio",
+          "name": "Portfolio",
+          "threadId": 2,
+          "enabled": true,
+          "isGeneral": false,
+          "description": "Market monitor alerts and closing-price checks"
+        },
+        {
+          "id": "crypto",
+          "name": "Crypto",
+          "threadId": 3,
+          "enabled": true,
+          "isGeneral": false,
+          "description": "Crypto price alerts"
+        },
+        {
+          "id": "stock-watchlist",
+          "name": "Stock Watchlist",
+          "threadId": 4,
+          "enabled": true,
+          "isGeneral": false,
+          "description": "Individual buy-target stock alerts"
+        },
+        {
+          "id": "market-news",
+          "name": "Markt-News",
+          "threadId": 5,
+          "enabled": true,
+          "isGeneral": false,
+          "description": "Financial and global news digests"
+        },
+        {
+          "id": "weather",
+          "name": "Wetter Wien",
+          "threadId": 6,
+          "enabled": true,
+          "isGeneral": false,
+          "description": "Daily weather forecast"
+        },
+        {
+          "id": "youtube",
+          "name": "YouTube",
+          "threadId": 7,
+          "enabled": true,
+          "isGeneral": false,
+          "description": "YouTube upload monitor"
+        },
+        {
+          "id": "system",
+          "name": "System",
+          "threadId": 8,
+          "enabled": true,
+          "isGeneral": false,
+          "description": "Operational monitoring and error notices"
+        }
+      ]
+    }
+  ]
+}

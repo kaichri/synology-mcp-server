@@ -50,6 +50,10 @@ FORBIDDEN_TOOLS_ALLOW = frozenset({
     "apply_patch", "sessions_spawn", "sessions_send", "cron", "gateway", "nodes",
 })
 JOB_ID_RE = re.compile(r"^[^/\\\x00-\x1f]{1,200}$")
+TELEGRAM_PRIVATE_CHAT_RE = re.compile(r"^\d{5,20}$")
+TELEGRAM_SUPERGROUP_RE = re.compile(r"^-100\d{5,20}$")
+TELEGRAM_TOPIC_ADDRESS_RE = re.compile(r"^(?:telegram:)?(-100\d{5,20}):topic:(\d{1,10})$")
+TELEGRAM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
 IANA_TZ_RE = re.compile(r"^(?:UTC|GMT|Etc/GMT(?:[+-]\d{1,2})?|[A-Za-z_]+(?:/[A-Za-z0-9_+-]+){1,2})$")
 _AVAILABLE_TZS = available_timezones()
 DECLARATION_KEY_RE = re.compile(r"^\S.{0,199}$")
@@ -161,6 +165,75 @@ def _normalize_private_rpc_url(raw_url: str) -> str:
 
 
 @dataclass(frozen=True)
+class TelegramTopicEntry:
+    id: str
+    name: str
+    group_id: str
+    group_name: str
+    chat_id: str
+    thread_id: int
+    enabled: bool
+    is_general: bool = False
+
+    @property
+    def canonical_to(self) -> str:
+        return f"{self.chat_id}:topic:{self.thread_id}"
+
+
+@dataclass(frozen=True)
+class TelegramTopicsRegistry:
+    by_id: dict[str, TelegramTopicEntry] = field(default_factory=dict)
+    by_chat_thread: dict[tuple[str, int], TelegramTopicEntry] = field(default_factory=dict)
+    configured: bool = False
+
+    @classmethod
+    def from_file(cls, path_str: str) -> "TelegramTopicsRegistry":
+        if not path_str:
+            return cls()
+        p = Path(path_str)
+        if not p.is_file() or p.is_symlink():
+            return cls()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise OpenClawError("OPENCLAW_CONFIG_ERROR", f"Failed to parse OPENCLAW_TELEGRAM_TOPICS_FILE: {type(exc).__name__}") from exc
+        if not isinstance(data, dict) or data.get("schemaVersion") != 1 or not isinstance(data.get("groups"), list):
+            raise OpenClawError("OPENCLAW_CONFIG_ERROR", "Invalid telegram-topics registry structure.")
+        by_id: dict[str, TelegramTopicEntry] = {}
+        by_ct: dict[tuple[str, int], TelegramTopicEntry] = {}
+        for g in data["groups"]:
+            if not isinstance(g, dict):
+                continue
+            gid = str(g.get("id") or "").strip()
+            gname = str(g.get("name") or gid).strip()
+            chat_id = str(g.get("chatId") or "").strip()
+            g_enabled = bool(g.get("enabled", True))
+            if not TELEGRAM_SUPERGROUP_RE.fullmatch(chat_id):
+                continue
+            for t in g.get("topics") or []:
+                if not isinstance(t, dict):
+                    continue
+                tid_slug = str(t.get("id") or "").strip()
+                tname = str(t.get("name") or tid_slug).strip()
+                thread_id = t.get("threadId")
+                if not TELEGRAM_SLUG_RE.fullmatch(tid_slug) or type(thread_id) is not int or thread_id < 1:
+                    continue
+                entry = TelegramTopicEntry(
+                    id=tid_slug,
+                    name=tname,
+                    group_id=gid,
+                    group_name=gname,
+                    chat_id=chat_id,
+                    thread_id=thread_id,
+                    enabled=g_enabled and bool(t.get("enabled", True)),
+                    is_general=bool(t.get("isGeneral", False)),
+                )
+                by_id[tid_slug] = entry
+                by_ct[(chat_id, thread_id)] = entry
+        return cls(by_id=by_id, by_chat_thread=by_ct, configured=True)
+
+
+@dataclass(frozen=True)
 class OpenClawConfig:
     rpc_url: str
     token: str = field(repr=False)
@@ -168,6 +241,7 @@ class OpenClawConfig:
     allowed_telegram_chat_ids: frozenset[str] = frozenset()
     allowed_agents: frozenset[str] = frozenset()
     timeout_seconds: float = 20.0
+    telegram_topics: TelegramTopicsRegistry = field(default_factory=TelegramTopicsRegistry)
 
     @classmethod
     def from_env(cls) -> "OpenClawConfig":
@@ -186,13 +260,17 @@ class OpenClawConfig:
                 raise ValueError()
         except ValueError:
             raise OpenClawError("OPENCLAW_CONFIG_ERROR", "OPENCLAW_TIMEOUT_SECONDS must be between 1 and 120.") from None
+        topics_file = os.getenv("OPENCLAW_TELEGRAM_TOPICS_FILE", "").strip()
         return cls(
             rpc_url=_normalize_private_rpc_url(raw_url),
             token=token,
             allow_write=_bool_env("OPENCLAW_ALLOW_WRITE", False),
-            allowed_telegram_chat_ids=_csv_env("OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS"),
+            allowed_telegram_chat_ids=frozenset(
+                item.removeprefix("telegram:") for item in _csv_env("OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS")
+            ),
             allowed_agents=_csv_env("OPENCLAW_ALLOWED_AGENTS"),
             timeout_seconds=timeout,
+            telegram_topics=TelegramTopicsRegistry.from_file(topics_file),
         )
 
 
@@ -338,7 +416,29 @@ def _validate_payload(payload: Any, *, allow_server_fields: bool = False) -> dic
     return out
 
 
-def _validate_telegram_target(channel: Any, to: Any, config: OpenClawConfig, field_prefix: str) -> tuple[str, str]:
+def _normalize_thread_id(raw_tid: Any, field_name: str) -> int | None:
+    if raw_tid is None:
+        return None
+    if type(raw_tid) is int:
+        if 1 <= raw_tid <= 2_147_483_647:
+            return raw_tid
+        raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", f"{field_name} must be a positive integer.")
+    if isinstance(raw_tid, str) and re.fullmatch(r"\d{1,10}", raw_tid.strip()):
+        val = int(raw_tid.strip())
+        if 1 <= val <= 2_147_483_647:
+            return val
+    raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", f"{field_name} must be a positive integer.")
+
+
+def _validate_telegram_target(
+    channel: Any,
+    to: Any,
+    config: OpenClawConfig,
+    field_prefix: str,
+    *,
+    thread_id: Any = None,
+    logical_target: Any = None,
+) -> tuple[str, str]:
     if not config.allowed_telegram_chat_ids:
         raise OpenClawError(
             "OPENCLAW_DELIVERY_DENIED",
@@ -349,13 +449,132 @@ def _validate_telegram_target(channel: Any, to: Any, config: OpenClawConfig, fie
             "OPENCLAW_DELIVERY_DENIED",
             f"Only channel='telegram' is allowed for {field_prefix} (no 'last' or other channels).",
         )
-    target = _check_non_empty_str(to, f"{field_prefix}.to", 128)
-    if target not in config.allowed_telegram_chat_ids:
-        raise OpenClawError(
-            "OPENCLAW_DELIVERY_DENIED",
-            f"Target chat ID is not in OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS ({field_prefix}.to).",
-        )
-    return "telegram", target
+
+    explicit_tid = _normalize_thread_id(thread_id, f"{field_prefix}.threadId")
+    raw_input = logical_target if (logical_target is not None and to is None) else to
+    raw = _check_non_empty_str(raw_input, f"{field_prefix}.to", 128)
+    if any(ord(c) <= 32 for c in raw):
+        raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", f"{field_prefix}.to must not contain whitespace or control characters.")
+
+    # 1. Logical topic ID lookup (e.g. "portfolio" or "topic:portfolio")
+    slug_candidate = raw.removeprefix("topic:")
+    if TELEGRAM_SLUG_RE.fullmatch(slug_candidate) and not slug_candidate.isdigit():
+        if not config.telegram_topics.configured:
+            raise OpenClawError(
+                "OPENCLAW_DELIVERY_DENIED",
+                f"Logical topic '{slug_candidate}' cannot be resolved because OPENCLAW_TELEGRAM_TOPICS_FILE is not configured.",
+            )
+        entry = config.telegram_topics.by_id.get(slug_candidate)
+        if entry is None:
+            raise OpenClawError("OPENCLAW_DELIVERY_DENIED", f"Unknown Telegram topic '{slug_candidate}'.")
+        if not entry.enabled:
+            raise OpenClawError("OPENCLAW_DELIVERY_DENIED", f"Telegram topic '{slug_candidate}' is disabled.")
+        if entry.chat_id not in config.allowed_telegram_chat_ids:
+            raise OpenClawError(
+                "OPENCLAW_DELIVERY_DENIED",
+                f"Group for topic '{slug_candidate}' is not in OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS.",
+            )
+        if explicit_tid is not None and explicit_tid != entry.thread_id:
+            raise OpenClawError(
+                "OPENCLAW_INVALID_ARGUMENT",
+                f"{field_prefix}.threadId conflicts with registered topic '{slug_candidate}'.",
+            )
+        return "telegram", entry.canonical_to
+
+    # 2. Explicit topic address "<chatId>:topic:<threadId>" (or "telegram:<chatId>:topic:<threadId>")
+    m_topic = TELEGRAM_TOPIC_ADDRESS_RE.fullmatch(raw)
+    if m_topic:
+        chat_id = m_topic.group(1)
+        parsed_tid = _normalize_thread_id(m_topic.group(2), f"{field_prefix}.to")
+        assert parsed_tid is not None
+        if explicit_tid is not None and explicit_tid != parsed_tid:
+            raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", f"{field_prefix}.threadId conflicts with topic ID in {field_prefix}.to.")
+        if chat_id not in config.allowed_telegram_chat_ids:
+            raise OpenClawError("OPENCLAW_DELIVERY_DENIED", f"Target supergroup is not in OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS ({field_prefix}.to).")
+        if config.telegram_topics.configured:
+            entry = config.telegram_topics.by_chat_thread.get((chat_id, parsed_tid))
+            if entry is None:
+                raise OpenClawError("OPENCLAW_DELIVERY_DENIED", f"Target topic {parsed_tid} is not registered in telegram-topics.config.")
+            if not entry.enabled:
+                raise OpenClawError("OPENCLAW_DELIVERY_DENIED", f"Target topic '{entry.id}' is disabled.")
+        return "telegram", f"{chat_id}:topic:{parsed_tid}"
+
+    # 3. Bare supergroup ID ("-100..." or "telegram:-100...") with explicit threadId
+    stripped = raw.removeprefix("telegram:")
+    if TELEGRAM_SUPERGROUP_RE.fullmatch(stripped):
+        if stripped not in config.allowed_telegram_chat_ids:
+            raise OpenClawError("OPENCLAW_DELIVERY_DENIED", f"Target supergroup is not in OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS ({field_prefix}.to).")
+        if explicit_tid is None:
+            raise OpenClawError(
+                "OPENCLAW_DELIVERY_DENIED",
+                f"Supergroup delivery ({field_prefix}) requires an explicit topic/threadId (no unrouted group broadcasts).",
+            )
+        if config.telegram_topics.configured:
+            entry = config.telegram_topics.by_chat_thread.get((stripped, explicit_tid))
+            if entry is None:
+                raise OpenClawError("OPENCLAW_DELIVERY_DENIED", f"Target topic {explicit_tid} is not registered in telegram-topics.config.")
+            if not entry.enabled:
+                raise OpenClawError("OPENCLAW_DELIVERY_DENIED", f"Target topic '{entry.id}' is disabled.")
+        return "telegram", f"{stripped}:topic:{explicit_tid}"
+
+    # 4. Legacy private DM chat ID ("<digits>" or "telegram:<digits>")
+    if TELEGRAM_PRIVATE_CHAT_RE.fullmatch(stripped):
+        if explicit_tid is not None:
+            raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", f"Private DM target ({field_prefix}) cannot specify threadId.")
+        if stripped not in config.allowed_telegram_chat_ids:
+            raise OpenClawError("OPENCLAW_DELIVERY_DENIED", f"Target chat ID is not in OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS ({field_prefix}.to).")
+        return "telegram", stripped
+
+    raise OpenClawError(
+        "OPENCLAW_DELIVERY_DENIED",
+        f"Invalid or unauthorized Telegram target format ({field_prefix}.to).",
+    )
+
+
+def _enrich_delivery_metadata(delivery: Any, config: OpenClawConfig) -> Any:
+    """Attach additive, backwards-compatible topic/target metadata to a job's delivery object."""
+    if not isinstance(delivery, dict) or delivery.get("mode") != "announce" or delivery.get("channel") != "telegram":
+        return delivery
+    out = dict(delivery)
+    raw_to = str(delivery.get("to") or "").strip()
+    m_topic = TELEGRAM_TOPIC_ADDRESS_RE.fullmatch(raw_to)
+    if m_topic:
+        chat_id = m_topic.group(1)
+        tid = int(m_topic.group(2))
+        entry = config.telegram_topics.by_chat_thread.get((chat_id, tid))
+        in_allowlist = chat_id in config.allowed_telegram_chat_ids
+        if entry is not None:
+            out["target"] = entry.id
+            out["groupId"] = entry.group_id
+            out["groupName"] = entry.group_name
+            out["topicName"] = entry.name
+            out["threadId"] = entry.thread_id
+            out["targetValid"] = bool(in_allowlist and entry.enabled)
+        else:
+            out["target"] = None
+            out["threadId"] = tid
+            out["targetValid"] = bool(in_allowlist and not config.telegram_topics.configured)
+        return out
+
+    stripped = raw_to.removeprefix("telegram:")
+    if TELEGRAM_PRIVATE_CHAT_RE.fullmatch(stripped):
+        out["target"] = "private-dm"
+        out["targetValid"] = stripped in config.allowed_telegram_chat_ids
+        return out
+
+    out["target"] = None
+    out["targetValid"] = False
+    return out
+
+
+def _enrich_job(job: Any, config: OpenClawConfig) -> Any:
+    if not isinstance(job, dict):
+        return job
+    if isinstance(job.get("delivery"), dict):
+        copy = dict(job)
+        copy["delivery"] = _enrich_delivery_metadata(job["delivery"], config)
+        return copy
+    return job
 
 
 def _validate_delivery(delivery: Any, config: OpenClawConfig, *, allow_server_fields: bool = False) -> dict[str, Any]:
@@ -373,19 +592,23 @@ def _validate_delivery(delivery: Any, config: OpenClawConfig, *, allow_server_fi
         return {"mode": "none"}
     if mode != "announce":
         raise OpenClawError("OPENCLAW_DELIVERY_DENIED", "Only delivery modes 'none' and 'announce' (telegram) are allowed.")
-    allowed_fields = {"mode", "channel", "to", "accountId", "threadId", "bestEffort", "failureDestination"}
+    allowed_fields = {"mode", "channel", "to", "target", "accountId", "threadId", "bestEffort", "failureDestination"}
+    if allow_server_fields:
+        allowed_fields |= {"groupId", "groupName", "topicName", "targetValid"}
     extra = set(delivery) - allowed_fields
     if extra:
         raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", f"Unsupported delivery fields: {sorted(extra)}")
-    channel, target = _validate_telegram_target(delivery.get("channel"), delivery.get("to"), config, "delivery")
+    channel, target = _validate_telegram_target(
+        delivery.get("channel"),
+        delivery.get("to"),
+        config,
+        "delivery",
+        thread_id=delivery.get("threadId"),
+        logical_target=delivery.get("target"),
+    )
     out: dict[str, Any] = {"mode": "announce", "channel": channel, "to": target}
     if delivery.get("accountId") is not None:
         out["accountId"] = _check_non_empty_str(delivery["accountId"], "delivery.accountId", 128)
-    if delivery.get("threadId") is not None:
-        tid = delivery["threadId"]
-        if not isinstance(tid, (str, int)) or isinstance(tid, bool):
-            raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", "delivery.threadId must be a string or integer.")
-        out["threadId"] = tid
     if delivery.get("bestEffort") is not None:
         if type(delivery["bestEffort"]) is not bool:
             raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", "delivery.bestEffort must be a boolean.")
@@ -396,7 +619,14 @@ def _validate_delivery(delivery: Any, config: OpenClawConfig, *, allow_server_fi
             raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", "delivery.failureDestination must be an object.")
         if fd.get("mode") not in (None, "announce"):
             raise OpenClawError("OPENCLAW_DELIVERY_DENIED", "failureDestination webhook mode is not allowed.")
-        f_ch, f_to = _validate_telegram_target(fd.get("channel"), fd.get("to"), config, "delivery.failureDestination")
+        f_ch, f_to = _validate_telegram_target(
+            fd.get("channel"),
+            fd.get("to"),
+            config,
+            "delivery.failureDestination",
+            thread_id=fd.get("threadId"),
+            logical_target=fd.get("target"),
+        )
         out["failureDestination"] = {"mode": "announce", "channel": f_ch, "to": f_to}
     return out
 
@@ -486,6 +716,12 @@ def _merge_job_patch(existing: dict[str, Any], patch: dict[str, Any]) -> dict[st
                 merged["delivery"] = {"mode": "none"}
             elif isinstance(merged.get("delivery"), dict):
                 combined = dict(merged["delivery"])
+                # If patch switches via logical 'target' without explicit 'to', drop old 'to' so target resolves cleanly
+                if "target" in value and value["target"] is not None and "to" not in value:
+                    combined.pop("to", None)
+                    combined.pop("threadId", None)
+                if "to" in value and value["to"] is not None and "target" not in value:
+                    combined.pop("target", None)
                 for d_key, d_val in value.items():
                     if d_val is None:
                         combined.pop(d_key, None)
@@ -619,6 +855,8 @@ class OpenClawClient:
             "write_enabled": self.config.allow_write,
             "allowed_agents": sorted(self.config.allowed_agents),
             "telegram_delivery_configured": bool(self.config.allowed_telegram_chat_ids),
+            "telegram_topics_configured": self.config.telegram_topics.configured,
+            "telegram_topics_count": len(self.config.telegram_topics.by_id),
         }
 
     async def agents_list(self) -> dict[str, Any]:
@@ -654,10 +892,15 @@ class OpenClawClient:
             if enabled not in ALLOWED_ENABLED_FILTERS:
                 raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", "enabled must be 'all', 'enabled', or 'disabled'.")
             params["enabled"] = enabled
-        return {"ok": True, "result": await self.rpc("cron.list", params)}
+        res = await self.rpc("cron.list", params)
+        if isinstance(res, dict) and isinstance(res.get("jobs"), list):
+            res = dict(res)
+            res["jobs"] = [_enrich_job(j, self.config) for j in res["jobs"]]
+        return {"ok": True, "result": res}
 
     async def cron_get(self, job_id: str) -> dict[str, Any]:
-        return {"ok": True, "job": await self.rpc("cron.get", {"id": _check_job_id(job_id)})}
+        job = await self.rpc("cron.get", {"id": _check_job_id(job_id)})
+        return {"ok": True, "job": _enrich_job(job, self.config)}
 
     async def cron_runs(
         self,
@@ -767,10 +1010,16 @@ class OpenClawClient:
             revision = existing["configRevision"]
         merged = _merge_job_patch(existing, patch)
         _validate_full_job(merged, self.config)
-        params: dict[str, Any] = {"id": clean_id, "patch": patch}
+        clean_patch = deepcopy(patch)
+        if "delivery" in clean_patch and isinstance(merged.get("delivery"), dict):
+            clean_patch["delivery"] = _validate_delivery(merged["delivery"], self.config, allow_server_fields=True)
+        if "failureAlert" in clean_patch and merged.get("failureAlert") is not None:
+            clean_patch["failureAlert"] = _validate_failure_alert(merged["failureAlert"], self.config)
+        params: dict[str, Any] = {"id": clean_id, "patch": clean_patch}
         if revision is not None:
             params["expectedConfigRevision"] = revision
-        return {"ok": True, "result": await self.rpc("cron.update", params)}
+        updated = await self.rpc("cron.update", params)
+        return {"ok": True, "result": _enrich_job(updated, self.config)}
 
     async def cron_remove(self, job_id: str) -> dict[str, Any]:
         self._require_write_enabled()
