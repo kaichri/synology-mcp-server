@@ -109,9 +109,9 @@ OpenClaw `v2026.10.8`'s `admin-http-rpc` plugin does **not** expose workspace or
 
 | MCP Tool | Scope | Purpose |
 | --- | --- | --- |
-| `openclaw_resources_list` | `mcp:read` | Lists registered resources (`id`, `kind`, `jobs`, `readable`/`writable`, `revision`, `sizeBytes`, `updatedAt`, `exists`). |
-| `openclaw_resource_get` | `mcp:read` | Reads one registered resource by stable `resource_id` (supports `metadata_only` and `include_schema`). |
-| `openclaw_resource_update` | `mcp:write` + `OPENCLAW_ALLOW_RESOURCE_WRITE=true` | Validates and atomically updates a writable `kind: "config"` JSON resource with mandatory `expected_revision`, `dry_run`, no-op detection, and pre-write backup. |
+| `openclaw_resources_list` | `mcp:read` | Lists registered resources (`ok`, `resources`, `count`, `writeEnabled`, plus per-resource `revision`, `sizeBytes`, `updatedAt`, `exists`). |
+| `openclaw_resource_get` | `mcp:read` | Reads one registered resource by stable `resource_id` (supports `metadata_only` and `include_schema`; returns payload under `data` + `mediaType` — never a root-level `content` key, avoiding ChatGPT's MCP client `"content"` key collision bug that drops responses to `{}`). |
+| `openclaw_resource_update` | `mcp:write` + `OPENCLAW_ALLOW_RESOURCE_WRITE=true` | Validates and atomically updates a writable `kind: "config"` JSON resource with mandatory `expected_revision`, `dry_run`, no-op detection (`ok`, `valid`, `wouldChange`, `currentRevision`, `nextRevision`), and pre-write backup. |
 
 ### Registry, Validation & Concurrency
 

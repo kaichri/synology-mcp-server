@@ -163,24 +163,26 @@ def test_list_and_get_resources(tmp_path, monkeypatch):
 
     # Get full config + schema
     got = ocr.get_resource("market-monitor.config", include_schema=True)
-    assert got["content"]["version"] == 1
-    assert len(got["content"]["assets"]) == 3
-    assert got["contentType"] == "application/json"
+    assert got["ok"] is True
+    assert "content" not in got  # ChatGPT MCP root-level "content" key collision guard
+    assert got["data"]["version"] == 1
+    assert len(got["data"]["assets"]) == 3
+    assert got["mediaType"] == "application/json"
     assert "schema" in got
 
     # Get metadata_only
     meta = ocr.get_resource("market-monitor.config", metadata_only=True)
-    assert "content" not in meta
+    assert "data" not in meta and "content" not in meta
     assert meta["revision"] == got["revision"]
 
     # Get source & status
     src = ocr.get_resource("market-monitor.source")
-    assert src["contentType"] == "text/plain"
-    assert "sample monitor" in src["content"]
+    assert src["mediaType"] == "text/plain"
+    assert "sample monitor" in src["data"]
 
     st = ocr.get_resource("market-monitor.market-status")
-    assert st["contentType"] == "application/json"
-    assert "Microsoft (MSFT)" in st["content"]
+    assert st["mediaType"] == "application/json"
+    assert "Microsoft (MSFT)" in st["data"]
 
     # Unknown / invalid IDs rejected
     assert ocr.get_resource("nonexistent.id")["error"]["code"] == "resource_not_found"
@@ -501,3 +503,210 @@ def test_backup_pruning_keeps_last_five(tmp_path, monkeypatch):
 
     backups = list((env["configs_dir"] / ".backups").glob("market-monitor.config.*.bak.json"))
     assert len(backups) == ocr.MAX_BACKUPS_PER_RESOURCE
+
+
+def _parse_mcp_wire(resp):
+    ct = resp.headers.get("content-type", "")
+    if "text/event-stream" in ct:
+        for line in resp.text.splitlines():
+            if line.startswith("data:"):
+                return json.loads(line[5:].strip())
+    return resp.json()
+
+
+def test_mcp_wire_responses_avoid_root_content_key_and_support_all_resource_types(tmp_path, monkeypatch):
+    """End-to-end wire regression test over the real Starlette external OAuth MCP listener.
+
+    Guards against ChatGPT's MCP client bug where a root-level 'content' key inside
+    the serialized JSON text causes the client to drop the tool payload to '{}'.
+    """
+    from starlette.testclient import TestClient
+    import oauth_config
+
+    yt_file = tmp_path / "scripts" / "youtube-channels.json"
+    missing_file = tmp_path / "scripts" / "missing-status.json"
+    unreadable_file = tmp_path / "scripts" / "unreadable.json"
+
+    extra = [
+        {
+            "id": "youtube-monitor.config",
+            "name": "YouTube Channels",
+            "kind": "config",
+            "jobs": ["YouTube-Videos"],
+            "path": str(yt_file),
+            "readable": True,
+            "writable": False,
+            "maxBytes": 32768,
+        },
+        {
+            "id": "missing.status",
+            "name": "Missing Status",
+            "kind": "status",
+            "jobs": ["Test"],
+            "path": str(missing_file),
+            "readable": True,
+            "writable": False,
+            "maxBytes": 4096,
+        },
+        {
+            "id": "unreadable.config",
+            "name": "Unreadable",
+            "kind": "config",
+            "jobs": ["Test"],
+            "path": str(unreadable_file),
+            "readable": False,
+            "writable": False,
+            "maxBytes": 4096,
+        },
+    ]
+    env = _build_env(tmp_path, monkeypatch, allow_write=True, extra_resources=extra)
+    yt_file.write_text(json.dumps([{"name": "Channel A", "id": "UCwGpHa6rMLjSSCBlckm5khw"}]), encoding="utf-8")
+    unreadable_file.write_text("{}", encoding="utf-8")
+
+    from argon2 import PasswordHasher
+    cfg_oauth = oauth_config.OAuthConfig(
+        public_base_url="https://mcp.example.com",
+        lan_host="192.168.1.50",
+        username="owner",
+        password_hash=PasswordHasher().hash("test-only-password-with-enough-length"),
+        database=str(tmp_path / "oauth.sqlite3"),
+        legacy_token="test-legacy-ro",
+        allow_legacy_token=True,
+    )
+    _, ext_app, oauth_svc = listeners.create_apps(server.mcp, cfg_oauth)
+
+    # Issue a real signed OAuth access token with mcp:read + mcp:write
+    from types import SimpleNamespace
+    fake_client = SimpleNamespace(client_id="https://chatgpt.com/oauth/client.json")
+    tok_bundle = oauth_svc.generate_bearer("authorization_code", fake_client, user="owner", scope="mcp:read mcp:write", include_refresh_token=False)
+    oauth_svc.save_token(tok_bundle, SimpleNamespace(refresh_token=None, authorization_code=SimpleNamespace(hash="fam-1"), client=fake_client, user="owner"))
+    write_token = tok_bundle["access_token"]
+
+    def _init_session(client, bearer):
+        hdrs = {
+            "Host": "mcp.example.com",
+            "Authorization": f"Bearer {bearer}",
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        r = client.post("/mcp", headers=hdrs, json={
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}},
+        })
+        assert r.status_code == 200
+        init = _parse_mcp_wire(r)["result"]
+        hdrs["MCP-Protocol-Version"] = init["protocolVersion"]
+        if r.headers.get("mcp-session-id"):
+            hdrs["Mcp-Session-Id"] = r.headers["mcp-session-id"]
+        client.post("/mcp", headers=hdrs, json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return hdrs
+
+    def _call_wire(client, hdrs, name, arguments):
+        r = client.post("/mcp", headers=hdrs, json={
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        })
+        assert r.status_code == 200
+        res = _parse_mcp_wire(r)["result"]
+        return res
+
+    with TestClient(ext_app) as client:
+        ro_hdrs = _init_session(client, "test-legacy-ro")
+        rw_hdrs = _init_session(client, write_token)
+
+        read_cases = [
+            ("openclaw_resources_list", {}),
+            ("openclaw_resource_get", {"resource_id": "market-monitor.config", "metadata_only": True}),
+            ("openclaw_resource_get", {"resource_id": "market-monitor.config", "include_schema": False}),
+            ("openclaw_resource_get", {"resource_id": "market-monitor.config", "include_schema": True}),
+            ("openclaw_resource_get", {"resource_id": "market-monitor.source"}),
+            ("openclaw_resource_get", {"resource_id": "market-monitor.market-status"}),
+            ("openclaw_resource_get", {"resource_id": "youtube-monitor.config"}),
+            ("openclaw_resource_get", {"resource_id": "missing.status"}),
+            ("openclaw_resource_get", {"resource_id": "unreadable.config"}),
+            ("openclaw_resource_get", {"resource_id": "unknown.resource"}),
+        ]
+
+        parsed_by_case = {}
+        for tool_name, args in read_cases:
+            wire = _call_wire(client, ro_hdrs, tool_name, args)
+            assert wire.get("isError") is False
+            assert len(wire.get("content", [])) == 1
+            payload = json.loads(wire["content"][0]["text"])
+            assert isinstance(payload, dict) and payload, f"Empty payload for {tool_name} {args}"
+            assert "content" not in payload, f"Root-level 'content' key breaks ChatGPT MCP parser: {tool_name} {args}"
+            parsed_by_case[(tool_name, json.dumps(args, sort_keys=True))] = payload
+
+        cfg_full = parsed_by_case[("openclaw_resource_get", json.dumps({"resource_id": "market-monitor.config", "include_schema": True}, sort_keys=True))]
+        assert cfg_full["ok"] is True
+        assert cfg_full["mediaType"] == "application/json"
+        assert len(cfg_full["data"]["assets"]) == 3
+        assert "schema" in cfg_full
+
+        yt_arr = parsed_by_case[("openclaw_resource_get", json.dumps({"resource_id": "youtube-monitor.config"}, sort_keys=True))]
+        assert isinstance(yt_arr["data"], list) and yt_arr["data"][0]["name"] == "Channel A"
+
+        missing = parsed_by_case[("openclaw_resource_get", json.dumps({"resource_id": "missing.status"}, sort_keys=True))]
+        assert missing["ok"] is True and missing["exists"] is False
+
+        unreadable = parsed_by_case[("openclaw_resource_get", json.dumps({"resource_id": "unreadable.config"}, sort_keys=True))]
+        assert unreadable["ok"] is False and unreadable["error"]["code"] == "forbidden"
+
+        unknown = parsed_by_case[("openclaw_resource_get", json.dumps({"resource_id": "unknown.resource"}, sort_keys=True))]
+        assert unknown["ok"] is False and unknown["error"]["code"] == "resource_not_found"
+
+        # Dry-run & write-security tests over real MCP wire (must NEVER modify file on disk)
+        rev = cfg_full["revision"]
+        before_bytes = env["cfg_file"].read_bytes()
+
+        # 1. Missing mcp:write on legacy token is blocked at OAuth middleware
+        denied = _call_wire(client, ro_hdrs, "openclaw_resource_update", {
+            "resource_id": "market-monitor.config", "expected_revision": rev, "content": SAMPLE_MARKET_CONFIG, "dry_run": True,
+        })
+        assert denied["isError"] is True
+        assert 'scope="mcp:write"' in denied["_meta"]["mcp/www_authenticate"][0]
+
+        # 2. Unchanged dry_run with mcp:write -> ok=True, valid=True, noop=True, wouldChange=False
+        noop_wire = _call_wire(client, rw_hdrs, "openclaw_resource_update", {
+            "resource_id": "market-monitor.config", "expected_revision": rev, "content": SAMPLE_MARKET_CONFIG, "dry_run": True,
+        })
+        noop = json.loads(noop_wire["content"][0]["text"])
+        assert "content" not in noop
+        assert noop["ok"] is True and noop["valid"] is True and noop["noop"] is True and noop["wouldChange"] is False
+
+        # 3. Modified valid dry_run -> ok=True, valid=True, wouldChange=True, nextRevision != rev
+        mod_cfg = json.loads(json.dumps(SAMPLE_MARKET_CONFIG))
+        mod_cfg["thresholds"]["stocks"] = 3.5
+        dry_wire = _call_wire(client, rw_hdrs, "openclaw_resource_update", {
+            "resource_id": "market-monitor.config", "expected_revision": rev, "content": mod_cfg, "dry_run": True,
+        })
+        dry = json.loads(dry_wire["content"][0]["text"])
+        assert "content" not in dry
+        assert dry["ok"] is True and dry["valid"] is True and dry["wouldChange"] is True and dry["currentRevision"] == rev and dry["nextRevision"] != rev
+
+        # 4. Invalid config -> ok=False, error.code='validation_error'
+        bad_cfg = json.loads(json.dumps(SAMPLE_MARKET_CONFIG))
+        bad_cfg["unknownField"] = 123
+        bad_wire = _call_wire(client, rw_hdrs, "openclaw_resource_update", {
+            "resource_id": "market-monitor.config", "expected_revision": rev, "content": bad_cfg, "dry_run": True,
+        })
+        bad = json.loads(bad_wire["content"][0]["text"])
+        assert bad["ok"] is False and bad["error"]["code"] == "validation_error"
+
+        # 5. Wrong revision -> ok=False, error.code='revision_conflict'
+        wrong_rev_wire = _call_wire(client, rw_hdrs, "openclaw_resource_update", {
+            "resource_id": "market-monitor.config", "expected_revision": "sha256:" + "0" * 64, "content": mod_cfg, "dry_run": True,
+        })
+        wrong_rev = json.loads(wrong_rev_wire["content"][0]["text"])
+        assert wrong_rev["ok"] is False and wrong_rev["error"]["code"] == "revision_conflict"
+
+        # 6. Disabled kill-switch -> ok=False, error.code='write_disabled'
+        monkeypatch.setenv("OPENCLAW_ALLOW_RESOURCE_WRITE", "false")
+        ks_wire = _call_wire(client, rw_hdrs, "openclaw_resource_update", {
+            "resource_id": "market-monitor.config", "expected_revision": rev, "content": mod_cfg, "dry_run": True,
+        })
+        ks = json.loads(ks_wire["content"][0]["text"])
+        assert ks["ok"] is False and ks["error"]["code"] == "write_disabled"
+
+        assert env["cfg_file"].read_bytes() == before_bytes
+    oauth_svc.store.close()

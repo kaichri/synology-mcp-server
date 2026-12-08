@@ -136,7 +136,7 @@ class ResourceError(Exception):
         err: dict[str, Any] = {"code": self.code, "message": self.message}
         if self.details:
             err["details"] = self.details
-        return {"error": err}
+        return {"ok": False, "error": err}
 
 
 @dataclass(frozen=True)
@@ -842,6 +842,7 @@ def list_resources(kind: str | None = None, job: str | None = None) -> dict[str,
             items.append(_resource_metadata(registry, spec))
 
         return {
+            "ok": True,
             "resources": items,
             "count": len(items),
             "writeEnabled": registry.write_enabled,
@@ -873,6 +874,7 @@ def get_resource(
         res = _read_file_safe(read_root, spec.path, spec.max_bytes)
         if res is None:
             out: dict[str, Any] = {
+                "ok": True,
                 "id": spec.id,
                 "name": spec.name,
                 "description": spec.description,
@@ -890,6 +892,7 @@ def get_resource(
 
         raw, mtime = res
         out = {
+            "ok": True,
             "id": spec.id,
             "name": spec.name,
             "description": spec.description,
@@ -909,13 +912,15 @@ def get_resource(
                 raise ResourceError("encoding_error", "Resource file is not valid UTF-8.") from exc
             if spec.kind in ("config", "status"):
                 try:
-                    out["content"] = json.loads(text)
-                    out["contentType"] = "application/json"
+                    # Use 'data' instead of 'content' to avoid ChatGPT's MCP client
+                    # root-level "content" key collision bug (which drops payloads to {}).
+                    out["data"] = json.loads(text)
+                    out["mediaType"] = "application/json"
                 except json.JSONDecodeError as exc:
                     raise ResourceError("invalid_json", f"Stored JSON resource is malformed: {exc.msg}") from exc
             else:
-                out["content"] = text
-                out["contentType"] = "text/plain"
+                out["data"] = text
+                out["mediaType"] = "text/plain"
 
         if include_schema and spec.schema is not None:
             out["schema"] = spec.schema
@@ -997,10 +1002,14 @@ def update_resource(
 
             if is_noop:
                 return {
+                    "ok": True,
+                    "valid": True,
                     "id": spec.id,
                     "updated": False,
                     "noop": True,
+                    "wouldChange": False,
                     "dryRun": bool(dry_run),
+                    "currentRevision": current_revision,
                     "previousRevision": current_revision,
                     "revision": current_revision,
                     "sizeBytes": len(current_bytes),
@@ -1009,11 +1018,14 @@ def update_resource(
 
             if dry_run:
                 return {
+                    "ok": True,
+                    "valid": True,
                     "id": spec.id,
                     "updated": False,
                     "noop": False,
-                    "dryRun": True,
                     "wouldChange": True,
+                    "dryRun": True,
+                    "currentRevision": current_revision,
                     "previousRevision": current_revision,
                     "nextRevision": new_revision,
                     "sizeBytes": len(new_bytes),
@@ -1023,9 +1035,12 @@ def update_resource(
             new_mtime = _atomic_write_bytes(write_root, spec.path, new_bytes, mode=0o644)
 
             result: dict[str, Any] = {
+                "ok": True,
+                "valid": True,
                 "id": spec.id,
                 "updated": True,
                 "noop": False,
+                "wouldChange": True,
                 "dryRun": False,
                 "previousRevision": current_revision,
                 "revision": new_revision,
