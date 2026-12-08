@@ -132,9 +132,19 @@ Keep `openclaw/config/` (`openclaw.json`, SQLite DBs), `openclaw/auth/`, and `wo
 
 ### Reference Use Case & Future Jobs
 
-- **Market Monitor:** Externalizes assets, categories, ISINs, providers, and thresholds into `job-configs/market-monitor.json` with strictly isolated groups (`--group=market` vs. `--group=crypto`), separate baseline files (`market-baseline-market.json` / `market-baseline-crypto.json`), and separate lock/temp files — eliminating cross-job baseline-stealing.
+- **Market Monitor:** Externalizes assets, categories, ISINs, providers, and thresholds into `job-configs/market-monitor.json` with strictly isolated groups (`--group=market` vs. `--group=crypto`), separate baseline files (`market-baseline-market.json` / `market-baseline-crypto.json`), and separate lock/temp files — eliminating cross-job baseline-stealing. Verified end-to-end from ChatGPT against an external portfolio data provider (`openclaw_resource_get` → `dry_run` validation → atomic `openclaw_resource_update` with automatic backup and revision verification).
 - **YouTube Monitor:** Already externalized (`youtube-channels.json`) and can be registered read-only or moved to `job-configs/` without new MCP tools.
 - **News Monitor (deferred):** Do **not** enable writable feed URLs until `news-status.mjs` replaces `execSync(curl ...)` with native `fetch()` **and** enforces SSRF protections (no private IP/loopback targets, safe redirect handling, DNS-rebinding mitigation).
+- **Preservation across deployments:** External mounted configs (`job-configs/*.json`) and the NAS-local registry (`openclaw-resources.json`) are excluded from Git and Docker build contexts so future CK MCP updates never overwrite live production configurations with repository examples.
+
+### Remaining Optional Improvements (Not Yet Implemented)
+
+- Restrictive `toolsAllow` default for newly created cron jobs (instead of inheriting OpenClaw's `["*"]` / `trusted` default when omitted).
+- Dedicated automation agent (instead of `main`) for MCP-managed cron jobs.
+- Exchange-specific trading calendars (e.g., Xetra/Euronext vs. NYSE/NASDAQ) instead of checking Austrian public holidays uniformly (which can skip open foreign exchanges on Austrian-only holidays such as Dec 8).
+- Permanent Split-DNS for LAN browser OAuth flows.
+- Automated portfolio synchronization without ChatGPT if ever desired.
+- Writable YouTube monitor config when needed, News Monitor `fetch()` + SSRF hardening, additional generic resources, and independent future OpenClaw upgrade evaluation.
 
 ## 7. Deployment, ChatGPT Tool Discovery & Rollback
 

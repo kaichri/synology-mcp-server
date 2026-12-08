@@ -508,11 +508,11 @@ and the historical [browser PoC report](docs/web-browser-architecture.md).
 
 ## OpenClaw integration
 
-An optional, slim HTTP client ([`openclaw_client.py`](openclaw_client.py)) integrates with a private OpenClaw instance (`v2026.10.8`) via OpenClaw's bundled **`admin-http-rpc`** plugin (`POST /api/v1/admin/rpc`) using the existing `httpx` dependency (no new Python packages, no WebSocket client, no device pairing, no OpenClaw upgrade).
+An optional, slim HTTP client ([`openclaw_client.py`](openclaw_client.py)) integrates with a private OpenClaw instance (`v2026.10.8`) via OpenClaw's bundled **`admin-http-rpc`** plugin (`POST /api/v1/admin/rpc`) using the existing `httpx` dependency (no new Python packages, no WebSocket client, no device pairing, no OpenClaw upgrade), paired with a generic, server-side registered job resource manager ([`openclaw_resources.py`](openclaw_resources.py)) for a total of 24 MCP tools.
 
-- **Read tools (`mcp:read`):** `openclaw_status`, `openclaw_agents_list`, `openclaw_cron_list`, `openclaw_cron_get`, `openclaw_cron_runs`, `openclaw_resources_list`, `openclaw_resource_get`.
-- **Write tools (`mcp:write` + kill-switch):** `openclaw_cron_add`, `openclaw_cron_update`, `openclaw_cron_remove`, `openclaw_cron_run` (`OPENCLAW_ALLOW_WRITE=true`) and `openclaw_resource_update` (`OPENCLAW_ALLOW_RESOURCE_WRITE=true`).
-- **Configuration:** Set optional `OPENCLAW_URL`, `OPENCLAW_GATEWAY_TOKEN` (or `*_FILE`), `OPENCLAW_ALLOW_WRITE`, `OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS`, `OPENCLAW_ALLOWED_AGENTS`, `OPENCLAW_RESOURCES_REGISTRY`, and `OPENCLAW_ALLOW_RESOURCE_WRITE` in ignored `config.env` (see [`openclaw-resources.example.json`](openclaw-resources.example.json)). When unset or unreachable, all other MCP tools continue operating normally.
+- **Read tools (`mcp:read`):** `openclaw_status`, `openclaw_agents_list`, `openclaw_cron_list`, `openclaw_cron_get`, `openclaw_cron_runs`, `openclaw_resources_list`, `openclaw_resource_get` (returns payload under `data` + `mediaType` for ChatGPT MCP compatibility).
+- **Write tools (`mcp:write` + kill-switch):** `openclaw_cron_add`, `openclaw_cron_update`, `openclaw_cron_remove`, `openclaw_cron_run` (`OPENCLAW_ALLOW_WRITE=true`) and `openclaw_resource_update` (`OPENCLAW_ALLOW_RESOURCE_WRITE=true`, with mandatory `expected_revision`, `dry_run`, exclusive locking, atomic writes, and automatic backups).
+- **Configuration:** Set optional `OPENCLAW_URL`, `OPENCLAW_GATEWAY_TOKEN` (or `*_FILE`), `OPENCLAW_ALLOW_WRITE`, `OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS`, `OPENCLAW_ALLOWED_AGENTS`, `OPENCLAW_RESOURCES_REGISTRY`, and `OPENCLAW_ALLOW_RESOURCE_WRITE` in ignored `config.env` (see [`openclaw-resources.example.json`](openclaw-resources.example.json)). External mounted production configs are excluded from Git and preserved across deployments. When unset or unreachable, all other MCP tools continue operating normally.
 
 See [OpenClaw integration architecture, security, and OAuth NAT-loopback troubleshooting](docs/openclaw-integration.md) for full details.
 

@@ -10,7 +10,7 @@ Concise project-specific engineering conventions for coding agents working in th
   - Do **not** upgrade OpenClaw solely for the official MCP Relay (high migration/DSM-kernel risk, unnecessary for cron administration).
   - Prefer the bundled **`admin-http-rpc`** plugin (`POST /api/v1/admin/rpc` via existing `httpx`) over a custom WebSocket RPC client unless WebSocket-only methods are explicitly requested.
   - Keep OpenClaw optional (`OPENCLAW_URL` / `OPENCLAW_GATEWAY_TOKEN` / `OPENCLAW_RESOURCES_REGISTRY` unset must never break server startup or other MCP tools).
-  - **Generic job resource management (`openclaw_resources.py`):** Use the 3 generic tools (`openclaw_resources_list`, `openclaw_resource_get`, `openclaw_resource_update`) backed by a read-only server-side registry (`openclaw-resources.json`, ignored in Git) rather than adding per-job MCP tools or arbitrary file-path access. Never return a root-level `"content"` key inside MCP tool JSON payloads (ChatGPT's MCP parser collides with `CallToolResult.content` and drops the payload to `{}`; use `"data"` + `"mediaType"`). Keep executable scripts and runtime status/baseline files strictly read-only (`:ro` mount), and never make News Monitor feed URLs writable before replacing `execSync(curl)` with native `fetch()` plus SSRF/redirect/DNS-rebinding defenses.
+  - **Generic job resource management (`openclaw_resources.py`):** Use the 3 generic tools (`openclaw_resources_list`, `openclaw_resource_get`, `openclaw_resource_update`) backed by a read-only server-side registry (`openclaw-resources.json`, ignored in Git) rather than adding per-job MCP tools or arbitrary file-path access. Strictly separate executable code, declarative JSON configs, and runtime state/baselines, and never share mutable baseline files across independent monitor groups. Never return a root-level `"content"` key inside MCP tool JSON payloads (ChatGPT's MCP parser collides with `CallToolResult.content` and drops the payload to `{}`; use `"data"` + `"mediaType"`). Keep executable scripts and runtime status/baseline files strictly read-only (`:ro` mount), preserve external mounted production configs across all future deployments, and never make News Monitor feed URLs writable before replacing `execSync(curl)` with native `fetch()` plus SSRF/redirect/DNS-rebinding defenses.
   - See [docs/openclaw-integration.md](docs/openclaw-integration.md) for the full ADR, RPC allowlist, resource registry design, security model, and remaining hardening items.
 
 ## Security & Public Repository Hygiene
@@ -28,5 +28,5 @@ Concise project-specific engineering conventions for coding agents working in th
 
 ## Verification
 
-- Run the full offline test suite (`python -m pytest -q`) before committing; keep `tests/tool_schemas.json` synchronized with all exposed MCP tools.
+- Run the full offline test suite (`python -m pytest -q`) before committing, including end-to-end MCP transport/OAuth tests in addition to internal unit tests; keep `tests/tool_schemas.json` synchronized with all exposed MCP tools.
 - Pure documentation commits do not require redeploying the Synology container.
