@@ -101,9 +101,44 @@ curl.exe -v --connect-timeout 5 --resolve mcp.example.com:443:<NAS_LAN_IP> https
   - *Caveat:* A static hosts entry remains active outside the home network and must be removed or disabled when traveling.
 - **Long-term recommendation:** Configure **Split-DNS / Local DNS Override** on the local router or DNS server so `mcp.example.com` resolves to `<NAS_LAN_IP>` inside the LAN and to the public DDNS IP externally, keeping the HTTPS hostname and TLS certificate unchanged. Do not modify CK MCP, OAuth, OpenClaw, or the DSM reverse proxy for a pure NAT-loopback issue.
 
-## 6. Deployment, ChatGPT Tool Discovery & Rollback
+## 6. Generic OpenClaw Job Resource Management (`openclaw_resources.py`)
+
+OpenClaw `v2026.10.8`'s `admin-http-rpc` plugin does **not** expose workspace or job-file endpoints (`agents.files.*` and `agents.workspace.*` return `INVALID_REQUEST`). To manage script-backed OpenClaw jobs without per-job MCP tools or generic filesystem/shell access, CK MCP provides a declarative, server-side registered resource layer (`openclaw_resources.py`).
+
+### Exposed Generic Tools (3 Tools)
+
+| MCP Tool | Scope | Purpose |
+| --- | --- | --- |
+| `openclaw_resources_list` | `mcp:read` | Lists registered resources (`id`, `kind`, `jobs`, `readable`/`writable`, `revision`, `sizeBytes`, `updatedAt`, `exists`). |
+| `openclaw_resource_get` | `mcp:read` | Reads one registered resource by stable `resource_id` (supports `metadata_only` and `include_schema`). |
+| `openclaw_resource_update` | `mcp:write` + `OPENCLAW_ALLOW_RESOURCE_WRITE=true` | Validates and atomically updates a writable `kind: "config"` JSON resource with mandatory `expected_revision`, `dry_run`, no-op detection, and pre-write backup. |
+
+### Registry, Validation & Concurrency
+
+- **Read-only registry:** Configured via `OPENCLAW_RESOURCES_REGISTRY` (see [openclaw-resources.example.json](../openclaw-resources.example.json)). New job resources are added purely via registry entries without adding new MCP tools or Python modules.
+- **Zero new dependencies:** Uses `jsonschema` (Draft 2020-12, already installed by `mcp==2.2.0`) combined with a closed schema-keyword allowlist (unknown keywords fail closed), `NaN`/`Infinity` rejection, nesting-depth and byte-size limits, `x-uniqueBy`, `x-allowedUrlHosts`, and optional named semantic validators (e.g. `market-monitor-v1`).
+- **Exclusive locking & atomic writes:** Revision verification (`expected_revision`), validation, pre-write backup (`.backups/`, last 5 retained), and atomic file replacement (`O_CREAT|O_EXCL|O_NOFOLLOW` temp file + `fsync` + `chmod 0644` + `os.replace`) run inside an exclusive per-resource cross-process lock (`fcntl.flock` + thread `RLock`). Revision conflicts fail immediately with `revision_conflict` (no automatic retry).
+- **Symlink & traversal protection:** Every path component under `allowedReadRoots`/`allowedWriteRoots` is checked via `lstat` + `O_NOFOLLOW`; symlinks and paths outside allowed roots are rejected.
+
+### Minimal Docker Mounts (No OpenClaw Compose Changes Required)
+
+Keep `openclaw/config/` (`openclaw.json`, SQLite DBs), `openclaw/auth/`, and `workspace/memory/` completely unmounted from CK MCP. Mount only:
+
+| Host Path | Container Path (`synology-mcp`) | Mode | Purpose |
+| --- | --- | --- | --- |
+| `.../openclaw/workspace/scripts` | `/openclaw-scripts` | `:ro` | Read-only access to registered `.mjs` scripts and runtime status/baseline files |
+| `.../openclaw/workspace/job-configs` | `/openclaw-job-configs` | `:rw` | Owned `10001:1000` (`0750`), files `0644`: CK MCP writes validated JSON configs; OpenClaw (`1000:1000`) reads them |
+| `.../mcp-server/openclaw-resources.json` | `/run/config/openclaw-resources.json` | `:ro` | Server-side resource registry (immutable to both containers) |
+
+### Reference Use Case & Future Jobs
+
+- **Market Monitor:** Externalizes assets, categories, ISINs, providers, and thresholds into `job-configs/market-monitor.json` with strictly isolated groups (`--group=market` vs. `--group=crypto`), separate baseline files (`market-baseline-market.json` / `market-baseline-crypto.json`), and separate lock/temp files — eliminating cross-job baseline-stealing.
+- **YouTube Monitor:** Already externalized (`youtube-channels.json`) and can be registered read-only or moved to `job-configs/` without new MCP tools.
+- **News Monitor (deferred):** Do **not** enable writable feed URLs until `news-status.mjs` replaces `execSync(curl ...)` with native `fetch()` **and** enforces SSRF protections (no private IP/loopback targets, safe redirect handling, DNS-rebinding mitigation).
+
+## 7. Deployment, ChatGPT Tool Discovery & Rollback
 
 - **Enable OpenClaw plugin (one-time on NAS):** `openclaw plugins enable admin-http-rpc` (reversible via `disable`).
-- **ChatGPT reconnect:** After deploying new MCP tools or scopes, disconnect and reconnect the connector in ChatGPT so Tool Discovery refreshes all 21 tools and the OAuth consent flow grants `mcp:write`.
-- **Immediate write rollback:** Set `OPENCLAW_ALLOW_WRITE=false` in `config.env` and recreate the container, or disable `admin-http-rpc` in OpenClaw.
+- **ChatGPT reconnect:** After deploying new MCP tools or scopes, disconnect and reconnect the connector in ChatGPT so Tool Discovery refreshes all 24 tools and the OAuth consent flow grants `mcp:write`.
+- **Immediate write rollback:** Set `OPENCLAW_ALLOW_WRITE=false` and/or `OPENCLAW_ALLOW_RESOURCE_WRITE=false` in `config.env` and recreate the container, or disable `admin-http-rpc` in OpenClaw.
 - **Full rollback:** Restore the timestamped NAS project backup, `openclaw.json` backup, and tagged rollback Docker image without running `docker compose down -v`.

@@ -9,8 +9,9 @@ Concise project-specific engineering conventions for coding agents working in th
 - **OpenClaw integration (`v2026.10.8`):**
   - Do **not** upgrade OpenClaw solely for the official MCP Relay (high migration/DSM-kernel risk, unnecessary for cron administration).
   - Prefer the bundled **`admin-http-rpc`** plugin (`POST /api/v1/admin/rpc` via existing `httpx`) over a custom WebSocket RPC client unless WebSocket-only methods are explicitly requested.
-  - Keep OpenClaw optional (`OPENCLAW_URL` / `OPENCLAW_GATEWAY_TOKEN` unset must never break server startup or other MCP tools).
-  - See [docs/openclaw-integration.md](docs/openclaw-integration.md) for the full ADR, RPC allowlist, security model, and remaining hardening items.
+  - Keep OpenClaw optional (`OPENCLAW_URL` / `OPENCLAW_GATEWAY_TOKEN` / `OPENCLAW_RESOURCES_REGISTRY` unset must never break server startup or other MCP tools).
+  - **Generic job resource management (`openclaw_resources.py`):** Use the 3 generic tools (`openclaw_resources_list`, `openclaw_resource_get`, `openclaw_resource_update`) backed by a read-only server-side registry (`openclaw-resources.json`, ignored in Git) rather than adding per-job MCP tools or arbitrary file-path access. Keep executable scripts and runtime status/baseline files strictly read-only (`:ro` mount), and never make News Monitor feed URLs writable before replacing `execSync(curl)` with native `fetch()` plus SSRF/redirect/DNS-rebinding defenses.
+  - See [docs/openclaw-integration.md](docs/openclaw-integration.md) for the full ADR, RPC allowlist, resource registry design, security model, and remaining hardening items.
 
 ## Security & Public Repository Hygiene
 
