@@ -295,6 +295,30 @@ def test_validation_rejects_bad_configs_and_unknown_schema_keywords(tmp_path, mo
     bad["assets"][1]["coingeckoId"] = "microsoft"
     assert ocr.update_resource("market-monitor.config", rev, bad)["error"]["code"] == "validation_error"
 
+    # Optional EUR exchange / fallback / quote-age fields validate cleanly and reject bad combinations
+    eur_ok = json.loads(json.dumps(SAMPLE_MARKET_CONFIG))
+    eur_ok["tradingCalendar"] = "DE_EXCHANGE"
+    eur_ok["defaultMaxQuoteAgeSeconds"] = 1800
+    eur_ok["closingGraceSeconds"] = 1800
+    eur_ok["assets"][1].update({
+        "symbol": "MSF.SG",
+        "exchange": "stuttgart",
+        "fallbackSymbol": "MSF.DE",
+        "fallbackExchange": "xetra",
+        "currency": "EUR",
+        "quoteType": "last",
+        "maxQuoteAgeSeconds": 1800,
+    })
+    assert ocr.update_resource("market-monitor.config", rev, eur_ok, dry_run=True)["ok"] is True
+
+    eur_same_fb = json.loads(json.dumps(eur_ok))
+    eur_same_fb["assets"][1]["fallbackSymbol"] = "MSF.SG"
+    assert ocr.update_resource("market-monitor.config", rev, eur_same_fb, dry_run=True)["error"]["code"] == "validation_error"
+
+    eur_cg_fb = json.loads(json.dumps(eur_ok))
+    eur_cg_fb["assets"][0]["fallbackSymbol"] = "BTC-EUR"
+    assert ocr.update_resource("market-monitor.config", rev, eur_cg_fb, dry_run=True)["error"]["code"] == "validation_error"
+
     # NaN / Infinity rejected
     bad = json.loads(json.dumps(SAMPLE_MARKET_CONFIG))
     bad["thresholds"]["stocks"] = float("nan")

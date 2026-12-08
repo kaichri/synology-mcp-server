@@ -450,6 +450,7 @@ def _semantic_validate_market_monitor_v1(content: Any) -> None:
         cat = asset.get("category")
         provider = asset.get("provider")
         symbol = asset.get("symbol")
+        fallback_symbol = asset.get("fallbackSymbol")
         cg_id = asset.get("coingeckoId")
         cb_product = asset.get("coinbaseProduct")
         isin = asset.get("isin")
@@ -464,11 +465,18 @@ def _semantic_validate_market_monitor_v1(content: Any) -> None:
                 raise ResourceError("validation_error", f"assets[{idx}] ('{aid}'): provider='yahoo' requires a valid 'symbol'.")
             if cg_id is not None:
                 raise ResourceError("validation_error", f"assets[{idx}] ('{aid}'): provider='yahoo' must not set 'coingeckoId'.")
+            if fallback_symbol is not None:
+                if not isinstance(fallback_symbol, str) or not TICKER_RE.fullmatch(fallback_symbol):
+                    raise ResourceError("validation_error", f"assets[{idx}] ('{aid}'): invalid 'fallbackSymbol'.")
+                if fallback_symbol == symbol:
+                    raise ResourceError("validation_error", f"assets[{idx}] ('{aid}'): 'fallbackSymbol' must differ from 'symbol'.")
         elif provider == "coingecko":
             if not isinstance(cg_id, str) or not COINGECKO_ID_RE.fullmatch(cg_id):
                 raise ResourceError("validation_error", f"assets[{idx}] ('{aid}'): provider='coingecko' requires a valid 'coingeckoId'.")
             if symbol is not None:
                 raise ResourceError("validation_error", f"assets[{idx}] ('{aid}'): provider='coingecko' must not set 'symbol'.")
+            if fallback_symbol is not None:
+                raise ResourceError("validation_error", f"assets[{idx}] ('{aid}'): provider='coingecko' must not set 'fallbackSymbol'.")
             if cb_product is not None and (not isinstance(cb_product, str) or not re.fullmatch(r"^[A-Z0-9]{2,12}-USD$", cb_product)):
                 raise ResourceError("validation_error", f"assets[{idx}] ('{aid}'): invalid coinbaseProduct format.")
         else:

@@ -37,6 +37,32 @@
             "type": "integer",
             "const": 1
           },
+          "tradingCalendar": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "DE_EXCHANGE",
+              null
+            ]
+          },
+          "defaultMaxQuoteAgeSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 300,
+            "maximum": 86400
+          },
+          "closingGraceSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 3600
+          },
           "thresholds": {
             "type": "object",
             "additionalProperties": false,
@@ -128,6 +154,62 @@
                     "null"
                   ],
                   "pattern": "^[A-Za-z0-9._^=%-]{1,24}$"
+                },
+                "exchange": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "stuttgart",
+                    "xetra",
+                    "frankfurt",
+                    "euronext",
+                    "us",
+                    null
+                  ]
+                },
+                "fallbackSymbol": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[A-Za-z0-9._^=%-]{1,24}$"
+                },
+                "fallbackExchange": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "stuttgart",
+                    "xetra",
+                    "frankfurt",
+                    "euronext",
+                    "us",
+                    null
+                  ]
+                },
+                "quoteType": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "last",
+                    "bid",
+                    "ask",
+                    "mid",
+                    null
+                  ]
+                },
+                "maxQuoteAgeSeconds": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 300,
+                  "maximum": 86400
                 },
                 "coingeckoId": {
                   "type": [
