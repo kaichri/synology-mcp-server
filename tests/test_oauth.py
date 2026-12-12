@@ -148,7 +148,7 @@ def test_all_exposed_tools_have_explicit_boolean_annotations(apps, listener):
             assert name in hints and type(hints[name]) is bool, (tool["name"], name)
         is_write = tool["name"] in WRITE_TOOLS
         assert hints["readOnlyHint"] is (not is_write)
-        assert hints["destructiveHint"] is (tool["name"] == "openclaw_cron_remove")
+        assert hints["destructiveHint"] is (tool["name"] in {"openclaw_cron_remove", "openrouter_update"})
         assert hints["idempotentHint"] is (not is_write)
         assert hints["openWorldHint"] is (tool["name"] not in {
             "current_time",
@@ -240,7 +240,7 @@ def test_full_oauth_flow_identical_tools_and_call(apps):
     for tool in lan_tools:
         is_write = tool["name"] in WRITE_TOOLS
         assert tool["annotations"]["readOnlyHint"] is (not is_write)
-        assert tool["annotations"]["destructiveHint"] is (tool["name"] == "openclaw_cron_remove")
+        assert tool["annotations"]["destructiveHint"] is (tool["name"] in {"openclaw_cron_remove", "openrouter_update"})
         assert tool["annotations"]["idempotentHint"] is (not is_write)
     for client, headers in [(lan, lan_headers), (public, public_headers)]:
         result = rpc_response(client.post("/mcp", json={"jsonrpc": "2.0", "id": 3, "method": "tools/call",

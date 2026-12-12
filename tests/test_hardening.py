@@ -27,7 +27,7 @@ def test_security_metadata_is_request_local(apps):
         public_future = pool.submit(tools_list, public, token)
         lan_tools, _ = lan_future.result()
         public_tools, _ = public_future.result()
-    assert len(lan_tools) == len(public_tools) == 27
+    assert len(lan_tools) == len(public_tools) == 29
     for tool in public_tools:
         expected_scope = "mcp:write" if tool["name"] in listeners.WRITE_TOOLS else "mcp:read"
         assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"] == [{"type": "oauth2", "scopes": [expected_scope]}]

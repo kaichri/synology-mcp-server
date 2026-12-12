@@ -22,6 +22,7 @@ from oauth_server import OAuthService
 
 
 WRITE_TOOLS = frozenset({
+    "openrouter_update",
     "openclaw_models_update",
     "openclaw_model_test",
     "openclaw_cron_add",
@@ -41,7 +42,7 @@ class ToolSecurityMetadata:
             name, args = params.get("name"), params.get("arguments") or {}
             patch = args.get("patch") if name == "openclaw_cron_update" else args
             payload = patch.get("payload") if isinstance(patch, dict) else None
-            if name in {"openclaw_models_update", "openclaw_model_test"} or (
+            if name in {"openrouter_get", "openrouter_update", "openclaw_models_update", "openclaw_model_test"} or (
                 name in {"openclaw_cron_add","openclaw_cron_update"} and isinstance(payload,dict)
                 and {"model", "fallbacks", "thinking"}.intersection(payload)
             ):

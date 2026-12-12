@@ -995,5 +995,121 @@
       "type": "object"
     },
     "outputSchema": null
+  },
+  "openrouter_get": {
+    "inputSchema": {
+      "properties": {
+        "view": {
+          "default": "status",
+          "title": "View",
+          "type": "string"
+        },
+        "preset": {
+          "default": "",
+          "title": "Preset",
+          "type": "string"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        },
+        "version": {
+          "default": 0,
+          "title": "Version",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filters"
+        },
+        "date_from": {
+          "default": "",
+          "title": "Date From",
+          "type": "string"
+        },
+        "date_to": {
+          "default": "",
+          "title": "Date To",
+          "type": "string"
+        },
+        "generation": {
+          "default": "",
+          "title": "Generation",
+          "type": "string"
+        },
+        "provider": {
+          "default": "",
+          "title": "Provider",
+          "type": "string"
+        }
+      },
+      "title": "openrouter_getArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openrouter_update": {
+    "inputSchema": {
+      "properties": {
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "changes": {
+          "additionalProperties": true,
+          "title": "Changes",
+          "type": "object"
+        },
+        "expected_revision": {
+          "title": "Expected Revision",
+          "type": "string"
+        },
+        "dry_run": {
+          "default": true,
+          "title": "Dry Run",
+          "type": "boolean"
+        },
+        "plan_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Id"
+        }
+      },
+      "required": [
+        "target",
+        "changes",
+        "expected_revision"
+      ],
+      "title": "openrouter_updateArguments",
+      "type": "object"
+    },
+    "outputSchema": null
   }
 }
