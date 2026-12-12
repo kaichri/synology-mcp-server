@@ -526,3 +526,7 @@ Sources checked on October 1, 2026:
 - [Authlib Authorization Server](https://docs.authlib.org/en/latest/oauth2/authorization_server.html)
 
 Local automated tests do not replace checking NAS router, firewall, and DSM configuration. Change the reverse-proxy target to 8001 and rebuild the container on the NAS. Then run LAN and Internet requests from their respective networks and complete the actual browser login in ChatGPT. Repository changes alone do not update a running NAS container. Keep all real deployment settings in ignored local files; committed documentation and test addresses are generic examples.
+
+## OpenRouter
+
+See [OpenRouter operations](docs/openrouter.md) for the optional OAuth-only openrouter_get and openrouter_update tools, server credentials, publishing safeguards and recovery.
