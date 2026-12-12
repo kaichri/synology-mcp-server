@@ -1193,6 +1193,34 @@ async def x_search_user(username: str, query: str, limit: int = 20, refresh: boo
 # ============================================================
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def openclaw_models_get(
+    view: str = "config", provider: str | None = None, model: str | None = None,
+    agent_id: str | None = None, offset: int = 0, limit: int = 25,
+    refresh: bool = False, job_id: str | None = None,
+) -> dict:
+    """Read config, catalog (filter by provider or full model ID), usage, or job (job_id).
+    Catalog availability is not an inference test. Unknown facts are null. No credentials or prompts.
+    """
+    from openclaw_models import dispatch, inventory
+    return await dispatch(inventory, view, provider, model, agent_id, offset, limit, refresh, job_id)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+async def openclaw_models_update(
+    expected_revision: str, changes: dict, target: str = "defaults", dry_run: bool = True,
+    plan_id: str | None = None,
+) -> dict:
+    """Preview then apply approved model changes with mcp:write. Use revision from models_get.
+    defaults or agent:slug accepts primary, fallbacks and thinking. topic:slug accepts primary or null.
+    alias:provider/id accepts alias. endpoint:slug accepts register=true for a server-defined endpoint.
+    allowlist accepts a nonempty allow list of full IDs and cannot widen an existing restriction.
+    Apply requires matching plan_id, revision and out-of-band approval. Never supply URLs or secrets.
+    """
+    from openclaw_models import dispatch, update
+    return await dispatch(update, expected_revision, changes, target, dry_run, plan_id)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 async def openclaw_status() -> dict:
     """Read OpenClaw Gateway health, runtime status, cron scheduler status, and local write/delivery policy."""
     from openclaw_client import call_openclaw

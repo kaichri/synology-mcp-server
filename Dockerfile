@@ -16,7 +16,7 @@ COPY listeners.py oauth_config.py oauth_server.py oauth_store.py oauth_admin.py 
 COPY healthcheck.py ./
 COPY x_public.py ./
 COPY exa_provider.py ./
-COPY openclaw_client.py ./
+COPY openclaw_client.py openclaw_models.py ./
 COPY openclaw_resources.py ./
 
 RUN groupadd --gid 10001 mcp && useradd --uid 10001 --gid mcp --no-create-home mcp && \

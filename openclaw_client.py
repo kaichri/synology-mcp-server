@@ -152,7 +152,7 @@ def _normalize_private_rpc_url(raw_url: str) -> str:
         ip = ipaddress.ip_address(host)
     except ValueError:
         if "." in host and not host.endswith((".local", ".internal", ".localhost")):
-            raise OpenClawError("OPENCLAW_CONFIG_ERROR", "OPENCLAW_URL must point to a private network host.")
+            raise OpenClawError("OPENCLAW_CONFIG_ERROR", "OPENCLAW_URL must point to a private network host.") from None
     else:
         if not (ip.is_private or ip.is_loopback):
             raise OpenClawError("OPENCLAW_CONFIG_ERROR", "OPENCLAW_URL must point to a private or loopback IP.")
@@ -770,6 +770,20 @@ class OpenClawClient:
             raise OpenClawError("OPENCLAW_METHOD_DENIED", f"RPC method '{method}' is not allowlisted.")
         if method in WRITE_METHODS:
             self._require_write_enabled()
+        return await self._send_rpc(method, params, timeout)
+
+    async def _model_rpc(self, method, params=None):
+        if method not in {"models.list", "models.authStatus", "usage.status", "usage.cost",
+                          "config.get", "config.schema.lookup", "config.patch"}:
+            return await self.rpc(method, params)
+        if method == "config.patch":
+            self._require_write_enabled()
+        try:
+            return await self._send_rpc(method, params, None)
+        except OpenClawError as exc:
+            raise OpenClawError(exc.code, "Gateway model request failed; check current revision.") from None
+
+    async def _send_rpc(self, method, params, timeout):
         request_id = str(uuid.uuid4())
         body_payload: dict[str, Any] = {"id": request_id, "method": method, "params": params or {}}
         effective_timeout = timeout if timeout is not None else self.config.timeout_seconds
@@ -948,6 +962,8 @@ class OpenClawClient:
             raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", "enabled must be a boolean.")
         clean_schedule = _validate_schedule(schedule)
         clean_payload = _validate_payload(payload)
+        from openclaw_models import cron_guard
+        await cron_guard(self, clean_payload, agent_id)
         clean_session_target = _validate_session_target(session_target)
         clean_wake_mode = _validate_wake_mode(wake_mode)
         clean_agent_id = _check_agent_id(agent_id, self.config)
@@ -1009,7 +1025,15 @@ class OpenClawClient:
         elif isinstance(existing.get("configRevision"), str) and existing["configRevision"]:
             revision = existing["configRevision"]
         merged = _merge_job_patch(existing, patch)
+        model_edit = bool({"model", "fallbacks", "thinking"}.intersection(patch.get("payload") or {}))
+        if model_edit and "agentId" not in patch and not existing.get("agentId") and self.config.allowed_agents:
+            # Resolve the current default for validation only. Never persist an implicit agent.
+            merged["agentId"] = (await self.rpc("agents.list"))["defaultId"]
         _validate_full_job(merged, self.config)
+        if model_edit or ("agentId" in patch and "model" in merged.get("payload", {})):
+            from openclaw_models import cron_guard, require
+            require(expected_config_revision and expected_config_revision == existing.get("configRevision"), "CONFLICT")
+            await cron_guard(self, merged["payload"], merged.get("agentId"))
         clean_patch = deepcopy(patch)
         if "delivery" in clean_patch and isinstance(merged.get("delivery"), dict):
             clean_patch["delivery"] = _validate_delivery(merged["delivery"], self.config, allow_server_fields=True)

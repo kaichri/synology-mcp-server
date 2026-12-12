@@ -22,6 +22,7 @@ from oauth_server import OAuthService
 
 
 WRITE_TOOLS = frozenset({
+    "openclaw_models_update",
     "openclaw_cron_add",
     "openclaw_cron_update",
     "openclaw_cron_remove",
@@ -34,6 +35,17 @@ class ToolSecurityMetadata:
     """SDK context middleware returns wire dictionaries and enforces per-tool OAuth scopes."""
     async def __call__(self, ctx, call_next):
         oauth = ctx.request.scope.get("mcp_external_oauth") if ctx.request is not None else None
+        if oauth is None and ctx.method == "tools/call":
+            params = ctx.params if isinstance(ctx.params, dict) else vars(ctx.params)
+            name, args = params.get("name"), params.get("arguments") or {}
+            patch = args.get("patch") if name == "openclaw_cron_update" else args
+            payload = patch.get("payload") if isinstance(patch, dict) else None
+            if name == "openclaw_models_update" or (
+                name in {"openclaw_cron_add","openclaw_cron_update"} and isinstance(payload,dict)
+                and {"model", "fallbacks", "thinking"}.intersection(payload)
+            ):
+                return CallToolResult(content=[TextContent(type="text",text="Authenticated model write required")],
+                                      is_error=True).model_dump(by_alias=True, exclude_none=True)
         if oauth is not None and ctx.method == "tools/call":
             tool_name = ctx.params.get("name") if isinstance(ctx.params, dict) else getattr(ctx.params, "name", None)
             scopes = ctx.request.scope.get("mcp_oauth_scopes") or set()
