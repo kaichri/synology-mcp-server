@@ -1192,13 +1192,24 @@ async def x_search_user(username: str, query: str, limit: int = 20, refresh: boo
 # OPENCLAW (admin-http-rpc over private LAN/Docker)
 # ============================================================
 
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+async def openclaw_model_test(model: str, thinking: str = "medium", inference: bool = False,
+                              confirm_cost: bool = False, plan_id: str | None = None) -> dict:
+    """Check catalog, authentication and runtime. For one potentially paid isolated llm-task request,
+    first request inference=true, then only after explicit cost consent pass confirm_cost=true and its plan_id.
+    No custom input, delivery, production jobs or fallback. Tool support is catalog evidence only.
+    """
+    from openclaw_models import dispatch, qualify
+    return await dispatch(qualify, model, thinking, inference, confirm_cost, plan_id)
+
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 async def openclaw_models_get(
     view: str = "config", provider: str | None = None, model: str | None = None,
     agent_id: str | None = None, offset: int = 0, limit: int = 25,
     refresh: bool = False, job_id: str | None = None,
 ) -> dict:
-    """Read config, catalog (filter by provider or full model ID), usage, or job (job_id).
+    """Read config, profiles (OAuth owner only), catalog (filter by provider or full model ID), usage, or job (job_id).
     Catalog availability is not an inference test. Unknown facts are null. No credentials or prompts.
     """
     from openclaw_models import dispatch, inventory
@@ -1214,7 +1225,7 @@ async def openclaw_models_update(
     defaults or agent:slug accepts primary, fallbacks and thinking. topic:slug accepts primary or null.
     alias:provider/id accepts alias. endpoint:slug accepts register=true for a server-defined endpoint.
     allowlist accepts a nonempty allow list of full IDs and cannot widen an existing restriction.
-    Apply requires matching plan_id, revision and out-of-band approval. Never supply URLs or secrets.
+    Use order:provider with profiles (opaque IDs), or rollback with rollback_id. After explicit confirmation apply with matching plan_id and revision within 10 minutes. Never supply URLs or secrets.
     """
     from openclaw_models import dispatch, update
     return await dispatch(update, expected_revision, changes, target, dry_run, plan_id)
@@ -1318,14 +1329,15 @@ async def openclaw_cron_update(
     job_id: str,
     patch: dict,
     expected_config_revision: str | None = None,
+    dry_run: bool = False,
 ) -> dict:
-    """Update an OpenClaw cron job after validating the resulting full job definition (requires mcp:write)."""
+    """Preview with dry_run=true or update an OpenClaw cron job after validating the resulting full job definition (requires mcp:write)."""
     from openclaw_client import call_openclaw
     return await call_openclaw(
         "cron_update",
         job_id=job_id,
         patch=patch,
-        expected_config_revision=expected_config_revision,
+        expected_config_revision=expected_config_revision, dry_run=dry_run,
     )
 
 

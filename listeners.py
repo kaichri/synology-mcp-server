@@ -23,6 +23,7 @@ from oauth_server import OAuthService
 
 WRITE_TOOLS = frozenset({
     "openclaw_models_update",
+    "openclaw_model_test",
     "openclaw_cron_add",
     "openclaw_cron_update",
     "openclaw_cron_remove",
@@ -40,7 +41,7 @@ class ToolSecurityMetadata:
             name, args = params.get("name"), params.get("arguments") or {}
             patch = args.get("patch") if name == "openclaw_cron_update" else args
             payload = patch.get("payload") if isinstance(patch, dict) else None
-            if name == "openclaw_models_update" or (
+            if name in {"openclaw_models_update", "openclaw_model_test"} or (
                 name in {"openclaw_cron_add","openclaw_cron_update"} and isinstance(payload,dict)
                 and {"model", "fallbacks", "thinking"}.intersection(payload)
             ):
@@ -58,7 +59,13 @@ class ToolSecurityMetadata:
                     meta={"mcp/www_authenticate": [challenge]},
                 )
                 return result.model_dump(by_alias=True, exclude_none=True)
-        result = await call_next(ctx)
+        from openclaw_models import actor
+        identity = ctx.request.scope.get("ck_owner") if ctx.request is not None else None
+        marker = actor.set(identity)
+        try:
+            result = await call_next(ctx)
+        finally:
+            actor.reset(marker)
         if ctx.method == "tools/list" and isinstance(result, dict) and "tools" in result:
             external = oauth is not None
             tools = []
@@ -169,6 +176,9 @@ class ExternalAuthorization:
         # Not a header: cannot be selected by the client or the reverse proxy.
         scope["mcp_external_oauth"] = self.oauth
         scope["mcp_oauth_scopes"] = token_scopes
+        if not legacy_used:
+            import hashlib
+            scope["ck_owner"] = hashlib.sha256(json.dumps([claims["sub"],claims["client_id"]]).encode()).hexdigest()
         if legacy_used:
             # Existing mcp_dart clients also use the legacy token over the Internet.
             scope["headers"] = _clamp_protocol_headers(scope["headers"])

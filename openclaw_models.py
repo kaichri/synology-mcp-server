@@ -10,6 +10,13 @@ from pathlib import Path
 
 from openclaw_client import OpenClawClient, OpenClawConfig, OpenClawError
 
+from contextvars import ContextVar
+import secrets
+import time
+import logging
+import httpx
+
+
 KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 REF = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}/[A-Za-z0-9@~][A-Za-z0-9_@.+:/-]{0,190}")
 LEVELS = {"off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max", "ultra"}
@@ -144,6 +151,9 @@ async def inventory(client, view, provider, model, agent_id, offset, limit, refr
     require(0 <= offset and 1 <= limit <= 100)
     if agent_id:
         allow_agent(client, agent_id)
+    if view == "profiles":
+        result, _ = await profiles(client, provider)
+        return dict(profiles=result, revision=(await client._model_rpc("config.get"))["hash"])
     if view == "usage":
         costs = await client._model_rpc("usage.cost")
         quota = await client._model_rpc("usage.status")
@@ -230,6 +240,8 @@ async def inventory(client, view, provider, model, agent_id, offset, limit, refr
         active=bool(snap.get("configRevisionHash") and snap["configRevisionHash"] == snap.get("appliedConfigHash")),
         missingFromCatalog=sorted(set(data["configured"]) - rows.keys()),
         approved=sorted(k for k in policy().get("approved", {}) if ref(k)),
+        eligibleRoutes=sorted(k for k in route_policy(cfg, policy(), rows) if ref(k)),
+        approvalMode="oauth-plan",
     )
 
 
@@ -243,15 +255,17 @@ def validate_route(primary, fallbacks, thinking, rows, auth, approved, allow=(),
         require(not allow or any(k == a or a.endswith("*") and k.startswith(a[:-1]) for a in allow), "POLICY")
         require(auth.get(k.split("/")[0], {}).get("status") in ("ok", "static"), "AUTH")
         require(auth[k.split("/")[0]].get("catalogReady") is not False, "OFFLINE")
+        if k.startswith("openai/") and row["runtime"] == "codex":
+            require(any(p["type"] == "oauth" and p["status"] == "ok" for p in auth["openai"]["profiles"]), "AUTH")
         if thinking is not None:
             require(thinking in LEVELS and thinking in (row["levels"] or []), "THINKING")
         if apply:
             require(row.get("supportsTools") is not False, "TOOLS")
             rule = approved.get(k, {})
             require(
-                rule.get("tested") is True
+                (rule.get("existingRoute") or rule.get("tested") is True)
                 and rule.get("runtime") == (row["runtime"] or "unreported")
-                and rule.get("costApproved") is True,
+                and (rule.get("existingRoute") or rule.get("costApproved") is True),
                 "APPROVAL",
             )
 
@@ -268,7 +282,8 @@ async def cron_guard(client, payload, agent):
     rows, auth = await catalog(client, agent)
     primary = payload.get("model") or inherited["primary"]
     fallback = payload.get("fallbacks", [x for x in inherited["fallbacks"] or [] if x != primary])
-    cfg = (await client._model_rpc("config.get"))["sourceConfig"]["agents"]
+    source = (await client._model_rpc("config.get"))["sourceConfig"]
+    cfg = source["agents"]
     allow = cfg["entries"][agent].get("modelPolicy", cfg["defaults"].get("modelPolicy", {})).get("allow", [])
     require(fallback, "FALLBACK")
     validate_route(
@@ -277,7 +292,7 @@ async def cron_guard(client, payload, agent):
         payload.get("thinking") or inherited["thinking"],
         rows,
         auth,
-        policy().get("approved", {}),
+        route_policy(source, policy(), rows),
         allow,
         apply=bool(payload.get("model") or "fallbacks" in payload),
     )
@@ -389,7 +404,7 @@ def build(client, cfg, target, changes, rules):
     require(set(changes) <= {"primary", "fallbacks", "thinking"})
     patch = {}
     if "thinking" in changes:
-        require(changes["thinking"] in LEVELS)
+        require(changes["thinking"] is None or changes["thinking"] in LEVELS)
         patch["thinkingDefault"] = changes["thinking"]
     if "primary" in changes or "fallbacks" in changes:
         parent = cfg
@@ -398,9 +413,12 @@ def build(client, cfg, target, changes, rules):
         require(not isinstance(parent.get("model"), str), "LEGACY")
         patch["model"] = {k: v for k, v in changes.items() if k != "thinking"}
         if "primary" in changes:
-            require(ref(changes["primary"]))
+            require(ref(changes["primary"]) or (kind == "agent" and changes["primary"] is None))
         if "fallbacks" in changes:
-            require(isinstance(changes["fallbacks"], list) and changes["fallbacks"])
+            require(
+                (isinstance(changes["fallbacks"], list) and changes["fallbacks"])
+                or (kind == "agent" and changes["fallbacks"] is None)
+            )
     return path, patch
 
 
@@ -413,23 +431,22 @@ async def validate(client, cfg, target, changes, rules, apply):
     for agent, entry in agents["entries"].items():
         allow_agent(client, agent)
         rows, auth = await catalog(client, agent)
+        permitted_models = route_policy(rules["baseline"], rules, rows)
+        if target == "rollback":
+            permitted_models.update(route_policy(cfg, rules, rows))
         d = route(defaults)
         overrides = route(entry)
         custom = {k: v for k, v in overrides.items() if v is not None}
         allow = entry.get("modelPolicy", defaults.get("modelPolicy", {})).get("allow", [])
         for effective in (d, d | custom):
             require(effective["fallbacks"], "FALLBACK")
-            validate_route(
-                **effective, rows=rows, auth=auth, approved=rules.get("approved", {}), allow=allow, apply=apply
-            )
+            validate_route(**effective, rows=rows, auth=auth, approved=permitted_models, allow=allow, apply=apply)
         if target.startswith("topic:") and changes["primary"]:
-            validate_route(
-                changes["primary"], [], (d | custom)["thinking"], rows, auth, rules.get("approved", {}), allow, apply
-            )
+            validate_route(changes["primary"], [], (d | custom)["thinking"], rows, auth, permitted_models, allow, apply)
         if target == "allowlist":
             require(all(not e.get("modelPolicy") for e in agents["entries"].values()), "POLICY")
             for k in changes["allow"]:
-                validate_route(k, [], None, rows, auth, rules.get("approved", {}), allow, apply)
+                validate_route(k, [], None, rows, auth, permitted_models, allow, apply)
             for value in cfg.get("channels", {}).get("modelByChannel", {}).values():
                 require(all(x in changes["allow"] for x in value.values()), "POLICY")
             jobs = await client.rpc("cron.list", {"includeDisabled": True, "limit": 100})
@@ -441,7 +458,7 @@ async def validate(client, cfg, target, changes, rules, apply):
                     "POLICY",
                 )
         if target.startswith("alias:"):
-            validate_route(target[6:], [], None, rows, auth, rules.get("approved", {}), allow, apply)
+            validate_route(target[6:], [], None, rows, auth, permitted_models, allow, apply)
 
 
 def digest(value):
@@ -459,10 +476,49 @@ async def update(client, revision, changes, target, dry_run, plan_id):
         and snap["configRevisionHash"] == snap.get("appliedConfigHash"),
         "INACTIVE",
     )
-    rules = policy()
+    require(actor.get(), "OAUTH")
     cfg = snap["sourceConfig"]
-    path, leaf = build(client, cfg, target, changes, rules)
-    patch = nested(path, leaf)
+    rules = dict(policy(), baseline=cfg)
+    recovery = None
+    if target == "rollback":
+        rid = changes.get("rollback_id")
+        require(
+            set(changes) == {"rollback_id"} and isinstance(rid, str) and re.fullmatch("[0-9a-f]{48}", rid), "ROLLBACK"
+        )
+        recovery = json.loads((BACKUPS / ("model-" + rid + ".json")).read_text())
+        require(
+            recovery["owner"] == actor.get()
+            and recovery["afterDigest"] == digest(cfg)
+            and recovery.get("committedHash") == revision,
+            "CONFLICT",
+        )
+        path, leaf, patch = recovery["path"], {}, recovery["inverse"]
+    elif target.startswith("order:"):
+        provider = target[6:]
+        require(key(provider) and set(changes) == {"profiles"} and type(changes["profiles"]) is list, "ORDER")
+        entries, ids = await profiles(client, provider)
+        order = changes["profiles"]
+        pmeta = next(
+            p for p in (await client._model_rpc("models.authStatus"))["providers"] if p["provider"] == provider
+        )
+        require(
+            len(pmeta["profiles"]) == len(ids)
+            and (not pmeta.get("profileOrder") or set(pmeta["profileOrder"]) == set(ids.values())),
+            "ORDER",
+        )
+        require(
+            entries
+            and all(not x["orderManagedElsewhere"] for x in entries)
+            and len(order) == len(ids)
+            and set(order) == set(ids)
+            and any(x["id"] == order[0] and x["status"] == "ok" for x in entries),
+            "ORDER",
+        )
+        path, leaf = ["auth", "order"], {provider: [ids[x] for x in order]}
+        patch = nested(path, leaf)
+    else:
+        path, leaf = build(client, cfg, target, changes, rules)
+        patch = nested(path, leaf)
     if target.startswith("endpoint:"):
         rows, auth = await catalog(client)
         require(target[9:] not in auth and not any(k.startswith(target[9:] + "/") for k in rows), "ENDPOINT")
@@ -474,11 +530,16 @@ async def update(client, revision, changes, target, dry_run, plan_id):
     )
     if target == "allowlist":
         schemas = ["agents.defaults.modelPolicy.allow"]
+    if recovery:
+        schemas = recovery["schemas"]
+        if path == ["auth", "order"]:
+            require(recovery["profileDigest"] == digest((await profiles(client, recovery["provider"]))[1]), "CONFLICT")
     for name in schemas:
         schema = await client._model_rpc("config.schema.lookup", {"path": name})
         require(schema.get("reloadKind") == "hot", "RESTART")
-    plan = digest([revision, target, patch])
-    await validate(client, after, target, changes, rules, not dry_run)
+    intent = [revision, target, changes, patch]
+    await validate(client, after, target, changes, rules, True)
+    plan, expires = ticket(intent, plan_id, consume=not dry_run)
     if target.startswith("endpoint:"):
         require(rules["endpoints"][target[9:]].get("testedFromGateway") is True or dry_run, "ENDPOINT")
     result = dict(
@@ -488,19 +549,45 @@ async def update(client, revision, changes, target, dry_run, plan_id):
         target=target,
         dryRun=dry_run,
         wouldChange=cfg != after,
-        approved=plan in rules.get("plans", []),
+        plan_id=plan,
+        expiresAt=expires,
+        requiresConfirmation=dry_run,
+        inferenceVerified=False,
     )
+    if target.startswith("order:") or (recovery and path == ["auth", "order"]):
+        for label, source in (("before", cfg), ("after", after)):
+            result[label]["order"] = {
+                k: [handle(k, v) for v in values]
+                for k, values in source.get("auth", {}).get("order", {}).items()
+                if key(k)
+            }
+    if target.startswith("endpoint:"):
+        result["after"]["register"] = target[9:]
     if dry_run or cfg == after:
         return result
-    require(plan == plan_id and result["approved"], "APPROVAL")
+    audit("begin", plan)
     # Exclusive durable recovery record. Only generated model keys, never full config.
     backup = BACKUPS / ("model-" + plan + ".json")
     undo = inverse(cfg, patch)
     replace = [".".join(path + ["model", "fallbacks"])] if "fallbacks" in changes else []
     if target == "allowlist":
         replace = ["agents.defaults.modelPolicy.allow"]
+    if recovery:
+        replace = recovery["replacePaths"]
+    record = dict(
+        baseHash=revision,
+        inverse=undo,
+        replacePaths=replace,
+        owner=actor.get(),
+        afterDigest=digest(after),
+        path=path,
+        schemas=schemas,
+    )
+    if path == ["auth", "order"]:
+        record["provider"] = recovery["provider"] if recovery else provider
+        record["profileDigest"] = recovery["profileDigest"] if recovery else digest(ids)
     with os.fdopen(os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
-        json.dump(dict(baseHash=revision, inverse=undo, replacePaths=replace), f)
+        json.dump(record, f)
         f.flush()
         os.fsync(f.fileno())
     try:
@@ -508,7 +595,24 @@ async def update(client, revision, changes, target, dry_run, plan_id):
             "config.patch",
             {"baseHash": revision, "raw": json.dumps(patch), **({"replacePaths": replace} if replace else {})},
         )
-        current = await client._model_rpc("config.get")
+        require(ack.get("hash"), "VERIFY")
+        record["committedHash"] = ack["hash"]
+        tmp = backup.with_suffix(".tmp")
+        with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
+            json.dump(record, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, backup)
+        import asyncio
+
+        for delay in (0, 0.3, 1, 2):
+            if delay:
+                await asyncio.sleep(delay)
+            current = await client._model_rpc("config.get")
+            if current.get("hash") == ack["hash"] and current.get("configRevisionHash") == current.get(
+                "appliedConfigHash"
+            ):
+                break
         require(
             ack.get("hash")
             and current["hash"] == ack["hash"]
@@ -519,8 +623,10 @@ async def update(client, revision, changes, target, dry_run, plan_id):
             and (await client.rpc("health")).get("ok"),
             "VERIFY",
         )
-        return dict(**result, revision=current["hash"], healthy=True)
+        audit("verified", plan)
+        return dict(**result, revision=current["hash"], healthy=True, rollback_id=plan)
     except Exception:
+        audit("uncertain", plan)
         # Never replay a possibly committed write or overwrite an intervening edit.
         raise OpenClawError(
             "MODEL_VERIFY_REQUIRED", "Read state and health before recovery. No write retried."
@@ -531,6 +637,185 @@ async def dispatch(operation, *args):
     try:
         return {"ok": True, **await operation(OpenClawClient(OpenClawConfig.from_env()), *args)}
     except OpenClawError as exc:
-        return {"ok": False, "error": {"code": exc.code}}
+        error = {"code": exc.code}
+        if exc.code == "MODEL_VERIFY_REQUIRED":
+            error["recoveryId"] = args[-1]
+        return {"ok": False, "error": error}
     except Exception:
         return {"ok": False, "error": {"code": "MODEL_INVALID_OR_UNAVAILABLE"}}
+
+
+actor = ContextVar("ck_owner", default=None)
+_pending = {}
+TTL = 600
+
+
+def ticket(intent, supplied=None, *, consume=False):
+    owner = actor.get()
+    require(owner, "OAUTH")
+    now = time.time()
+    for k in list(_pending):
+        if _pending[k][0] <= now:
+            del _pending[k]
+    fingerprint = digest([owner, intent])
+    if consume:
+        require(supplied in _pending and _pending[supplied][1] == fingerprint, "PLAN")
+        return supplied, _pending.pop(supplied)[0]
+    require(len(_pending) < 256, "BUSY")
+    token = secrets.token_hex(24)
+    _pending[token] = (now + TTL, fingerprint)
+    return token, now + TTL
+
+
+def audit(action, plan):
+    logging.getLogger(__name__).warning(
+        "model action=%s actor=%s operation=%s", action, actor.get()[:12], digest(plan)[:16]
+    )
+
+
+def permitted(cfg, rules):
+    agents = cfg["agents"]
+    refs = set()
+    for item in [agents["defaults"], *agents.get("entries", {}).values()]:
+        rt = route(item)
+        refs.update(x for x in [rt["primary"], *(rt["fallbacks"] or [])] if x)
+    return refs
+
+
+def route_policy(cfg, rules, rows):
+    refs = permitted(cfg, rules)
+    # Only the existing OAuth/Codex family may discover new siblings automatically.
+    trusted = any(k.startswith("openai/") and rows.get(k, {}).get("runtime") == "codex" for k in refs)
+    out = dict(rules.get("approved", {}))
+    for k, row in rows.items():
+        if k in refs or (trusted and k.startswith("openai/") and row["runtime"] == "codex"):
+            out.setdefault(k, {"runtime": row["runtime"] or "unreported", "existingRoute": True})
+    return out
+
+
+def handle(provider, profile):
+    return digest([provider, profile])[:24]
+
+
+async def profiles(client, provider=None):
+    require(actor.get(), "OAUTH")
+    auth = await client._model_rpc("models.authStatus")
+    result = []
+    mapping = {}
+    for p in auth["providers"]:
+        name = p["provider"]
+        if not key(name) or (provider and provider != name):
+            continue
+        order = p.get("profileOrder") or []
+        for x in p.get("profiles", []):
+            pid = x.get("profileId")
+            if not isinstance(pid, str) or not pid or x.get("type") != "oauth":
+                continue
+            tag = handle(name, pid)
+            mapping[tag] = pid
+            email = x.get("email")
+            result.append(
+                dict(
+                    provider=name,
+                    id=tag,
+                    authType="oauth",
+                    email=email
+                    if isinstance(email, str) and re.fullmatch(r"[\w.+-]{1,64}@[\w.-]{1,190}\.[a-zA-Z]{2,24}", email)
+                    else None,
+                    status=x.get("status") if x.get("status") in AUTH else "unknown",
+                    expiresAt=number((x.get("expiry") or {}).get("at")),
+                    lastUsedAt=number(x.get("lastUsedAt")),
+                    priority=order.index(pid) + 1 if pid in order else None,
+                    active=None,
+                    quota=None,
+                    orderManagedElsewhere=bool(
+                        p.get("profileOrderStored") or p.get("profileOrderLocked") == "provider-config"
+                    ),
+                )
+            )
+    return result, mapping
+
+
+async def qualify(client, model, thinking, inference, confirm_cost, plan_id):
+    client._require_write_enabled()
+    require(actor.get() and ref(model) and thinking in LEVELS)
+    snap = await client._model_rpc("config.get")
+    cfg = snap["sourceConfig"]
+    rows, auth = await catalog(client)
+    rules = route_policy(cfg, policy(), rows)
+    validate_route(
+        model, [], thinking, rows, auth, rules, cfg["agents"]["defaults"].get("modelPolicy", {}).get("allow", [])
+    )
+    provider, mid = model.split("/", 1)
+    plugin = cfg.get("plugins", {}).get("entries", {}).get("llm-task", {})
+    enabled = plugin.get("enabled") is True and plugin.get("llm", {}).get("allowModelOverride") is True
+    out = dict(
+        model=model,
+        auth=auth[provider]["status"],
+        runtime=rows[model]["runtime"],
+        catalogReady=auth[provider].get("catalogReady"),
+        thinking=thinking,
+        toolSupport=rows[model]["supportsTools"],
+        toolCallingTested=False,
+        isolatedConfigured=enabled,
+        inferenceTested=False,
+    )
+    allowed = plugin.get("llm", {}).get("allowedCompletionModels")
+    enabled = enabled and (not allowed or model in allowed)
+    out["isolatedConfigured"] = enabled
+    if not inference:
+        return out
+    require(enabled, "ISOLATION_UNAVAILABLE")
+    require(
+        snap.get("valid")
+        and snap.get("configRevisionHash")
+        and snap["configRevisionHash"] == snap.get("appliedConfigHash"),
+        "INACTIVE",
+    )
+    plan, expires = ticket(["probe", snap["hash"], model, thinking], plan_id, consume=confirm_cost)
+    if not confirm_cost:
+        return dict(**out, plan_id=plan, expiresAt=expires, mayBill=True)
+    audit("probe", plan)
+    body = {
+        "tool": "llm-task",
+        "action": "json",
+        "args": {
+            "provider": provider,
+            "model": mid,
+            "thinking": thinking,
+            "schema": {
+                "type": "object",
+                "properties": {"check": {"const": 7}},
+                "required": ["check"],
+                "additionalProperties": False,
+            },
+            "prompt": 'Return exactly {"check":7} as JSON.',
+            "maxTokens": 64,
+            "timeoutMs": 30000,
+        },
+    }
+    url = client.config.rpc_url.removesuffix("/api/v1/admin/rpc") + "/tools/invoke"
+    start = time.monotonic()
+    async with httpx.AsyncClient(
+        transport=client._transport, trust_env=False, follow_redirects=False, timeout=35
+    ) as session:
+        async with session.stream(
+            "POST", url, headers={"Authorization": "Bearer " + client.config.token}, json=body
+        ) as r:
+            require(r.status_code == 200, "PROBE")
+            raw = bytearray()
+            async for chunk in r.aiter_bytes():
+                raw.extend(chunk)
+                require(len(raw) <= 65536, "PROBE")
+    data = json.loads(raw)
+    details = data.get("result", {}).get("details", {})
+    require(
+        data.get("ok")
+        and details.get("json") == {"check": 7}
+        and details.get("provider") == provider
+        and details.get("model") in (mid, model),
+        "PROBE",
+    )
+    out.update(inferenceTested=True, actualModel=model, elapsedMs=round((time.monotonic() - start) * 1000))
+    audit("probe-ok", plan)
+    return out

@@ -668,6 +668,11 @@
           ],
           "default": null,
           "title": "Expected Config Revision"
+        },
+        "dry_run": {
+          "default": false,
+          "title": "Dry Run",
+          "type": "boolean"
         }
       },
       "required": [
@@ -944,6 +949,49 @@
         "changes"
       ],
       "title": "openclaw_models_updateArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_model_test": {
+    "inputSchema": {
+      "properties": {
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "thinking": {
+          "default": "medium",
+          "title": "Thinking",
+          "type": "string"
+        },
+        "inference": {
+          "default": false,
+          "title": "Inference",
+          "type": "boolean"
+        },
+        "confirm_cost": {
+          "default": false,
+          "title": "Confirm Cost",
+          "type": "boolean"
+        },
+        "plan_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Id"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "title": "openclaw_model_testArguments",
       "type": "object"
     },
     "outputSchema": null
