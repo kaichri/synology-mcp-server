@@ -50,9 +50,12 @@ def upstream(tmp_path, monkeypatch):
         slug="sample",
         name="demo",
         status="active",
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-03T00:00:00Z",
         designated_version=deepcopy(initial),
         designated_version_id="v1",
     )
+    x["designated_version"].update(created_at="2026-01-02T00:00:00Z", updated_at="2026-01-02T01:00:00Z")
     state = dict(x=x, writes=0, requests=[])
 
     def handle(req):
@@ -70,7 +73,12 @@ def upstream(tmp_path, monkeypatch):
             state["writes"] += 1
             cfg = json.loads(req.content)
             assert cfg.pop("messages") == [{"role": "user", "content": "."}]
-            x["designated_version"] = dict(version=x["designated_version"]["version"] + 1, config=cfg)
+            x["designated_version"] = dict(
+                version=x["designated_version"]["version"] + 1,
+                config=cfg,
+                created_at="2026-01-04T00:00:00Z",
+                updated_at="2026-01-04T00:00:01Z",
+            )
             x["designated_version_id"] = "v2"
             if state.get("lost"):
                 raise httpx.ReadTimeout(value)
@@ -288,3 +296,20 @@ def test_oauth(apps):
         )
     )["result"]
     assert result["isError"]
+
+
+@pytest.mark.parametrize("field", ["created_at", "updated_at"])
+def test_distinct_preset_and_designated_version_dates(upstream, field):
+    source = upstream["x"]
+    result = get("preset", preset="sample")
+    assert result[field] == source[field]
+    assert result["version_" + field] == source["designated_version"][field]
+    assert result["revision"] == r.digest(source)
+    rev = result["revision"]
+    plan = update(rev)
+    assert plan["ok"] and not upstream["writes"]
+    after = update(rev, plan["plan_id"])
+    assert after["ok"] and upstream["writes"] == 1
+    assert after[field] == source[field]
+    assert after["version_" + field] == source["designated_version"][field]
+    assert after["revision"] == r.digest(source)

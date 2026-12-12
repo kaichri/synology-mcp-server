@@ -202,10 +202,15 @@ def summary(x):
 
 
 def snapshot(x):
+    # The envelope and its designated version have independent lifetimes.
+    active = version(x["designated_version"])
+    for field in ("created_at", "updated_at"):
+        if field in active:
+            active["version_" + field] = active.pop(field)
     return dict(
         **summary(x),
         revision=digest(x),
-        **version(x["designated_version"]),
+        **active,
         description_present=bool(x.get("description")),
     )
 
