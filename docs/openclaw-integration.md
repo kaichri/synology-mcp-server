@@ -55,7 +55,7 @@ All settings are optional; when `OPENCLAW_URL` or `OPENCLAW_GATEWAY_TOKEN` is un
 
 ### Implemented Controls
 
-- **Hard RPC allowlist:** Only the 11 verified methods above are permitted (no wildcards, no generic RPC tool).
+- **Hard RPC allowlist:** The 11 operations above remain separate from the [typed model operations](model-management.md) (no wildcards, no generic RPC tool).
 - **Mandatory `mcp:write` enforcement:** Write tools advertise `securitySchemes: [{"type": "oauth2", "scopes": ["mcp:write"]}]` externally and are blocked server-side in `listeners.py` if the OAuth token lacks `mcp:write` (legacy static bearer tokens are also rejected for write tools).
 - **Kill-switch:** `OPENCLAW_ALLOW_WRITE` defaults to `false`.
 - **Schedule & payload hardening:** Only `schedule.kind ∈ {at, every, cron}` and `payload.kind ∈ {agentTurn, systemEvent}` are accepted. `command`, `script`, `on-exit`, `stream`, `trigger.script`, `allowUnsafeExternalContent=true`, and dangerous `toolsAllow` entries (`exec`, `shell`, `spawn`, `gateway`, `nodes`, `fs_write`, etc.) are rejected.
@@ -156,6 +156,6 @@ Keep `openclaw/config/` (`openclaw.json`, SQLite DBs), `openclaw/auth/`, and `wo
 ## 7. Deployment, ChatGPT Tool Discovery & Rollback
 
 - **Enable OpenClaw plugin (one-time on NAS):** `openclaw plugins enable admin-http-rpc` (reversible via `disable`).
-- **ChatGPT reconnect:** After deploying new MCP tools or scopes, disconnect and reconnect the connector in ChatGPT so Tool Discovery refreshes all 24 tools and the OAuth consent flow grants `mcp:write`.
+- **ChatGPT reconnect:** After deploying new MCP tools or scopes, disconnect and reconnect the connector in ChatGPT so Tool Discovery refreshes all 26 tools and the OAuth consent flow grants `mcp:write`.
 - **Immediate write rollback:** Set `OPENCLAW_ALLOW_WRITE=false` and/or `OPENCLAW_ALLOW_RESOURCE_WRITE=false` in `config.env` and recreate the container, or disable `admin-http-rpc` in OpenClaw.
 - **Full rollback:** Restore the timestamped NAS project backup, `openclaw.json` backup, and tagged rollback Docker image without running `docker compose down -v`.
