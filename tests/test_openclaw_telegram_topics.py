@@ -187,6 +187,9 @@ def test_cron_list_get_and_update_enrich_and_normalize_topic_delivery(tmp_path):
                     ]
                 },
             })
+        if m == "cron.get" and len(sent_requests)>1 and sent_requests[-2]["method"]=="cron.update":
+            return httpx.Response(200,json={"id":body["id"],"ok":True,"payload":{
+                "id":"job-1","delivery":sent_requests[-2]["params"]["patch"]["delivery"],"configRevision":"sha256:rev2"}})
         if m == "cron.get":
             return httpx.Response(200, json={
                 "id": body["id"], "ok": True,

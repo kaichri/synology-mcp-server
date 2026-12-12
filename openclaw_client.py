@@ -358,7 +358,7 @@ def _validate_tools_allow(tools_allow: Any) -> list[str]:
     if not isinstance(tools_allow, list) or len(tools_allow) > 50 or not all(isinstance(t, str) and t.strip() for t in tools_allow):
         raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", "payload.toolsAllow must be a list of tool names.")
     cleaned = [t.strip() for t in tools_allow]
-    blocked = sorted(t for t in cleaned if t in FORBIDDEN_TOOLS_ALLOW)
+    blocked = sorted(t for t in cleaned if t.lower() in FORBIDDEN_TOOLS_ALLOW or (t != "*" and not re.fullmatch(r"[a-z0-9_-]+", t)))
     if blocked:
         raise OpenClawError("OPENCLAW_POLICY_DENIED", f"Forbidden tools in payload.toolsAllow: {blocked}")
     return cleaned
@@ -678,8 +678,14 @@ def _validate_full_job(job: dict[str, Any], config: OpenClawConfig) -> None:
     if job.get("trigger") is not None:
         raise OpenClawError("OPENCLAW_POLICY_DENIED", "Cron trigger scripts are not permitted.")
     _validate_schedule(job.get("schedule"))
-    _validate_payload(job.get("payload"), allow_server_fields=True)
+    if job.get("payload") == {"kind":"heartbeat"}:
+        if job.get("sessionTarget") != "main":
+            raise OpenClawError("OPENCLAW_POLICY_DENIED","Invalid heartbeat target.")
+    else:
+        _validate_payload(job.get("payload"), allow_server_fields=True)
     _validate_session_target(job.get("sessionTarget"))
+    if (job["payload"]["kind"]=="agentTurn") == (job["sessionTarget"]=="main"):
+        raise OpenClawError("OPENCLAW_POLICY_DENIED","Payload and session target are incompatible.")
     _validate_wake_mode(job.get("wakeMode"))
     _check_agent_id(job.get("agentId"), config)
     delivery = job.get("delivery")
@@ -962,6 +968,8 @@ class OpenClawClient:
             raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", "enabled must be a boolean.")
         clean_schedule = _validate_schedule(schedule)
         clean_payload = _validate_payload(payload)
+        if "*" in clean_payload.get("toolsAllow",[]):
+            raise OpenClawError("OPENCLAW_POLICY_DENIED","Cannot grant wildcard tools.")
         from openclaw_models import cron_guard
         await cron_guard(self, clean_payload, agent_id)
         clean_session_target = _validate_session_target(session_target)
@@ -997,12 +1005,22 @@ class OpenClawClient:
             params["failureAlert"] = clean_failure_alert
         return {"ok": True, "result": await self.rpc("cron.add", params)}
 
+    async def _resolved_job(self, job):
+        view = deepcopy(job)
+        if not view.get("agentId") and self.config.allowed_agents:
+            agent = view.get("effectiveAgentId")
+            if not agent:
+                agent = (await self.rpc("agents.list")).get("defaultId")
+            view["agentId"] = _check_agent_id(agent,self.config)
+        return view
+
     async def cron_update(
         self,
         *,
         job_id: str,
         patch: dict[str, Any],
         expected_config_revision: str | None = None,
+        dry_run: bool = False,
     ) -> dict[str, Any]:
         self._require_write_enabled()
         clean_id = _check_job_id(job_id)
@@ -1019,35 +1037,97 @@ class OpenClawClient:
         existing = await self.rpc("cron.get", {"id": clean_id})
         if not isinstance(existing, dict):
             raise OpenClawError("OPENCLAW_MALFORMED_RESPONSE", "Existing job could not be loaded for validation.")
+        if (existing.get("declarationKey") or "").startswith("heartbeat:"):
+            raise OpenClawError("OPENCLAW_SYSTEM_OWNED","Gateway-owned monitor. Manage via heartbeat configuration.")
         revision = expected_config_revision
         if revision is not None:
             revision = _check_non_empty_str(revision, "expected_config_revision", 128)
         elif isinstance(existing.get("configRevision"), str) and existing["configRevision"]:
             revision = existing["configRevision"]
+        from openclaw_models import cron_guard
+        if not revision or revision != existing.get("configRevision"):
+            raise OpenClawError("OPENCLAW_CONFLICT","Read the current job revision before updating.")
+        patch = deepcopy(patch)
+        for flag in ("enabled","deleteAfterRun"):
+            if flag in patch and type(patch[flag]) is not bool:
+                raise OpenClawError("OPENCLAW_INVALID_ARGUMENT","Expected a boolean.")
+        for label in ("name","description","displayName"):
+            if label in patch and not (label=="displayName" and patch[label] is None):
+                _check_non_empty_str(patch[label],label,1000 if label=="description" else 200)
+        prior = existing.get("payload") or {}
+        if "agentId" in patch and (not isinstance(patch["agentId"],str) or not patch["agentId"].strip()):
+            raise OpenClawError("OPENCLAW_AGENT_DENIED","An explicit agent must be authorized.")
+        if "payload" in patch:
+            delta=patch["payload"]
+            if not isinstance(delta,dict) or not delta or prior.get("kind") not in ALLOWED_PAYLOAD_KINDS:
+                raise OpenClawError("OPENCLAW_POLICY_DENIED","Unsupported payload change.")
+            delta.setdefault("kind",prior["kind"])
+            if delta["kind"] != prior["kind"] or set(delta) - {
+                "kind","message","text","model","thinking","fallbacks","timeoutSeconds","lightContext","toolsAllow"
+            }:
+                raise OpenClawError("OPENCLAW_POLICY_DENIED","Unsupported payload change.")
+            if any(v is None and k not in {"model","thinking","fallbacks","timeoutSeconds"} for k,v in delta.items()):
+                raise OpenClawError("OPENCLAW_INVALID_ARGUMENT","Invalid null payload field.")
+            if "message" in delta or "text" in delta:
+                _check_non_empty_str(delta.get("message",delta.get("text")),"prompt",MAX_MESSAGE_CHARS)
+            if "toolsAllow" in delta:
+                requested=set(_validate_tools_allow(delta["toolsAllow"]))
+                allowed=set(prior.get("toolsAllow") or [])
+                if "*" in requested or ("*" not in allowed and not requested <= allowed):
+                    raise OpenClawError("OPENCLAW_POLICY_DENIED","Tool grants may only narrow.")
+        if "schedule" in patch and isinstance(patch["schedule"],dict):
+            old=existing["schedule"]
+            if patch["schedule"].get("kind",old["kind"])==old["kind"]:
+                patch["schedule"]={**old,**patch["schedule"]}
         merged = _merge_job_patch(existing, patch)
-        model_edit = bool({"model", "fallbacks", "thinking"}.intersection(patch.get("payload") or {}))
-        if model_edit and "agentId" not in patch and not existing.get("agentId") and self.config.allowed_agents:
-            # Resolve the current default for validation only. Never persist an implicit agent.
-            merged["agentId"] = (await self.rpc("agents.list"))["defaultId"]
-        _validate_full_job(merged, self.config)
-        if model_edit or ("agentId" in patch and "model" in merged.get("payload", {})):
-            from openclaw_models import cron_guard, require
-            require(expected_config_revision and expected_config_revision == existing.get("configRevision"), "CONFLICT")
-            await cron_guard(self, merged["payload"], merged.get("agentId"))
+        disable_only=patch=={"enabled":False}
+        if "delivery" in patch and (not isinstance(patch["delivery"],dict) or
+                set(patch["delivery"])-{"mode","channel","target","to","threadId","bestEffort","accountId","failureDestination"}):
+            raise OpenClawError("OPENCLAW_DELIVERY_DENIED","Use an explicit delivery mode.")
+        if not disable_only:
+            if "agentId" in patch:
+                _check_agent_id(patch["agentId"],self.config)
+            merged=await self._resolved_job(merged)
+            _validate_full_job(merged, self.config)
+            if {"model","thinking","fallbacks"}.intersection(patch.get("payload",{})) or (
+                ("agentId" in patch or patch.get("enabled")) and "model" in merged.get("payload",{})
+            ):
+                await cron_guard(self, merged["payload"], merged.get("agentId"))
         clean_patch = deepcopy(patch)
         if "delivery" in clean_patch and isinstance(merged.get("delivery"), dict):
             clean_patch["delivery"] = _validate_delivery(merged["delivery"], self.config, allow_server_fields=True)
+            delivery=clean_patch["delivery"]
+            if (existing.get("delivery") or {}).get("threadId") is not None:
+                delivery["threadId"]=None
         if "failureAlert" in clean_patch and merged.get("failureAlert") is not None:
             clean_patch["failureAlert"] = _validate_failure_alert(merged["failureAlert"], self.config)
         params: dict[str, Any] = {"id": clean_id, "patch": clean_patch}
         if revision is not None:
             params["expectedConfigRevision"] = revision
-        updated = await self.rpc("cron.update", params)
-        return {"ok": True, "result": _enrich_job(updated, self.config)}
+        fields = sorted(k for k in clean_patch if existing.get(k)!=merged.get(k))
+        if dry_run:
+            return dict(ok=True,dryRun=True,valid=True,revision=revision,changedFields=fields,
+                        before={k:existing.get(k) for k in fields},after={k:merged.get(k) for k in fields},
+                        implicitAgent=not bool(existing.get("agentId")),
+                        warnings=["Existing wildcard tool policy"] if "*" in prior.get("toolsAllow",[]) else [])
+        await self.rpc("cron.update", params)
+        stored=await self.rpc("cron.get", {"id":clean_id})
+        def matches(value, expected):
+            if isinstance(expected,dict):
+                return isinstance(value,dict) and all(matches(value.get(k),v) for k,v in expected.items())
+            return value==expected
+        if not matches(stored,clean_patch) or stored.get("id") != clean_id or not stored.get("configRevision") or (
+                fields and stored["configRevision"]==revision):
+            raise OpenClawError("OPENCLAW_VERIFY_REQUIRED","Check saved job before retrying.")
+        return {"ok": True,"changedFields":fields,"result":_enrich_job(stored,self.config)}
 
     async def cron_remove(self, job_id: str) -> dict[str, Any]:
         self._require_write_enabled()
         clean_id = _check_job_id(job_id)
+        job=await self._resolved_job(await self.rpc("cron.get",{"id":clean_id}))
+        _check_agent_id(job.get("agentId"),self.config)
+        if (job.get("declarationKey") or "").startswith("heartbeat:"):
+            raise OpenClawError("OPENCLAW_SYSTEM_OWNED","Gateway-owned monitor.")
         return {"ok": True, "result": await self.rpc("cron.remove", {"id": clean_id})}
 
     async def cron_run(
@@ -1064,7 +1144,11 @@ class OpenClawClient:
         existing = await self.rpc("cron.get", {"id": clean_id})
         if not isinstance(existing, dict):
             raise OpenClawError("OPENCLAW_MALFORMED_RESPONSE", "Existing job could not be loaded for validation.")
+        existing=await self._resolved_job(existing)
         _validate_full_job(existing, self.config)
+        if "model" in existing["payload"]:
+            from openclaw_models import cron_guard
+            await cron_guard(self,existing["payload"],existing.get("agentId"))
         params: dict[str, Any] = {"id": clean_id, "mode": mode}
         timeout = self.config.timeout_seconds
         if wait_timeout_ms is not None:

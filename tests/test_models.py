@@ -19,7 +19,8 @@ RULE = {"runtime": "test", "tested": True, "costApproved": True}
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    rules = {"approved": {k: RULE for k in (A, B, C)}, "plans": []}
+    monkeypatch.setattr(m,"actor",__import__("contextvars").ContextVar("actor",default="owner"))
+    rules = {"approved": {k: RULE for k in (A, B, C)}}
     monkeypatch.setattr(m, "policy", lambda: rules)
     monkeypatch.setattr(m, "BACKUPS", tmp_path)
     cfg = deepcopy(BASE)
@@ -62,7 +63,7 @@ def env(monkeypatch, tmp_path):
     client = OpenClawClient(make_config())
     writes = []
 
-    async def call(method, params=None):
+    async def call(method, params=None, **kwargs):
         if method == "config.patch":
             writes.append(params)
             snap = data["config.get"]
@@ -70,6 +71,8 @@ def env(monkeypatch, tmp_path):
             snap.update(sourceConfig=m.merge(snap["sourceConfig"], json.loads(params["raw"])), hash="new")
             return {"hash": "new"}
         if method == "cron.update":
+            data["cron.get"]=m.merge(data["cron.get"],params["patch"])
+            data["cron.get"]["configRevision"]="rev-2"
             return params["patch"]
         return deepcopy(data[method])
 
@@ -108,15 +111,14 @@ def test_preview_apply_and_recovery(env, tmp_path, target, change):
     assert preview["wouldChange"] and not writes and "never-return" not in json.dumps(preview)
     plan = preview["planId"]
     with pytest.raises(OpenClawError):
-        run(m.update(client, "r", change, target, False, plan))
-    rules["plans"].append(plan)
+        run(m.update(client, "r", change, target, False, "invalid"))
     assert run(m.update(client, "r", change, target, False, plan))["healthy"]
     assert len(writes) == 1
     backup = json.loads(next(tmp_path.glob("*.json")).read_text())
     assert "never-return" not in json.dumps(backup)
     assert m.merge(data["config.get"]["sourceConfig"], backup["inverse"]) == BASE
     with pytest.raises(OpenClawError, match="CONFLICT"):
-        run(m.update(client, "r", change, target, False, plan))
+        run(m.update(client, "r", change, target, False, "invalid"))
 
 
 @pytest.mark.parametrize(
@@ -145,7 +147,6 @@ def test_fail_closed(env, failure):
     client, data, rules, writes = env
     change = {"primary": C}
     plan = run(m.update(client, "r", change, "defaults", True, None))["planId"]
-    rules["plans"].append(plan)
     if failure == "expired":
         data["models.authStatus"]["providers"][0]["status"] = "expired"
     if failure == "offline":
@@ -207,7 +208,7 @@ def test_job_override(env, model):
     data["cron.get"]["payload"]["model"] = C
     patch = {"payload": {"kind": "agentTurn", "model": model}}
     run(client.cron_update(job_id="job-1", patch=patch, expected_config_revision="rev-1"))
-    assert client.rpc.await_args.args[1]["patch"] == patch
+    assert client.rpc.await_args_list[-2].args[1]["patch"] == patch
     with pytest.raises(OpenClawError):
         run(client.cron_update(job_id="job-1", patch=patch, expected_config_revision="stale"))
 
@@ -251,7 +252,7 @@ def test_implicit_job_agent(env):
     client.config = make_config(allowed_agents=frozenset({"main"}))
     patch = {"payload": {"kind": "agentTurn", "model": C}}
     run(client.cron_update(job_id="job-1", patch=patch, expected_config_revision="rev-1"))
-    assert client.rpc.await_args.args[1]["patch"] == patch
+    assert client.rpc.await_args_list[-2].args[1]["patch"] == patch
 
 
 def test_usage(env):

@@ -250,15 +250,16 @@ def test_cron_update_validates_merged_job_and_passes_config_revision():
         body = json.loads(request.content)
         sent.append(body)
         if body["method"] == "cron.get":
-            return httpx.Response(200, json={"id": body["id"], "ok": True, "payload": sample_job()})
+            job = sample_job(enabled=True,configRevision="rev-2") if len(sent)>1 and sent[-2]["method"]=="cron.update" else sample_job()
+            return httpx.Response(200, json={"id": body["id"], "ok": True, "payload": job})
         return httpx.Response(200, json={"id": body["id"], "ok": True, "payload": sample_job(enabled=True)})
 
     client = client_with(handler, allowed_agents=frozenset({"main"}))
-    # Rejects patch that leaves agentId missing when allowed_agents is enforced.
+    # Missing agent and unresolvable default remain denied.
     with pytest.raises(oc.OpenClawError) as exc:
         run(client.cron_update(job_id="job-1", patch={"enabled": True}))
     assert exc.value.code == "OPENCLAW_AGENT_DENIED"
-    assert [m["method"] for m in sent] == ["cron.get"]
+    assert [m["method"] for m in sent] == ["cron.get", "agents.list"]
 
     # Rejects patch attempting to inject command payload or trigger script.
     client2 = client_with(handler)
@@ -274,7 +275,7 @@ def test_cron_update_validates_merged_job_and_passes_config_revision():
     # Valid patch passes expectedConfigRevision automatically from cron.get.
     sent.clear()
     run(client2.cron_update(job_id="job-1", patch={"enabled": True}))
-    assert [m["method"] for m in sent] == ["cron.get", "cron.update"]
+    assert [m["method"] for m in sent] == ["cron.get", "cron.update", "cron.get"]
     assert sent[1]["params"]["expectedConfigRevision"] == "rev-1"
 
 
