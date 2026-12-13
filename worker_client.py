@@ -91,9 +91,9 @@ def _secret(path):
 
 
 def limits_from_env():
-    deadline = _number("WORKER_MCP_DEADLINE_SECONDS", 120, 5, 600)
-    max_timeout = _number("WORKER_MCP_MAX_TIMEOUT_MS", DEFAULT_TIMEOUT_MS, 1000, 580000)
-    max_output = _number("WORKER_MCP_MAX_OUTPUT_TOKENS", 4096, 1, MAX_OUTPUT_TOKENS)
+    deadline = _number("WORKER_MCP_DEADLINE_SECONDS", 240, 5, 600)
+    max_timeout = _number("WORKER_MCP_MAX_TIMEOUT_MS", 210000, 1000, 580000)
+    max_output = _number("WORKER_MCP_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS, 1, MAX_OUTPUT_TOKENS)
     efforts = tuple(sorted({item.strip() for item in
                             os.environ.get("WORKER_MCP_REASONING_EFFORTS", "").split(",") if item.strip()}))
     check(set(efforts) <= REASONING_EFFORTS, "CONFIG")
@@ -112,10 +112,10 @@ def advertised_schema(schema, upstream=None):
     max_timeout = effective_max(upstream, "timeout_ms", limits.max_timeout_ms)
     max_output = effective_max(upstream, "max_output_tokens", limits.max_output_tokens)
     props["timeout_ms"].update(type="integer", minimum=1, maximum=max_timeout,
-                               default=min(limits.default_timeout_ms, max_timeout))
+                               default=effective_default(upstream, "timeout_ms", limits.default_timeout_ms, max_timeout))
     props["timeout_ms"].pop("anyOf", None)
     props["max_output_tokens"].update(type="integer", minimum=1, maximum=max_output,
-                                      default=min(DEFAULT_OUTPUT_TOKENS, max_output))
+                                      default=effective_default(upstream, "max_output_tokens", DEFAULT_OUTPUT_TOKENS, max_output))
     props["max_output_tokens"].pop("anyOf", None)
     props["format"]["enum"] = sorted(FORMATS)
     props["data_class"]["enum"] = sorted(DATA_CLASSES)
@@ -134,6 +134,17 @@ def effective_max(properties, field, configured):
     prop = properties.get(field)
     bound = prop.get("maximum") if isinstance(prop, dict) else None
     return min(bound, configured) if type(bound) is int and bound > 0 else configured
+
+
+def effective_default(properties, field, legacy, maximum):
+    prop = properties.get(field)
+    if isinstance(prop, dict):
+        value, ceiling = prop.get("default"), prop.get("maximum")
+        # A current worker publishes both as integers. Reject bools,
+        # contradictory schemas and incomplete legacy metadata.
+        if type(value) is int and type(ceiling) is int and 1 <= value <= ceiling:
+            return min(value, maximum)
+    return min(legacy, maximum)
 
 
 def shared_efforts(limits, properties):
@@ -257,9 +268,21 @@ async def execute(task, context, request_id, data_class, cloud_allowed, timeout_
                         # it can turn a local rejection into a transport fault.
                         rejection = fault
                     else:
-                        order["timeout_ms"] = min(limits.default_timeout_ms, max_timeout) if timeout_ms is None else timeout_ms
-                        order["max_output_tokens"] = min(DEFAULT_OUTPUT_TOKENS, max_output) if max_output_tokens is None else max_output_tokens
-                        order["request_id"] = order_id(owner, request_id, fresh, order)
+                        legacy_timeout = min(limits.default_timeout_ms, max_timeout)
+                        order["timeout_ms"] = (effective_default(properties, "timeout_ms", legacy_timeout, max_timeout)
+                                               if timeout_ms is None else timeout_ms)
+                        order["max_output_tokens"] = (effective_default(properties, "max_output_tokens",
+                                                                      DEFAULT_OUTPUT_TOKENS, max_output)
+                                                      if max_output_tokens is None else max_output_tokens)
+                        # Reuse the pre-upgrade identity for omitted values.
+                        # Worker compares the actual normalized order with
+                        # its ledger. Changed defaults must not cause a resend.
+                        identity = order.copy()
+                        if timeout_ms is None:
+                            identity["timeout_ms"] = legacy_timeout
+                        if max_output_tokens is None:
+                            identity["max_output_tokens"] = min(DEFAULT_OUTPUT_TOKENS, max_output)
+                        order["request_id"] = order_id(owner, request_id, fresh, identity)
                         worker_dispatch = "possibly_sent"
                         # The high-level SDK can issue follow-up calls for
                         # inputRequired. Delegation has exactly one attempt.

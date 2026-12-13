@@ -165,10 +165,10 @@ The network is a plain bridge, not `internal: true`, because this container stil
 | `config.env` | `WORKER_MCP_URL=http://worker-mcp:8080/mcp` — the container name on the shared network, never the public hostname, no credentials in the URL |
 | `secrets/worker-mcp-token.txt` | one Worker MCP client token with the single scope `worker:execute` and a mandatory expiry; owner UID/GID 10001, mode 600. Compose validates the file, so it must exist before `docker compose config` or `up` |
 | Worker side | an `entry=` line for this client in its token file, and the allowlist entry `worker-mcp` in `WORKER_ALLOWED_HOSTS`, otherwise the host guard answers 403 |
-| `WORKER_MCP_DEADLINE_SECONDS` | total deadline per call, default 120 |
+| `WORKER_MCP_DEADLINE_SECONDS` | total gateway deadline per call, default 240 seconds |
 | `WORKER_MCP_CONNECT_TIMEOUT_SECONDS` | connect deadline, default 3 |
 | `WORKER_MCP_COOLDOWN_SECONDS` | how long a connection failure short-circuits further calls, default 30 |
-| `WORKER_MCP_MAX_TIMEOUT_MS` / `WORKER_MCP_MAX_OUTPUT_TOKENS` | Local ceilings, default 60000 ms / 4096 tokens. The supported output ceiling is 16384. CK negotiates smaller limits from Worker MCP discovery before sending an order. |
+| `WORKER_MCP_MAX_TIMEOUT_MS` / `WORKER_MCP_MAX_OUTPUT_TOKENS` | Gateway ceilings, default 210000 ms / 16384 tokens. CK negotiates lower limits and valid defaults from Worker MCP discovery. Older schemas without valid defaults use 60000 ms / 2000 tokens within the known limits. Explicit budgets are sent unchanged or rejected before sending. |
 | `WORKER_MCP_REASONING_EFFORTS` | Optional comma-separated allowlist. Only values also advertised by Worker MCP can be sent. Empty by default. |
 
 Behavior: one tool call is exactly one upstream order. There is no retry, no fallback route, and a refused or timed-out order is never sent again because only Worker MCP settles it. A connection failure opens the cooldown and answers `UNAVAILABLE` with `cause` and `retry_after_ms` without connecting again. Order ids derive from the authenticated caller, so identical arguments replay the same order and `fresh=true` forces a new one. The service token is never echoed in a result. Startup, healthchecks and all other tools stay independent of the worker.
@@ -183,7 +183,9 @@ python -m pytest -q tests/test_worker_gateway.py -k lan
 
 The listener boundary is covered by that file: hidden on the LAN listener, refused there on a direct call, visible externally with the `mcp:write` scheme, and refused for a read-only token. On a running deployment the same checks are acceptance rows of the Worker MCP deployment runbook.
 
-Rollback: restore the previous `docker-compose.yml`, which references neither the network nor the secret, and start the retained rollback image. The rollback therefore never depends on `ck-worker-internal`.
+For rollback from Worker MCP v0.0.5, restore the pinned CK predecessor Compose file and start its retained image. The installed CK predecessor already uses `ck-worker-internal` and its dedicated Worker token. Keep the network, OAuth volume and externally managed configuration in place.
+
+An implicit replay keeps its pre-upgrade order identity. If its negotiated budget or timeout has changed, Worker MCP rejects the mismatch without inference. Repeat the original explicit values with the original caller identity and request ID to replay the booked order. Use a new request ID only for a new authorized order.
 
 ## Synology Reverse Proxy
 

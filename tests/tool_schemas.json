@@ -431,14 +431,14 @@
           "title": "Timeout Ms",
           "type": "integer",
           "minimum": 1,
-          "maximum": 60000
+          "maximum": 210000
         },
         "max_output_tokens": {
           "default": 2000,
           "title": "Max Output Tokens",
           "type": "integer",
           "minimum": 1,
-          "maximum": 4096
+          "maximum": 16384
         },
         "format": {
           "default": "text",

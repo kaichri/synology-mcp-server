@@ -76,8 +76,8 @@ def wire(monkeypatch, tmp_path, fake, deadline="120"):
     monkeypatch.setenv("WORKER_MCP_TOKEN_FILE", str(secret(tmp_path)))
     monkeypatch.setenv("WORKER_MCP_COOLDOWN_SECONDS", "30")
     monkeypatch.setenv("WORKER_MCP_DEADLINE_SECONDS", deadline)
-    monkeypatch.delenv("WORKER_MCP_MAX_TIMEOUT_MS", raising=False)
-    monkeypatch.delenv("WORKER_MCP_MAX_OUTPUT_TOKENS", raising=False)
+    monkeypatch.setenv("WORKER_MCP_MAX_TIMEOUT_MS", "60000")
+    monkeypatch.setenv("WORKER_MCP_MAX_OUTPUT_TOKENS", "4096")
     monkeypatch.delenv("WORKER_MCP_REASONING_EFFORTS", raising=False)
     monkeypatch.setattr(worker_client, "_blocked_until", 0.0)
     real_client = worker_client.httpx2.AsyncClient
@@ -396,3 +396,33 @@ def test_reasoning_requires_both_gateway_and_upstream_support(upstream, monkeypa
     assert upstream.calls[0][1]["reasoning_effort"] == "low"
     assert dispatched(reasoning_effort="high")["error"]["allowed"] == ["low"]
     assert len(upstream.calls) == 1
+@pytest.mark.parametrize(("prop", "expected"), [
+    ({}, 2000),
+    ({"maximum": 16384, "default": True}, 2000),
+    ({"maximum": 16384, "default": 16385}, 2000),
+    ({"maximum": 16384, "default": 8192}, 8192),
+    ({"maximum": 1024, "default": 2048}, 1024),
+])
+def test_discovery_and_dispatch_share_budget_default(upstream, monkeypatch, prop, expected):
+    monkeypatch.setenv("WORKER_MCP_MAX_OUTPUT_TOKENS", "16384")
+    upstream.properties = {"max_output_tokens": prop}
+    schema = {"properties": {key: {} for key in ("timeout_ms", "max_output_tokens", "format", "data_class", "task", "context")}}
+    live = worker_client.advertised_schema(schema, upstream.properties)["properties"]
+    assert live["max_output_tokens"]["default"] == expected
+    assert dispatched(max_output_tokens=None)["ok"]
+    assert upstream.calls[-1][1]["max_output_tokens"] == expected
+    assert dispatched(max_output_tokens=700)["ok"]
+    assert upstream.calls[-1][1]["max_output_tokens"] == 700
+
+
+def test_implicit_budget_migration_keeps_legacy_order_identity(upstream, monkeypatch):
+    monkeypatch.setenv("WORKER_MCP_MAX_OUTPUT_TOKENS", "16384")
+    assert dispatched(timeout_ms=None, max_output_tokens=None)["ok"]
+    old_order = upstream.calls[-1][1]
+    upstream.properties = {"max_output_tokens": {"maximum": 16384, "default": 8192}}
+    assert dispatched(timeout_ms=None, max_output_tokens=None)["ok"]
+    new_order = upstream.calls[-1][1]
+    assert old_order["request_id"] == new_order["request_id"]
+    assert (old_order["max_output_tokens"], new_order["max_output_tokens"]) == (2000, 8192)
+    assert dispatched(request_id="explicit-new-id", max_output_tokens=8192)["ok"]
+    assert upstream.calls[-1][1]["request_id"] != old_order["request_id"]
