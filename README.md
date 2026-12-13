@@ -145,6 +145,43 @@ docker inspect --format '{{.State.Health.Status}}' synology-mcp
 docker compose exec mcp-server python healthcheck.py
 ```
 
+## Worker MCP delegation (internal network)
+
+`worker_execute` delegates one bounded drafting task (test draft, code draft, log analysis, documentation proposal) to a separate [Worker MCP](https://github.com/kaichri/worker-mcp) container and returns its compact result. The worker reads no files, runs no commands and changes nothing; its answer is untrusted data that the caller verifies. This adds **no public hostname, no second reverse-proxy rule and no second port**: ChatGPT keeps talking to this server, and this server calls the worker over a dedicated Docker network.
+
+The feature is optional. An empty `WORKER_MCP_URL` keeps every other tool unchanged and answers the worker call with `NOT_CONFIGURED`; an unreachable worker costs only the deadline of that one call.
+
+One-time prerequisites, before any Compose command in either project:
+
+```bash
+docker network ls --format '{{.Name}}' | grep -x ck-worker-internal \
+  || docker network create --driver bridge ck-worker-internal
+```
+
+The network is a plain bridge, not `internal: true`, because this container still needs outbound internet. Both compose files reference it as `external`, so neither project can delete the shared link. Only these two projects join it: no other container on the NAS resolves `worker-mcp` or reaches its internal address.
+
+| Setting | Value |
+| --- | --- |
+| `config.env` | `WORKER_MCP_URL=http://worker-mcp:8080/mcp` — the container name on the shared network, never the public hostname, no credentials in the URL |
+| `secrets/worker-mcp-token.txt` | one Worker MCP client token with the single scope `worker:execute` and a mandatory expiry; owner UID/GID 10001, mode 600. Compose validates the file, so it must exist before `docker compose config` or `up` |
+| Worker side | an `entry=` line for this client in its token file, and the allowlist entry `worker-mcp` in `WORKER_ALLOWED_HOSTS`, otherwise the host guard answers 403 |
+| `WORKER_MCP_DEADLINE_SECONDS` | total deadline per call, default 120 |
+| `WORKER_MCP_CONNECT_TIMEOUT_SECONDS` | connect deadline, default 3 |
+| `WORKER_MCP_COOLDOWN_SECONDS` | how long a connection failure short-circuits further calls, default 30 |
+| `WORKER_MCP_MAX_TIMEOUT_MS` / `WORKER_MCP_MAX_OUTPUT_TOKENS` | upper bound for the caller-supplied budget, default 60000 / 4000 |
+
+Behavior: one tool call is exactly one upstream order. There is no retry, no fallback route, and a refused or timed-out order is never sent again because only Worker MCP settles it. A connection failure opens the cooldown and answers `UNAVAILABLE` with `cause` and `retry_after_ms` without connecting again. Order ids derive from the authenticated caller, so identical arguments replay the same order and `fresh=true` forces a new one. The service token is never echoed in a result. Startup, healthchecks and all other tools stay independent of the worker.
+
+`worker_execute` is a write tool on the authenticated listener only. On the unauthenticated LAN listener it is hidden from `tools/list` **and** refused server-side, so a direct call there fails even though the listener needs no login. A read-only OAuth token is refused with `mcp:write scope is required`. Because every delegation runs under this one worker client, worker-side accounting is per service token, not per OAuth user.
+
+```bash
+python -m pytest -q tests/test_worker_gateway.py -k lan
+```
+
+The listener boundary is covered by that file: hidden on the LAN listener, refused there on a direct call, visible externally with the `mcp:write` scheme, and refused for a read-only token. On a running deployment the same checks are acceptance rows of the Worker MCP deployment runbook.
+
+Rollback: restore the previous `docker-compose.yml`, which references neither the network nor the secret, and start the retained rollback image. The rollback therefore never depends on `ck-worker-internal`.
+
 ## Synology Reverse Proxy
 
 DSM 7: **Control Panel > Login Portal > Advanced > Reverse Proxy**. Configure your public hostname; `mcp.example.com` is an example:
@@ -391,6 +428,7 @@ docker compose up -d --build
 
 3. Route the entire public HTTPS origin on port 443 to `http://127.0.0.1:8001` through Synology Reverse Proxy.
 4. Check port mappings, secret readability, healthcheck, and firewall. LAN remains at `http://<NAS_LAN_IP>:8000/mcp` without authentication.
+5. Optional Worker MCP delegation: create the shared network once **before any Compose command**, place the Worker client token in `secrets/worker-mcp-token.txt` (UID 10001, mode 600), and set `WORKER_MCP_URL` in `config.env` — see [Worker MCP delegation](#worker-mcp-delegation-internal-network).
 
 ### After deployment
 
