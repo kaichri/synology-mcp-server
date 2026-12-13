@@ -13,7 +13,7 @@ import jwt
 import pytest
 from starlette.testclient import TestClient
 
-from listeners import WRITE_TOOLS, create_apps
+from listeners import WORKER_TOOLS, WRITE_TOOLS, create_apps
 from oauth_config import OAuthConfig
 from oauth_server import COOKIE, OAuthService
 from oauth_store import digest
@@ -152,6 +152,7 @@ def test_all_exposed_tools_have_explicit_boolean_annotations(apps, listener):
         assert hints["idempotentHint"] is (not is_write)
         assert hints["openWorldHint"] is (tool["name"] not in {
             "current_time",
+            "worker_execute",
             "openclaw_resources_list",
             "openclaw_resource_get",
             "openclaw_resource_update",
@@ -232,10 +233,11 @@ def test_full_oauth_flow_identical_tools_and_call(apps):
         expected_scope = "mcp:write" if tool["name"] in WRITE_TOOLS else "mcp:read"
         assert tool["_meta"]["securitySchemes"] == [{"type": "oauth2", "scopes": [expected_scope]}]
         assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"]
+    visible = [t for t in public_tools if t["name"] not in WORKER_TOOLS]
     assert [{k: v for k, v in t.items() if k not in ("_meta", "securitySchemes")} for t in lan_tools] == [
-        {k: v for k, v in t.items() if k not in ("_meta", "securitySchemes")} for t in public_tools]
+        {k: v for k, v in t.items() if k not in ("_meta", "securitySchemes")} for t in visible]
     expected = json.loads(__import__('pathlib').Path("tests/tool_schemas.json").read_text())
-    actual = {t["name"]: {k: t.get(k) for k in ["inputSchema", "outputSchema"]} for t in lan_tools}
+    actual = {t["name"]: {k: t.get(k) for k in ["inputSchema", "outputSchema"]} for t in public_tools}
     assert actual == expected
     for tool in lan_tools:
         is_write = tool["name"] in WRITE_TOOLS

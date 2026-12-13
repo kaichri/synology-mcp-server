@@ -390,6 +390,62 @@
     },
     "outputSchema": null
   },
+  "worker_execute": {
+    "inputSchema": {
+      "properties": {
+        "cloud_allowed": {
+          "default": false,
+          "title": "Cloud Allowed",
+          "type": "boolean"
+        },
+        "context": {
+          "default": "",
+          "title": "Context",
+          "type": "string"
+        },
+        "data_class": {
+          "default": "synthetic",
+          "title": "Data Class",
+          "type": "string"
+        },
+        "format": {
+          "default": "text",
+          "title": "Format",
+          "type": "string"
+        },
+        "fresh": {
+          "default": false,
+          "title": "Fresh",
+          "type": "boolean"
+        },
+        "max_output_tokens": {
+          "default": 2000,
+          "title": "Max Output Tokens",
+          "type": "integer"
+        },
+        "request_id": {
+          "default": "",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "task": {
+          "title": "Task",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "default": 60000,
+          "title": "Timeout Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "worker_executeArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
   "openclaw_status": {
     "inputSchema": {
       "properties": {},

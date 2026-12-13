@@ -30,7 +30,17 @@ WRITE_TOOLS = frozenset({
     "openclaw_cron_remove",
     "openclaw_cron_run",
     "openclaw_resource_update",
+    "worker_execute",
 })
+
+# Worker MCP is a paid inference upstream: its tools never appear on the unauthenticated LAN listener.
+WORKER_TOOLS = frozenset({"worker_execute"})
+
+
+def tool_error(text, challenge=None):
+    meta = {"mcp/www_authenticate": [challenge]} if challenge else None
+    return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True,
+                          meta=meta).model_dump(by_alias=True, exclude_none=True)
 
 
 class ToolSecurityMetadata:
@@ -42,24 +52,20 @@ class ToolSecurityMetadata:
             name, args = params.get("name"), params.get("arguments") or {}
             patch = args.get("patch") if name == "openclaw_cron_update" else args
             payload = patch.get("payload") if isinstance(patch, dict) else None
+            if name in WORKER_TOOLS:
+                return tool_error("Worker delegation requires the authenticated OAuth listener")
             if name in {"openrouter_get", "openrouter_update", "openclaw_models_update", "openclaw_model_test"} or (
                 name in {"openclaw_cron_add","openclaw_cron_update"} and isinstance(payload,dict)
                 and {"model", "fallbacks", "thinking"}.intersection(payload)
             ):
-                return CallToolResult(content=[TextContent(type="text",text="Authenticated model write required")],
-                                      is_error=True).model_dump(by_alias=True, exclude_none=True)
+                return tool_error("Authenticated model write required")
         if oauth is not None and ctx.method == "tools/call":
             tool_name = ctx.params.get("name") if isinstance(ctx.params, dict) else getattr(ctx.params, "name", None)
             scopes = ctx.request.scope.get("mcp_oauth_scopes") or set()
             if tool_name in WRITE_TOOLS and "mcp:write" not in scopes:
                 description = "mcp:write scope is required"
                 challenge = auth_challenge(oauth.config, "insufficient_scope", description, scope="mcp:write")
-                result = CallToolResult(
-                    content=[TextContent(type="text", text=description)],
-                    is_error=True,
-                    meta={"mcp/www_authenticate": [challenge]},
-                )
-                return result.model_dump(by_alias=True, exclude_none=True)
+                return tool_error(description, challenge)
         from openclaw_models import actor
         identity = ctx.request.scope.get("ck_owner") if ctx.request is not None else None
         marker = actor.set(identity)
@@ -71,6 +77,8 @@ class ToolSecurityMetadata:
             external = oauth is not None
             tools = []
             for tool in result["tools"]:
+                if not external and tool.get("name") in WORKER_TOOLS:
+                    continue
                 if external:
                     req_scope = "mcp:write" if tool.get("name") in WRITE_TOOLS else "mcp:read"
                     schemes = [{"type": "oauth2", "scopes": [req_scope]}]

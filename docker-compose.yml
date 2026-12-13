@@ -26,6 +26,8 @@ services:
       MCP_AUTH_CODE_SECONDS: ${MCP_AUTH_CODE_SECONDS:-120}
       MCP_X_CACHE_ENABLED: ${MCP_X_CACHE_ENABLED:-true}
       MCP_X_CACHE_PATH: /data/x-public.sqlite3
+      # Worker MCP upstream: the URL comes from config.env, the token only ever from this file.
+      WORKER_MCP_TOKEN_FILE: /run/secrets/worker_mcp_token
 
     security_opt:
       - no-new-privileges:true
@@ -33,14 +35,26 @@ services:
       - ALL
     mem_limit: 512m
 
+    networks:
+      - default
+      - ck-worker-internal
+
     volumes:
       - oauth-data:/data
     secrets:
       - oauth_password_hash
+      - worker_mcp_token
 
 volumes:
   oauth-data:
 
+networks:
+  default:
+  ck-worker-internal:
+    external: true
+
 secrets:
   oauth_password_hash:
     file: ./secrets/oauth-password-hash.txt
+  worker_mcp_token:
+    file: ./secrets/worker-mcp-token.txt

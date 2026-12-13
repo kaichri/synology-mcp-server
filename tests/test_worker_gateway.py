@@ -1,0 +1,316 @@
+"""Worker MCP gateway: internal order identity, refusal before any call, and LAN isolation."""
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+import listeners
+import worker_client
+from worker_client import Fault, cause_of, order_id
+from test_oauth import apps, config, initialize, password_hash, rpc_response, tokens, tools_list
+
+ACTOR = "a" * 64
+URL = "http://worker-mcp:8080/mcp"
+
+
+def arguments(**changes):
+    order = {"task": "draft a test", "context": "", "request_id": "", "data_class": "synthetic",
+             "cloud_allowed": False, "timeout_ms": 60000, "max_output_tokens": 2000, "format": "text",
+             "fresh": False}
+    order.update(changes)
+    return order
+
+
+def secret(tmp_path, value="w" * 40, mode=0o600):
+    path = tmp_path / "worker-mcp-token.txt"
+    path.write_text(value + "\n", encoding="utf-8")
+    os.chmod(path, mode)
+    return path
+
+
+class Upstream:
+    """Stands in for the MCP client transport and counts every real connection attempt."""
+
+    def __init__(self, text=None, error=None):
+        self.attempts = []
+        self.client_kwargs = []
+        self.calls = []
+        self.text = text
+        self.error = error
+
+    def transport(self, url, http_client=None):
+        self.attempts.append(url)
+        return self
+
+    def client(self, transport, **kwargs):
+        self.client_kwargs.append(kwargs)
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def call_tool(self, name, order):
+        self.calls.append((name, order))
+        if self.error is not None:
+            raise self.error
+        payload = {"status": "ok", "request_id": order["request_id"], "result": "draft", "attempts": 1}
+        block = type("Block", (), {"type": "text", "text": self.text or json.dumps(payload)})()
+        return type("Result", (), {"content": [block], "is_error": False})()
+
+
+def wire(monkeypatch, tmp_path, fake, deadline="5"):
+    monkeypatch.setenv("WORKER_MCP_URL", URL)
+    monkeypatch.setenv("WORKER_MCP_TOKEN_FILE", str(secret(tmp_path)))
+    monkeypatch.setenv("WORKER_MCP_COOLDOWN_SECONDS", "30")
+    monkeypatch.setenv("WORKER_MCP_DEADLINE_SECONDS", deadline)
+    monkeypatch.delenv("WORKER_MCP_MAX_TIMEOUT_MS", raising=False)
+    monkeypatch.delenv("WORKER_MCP_MAX_OUTPUT_TOKENS", raising=False)
+    monkeypatch.setattr(worker_client, "_blocked_until", 0.0)
+    real_client = worker_client.httpx2.AsyncClient
+
+    def client_factory(**kwargs):
+        fake.client_kwargs.append(kwargs)
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(worker_client, "streamable_http_client", fake.transport)
+    monkeypatch.setattr(worker_client, "Client", fake.client)
+    monkeypatch.setattr(worker_client.httpx2, "AsyncClient", client_factory)
+
+
+@pytest.fixture
+def upstream(monkeypatch, tmp_path):
+    fake = Upstream()
+    wire(monkeypatch, tmp_path, fake)
+    marker = worker_client.actor.set(ACTOR)
+    try:
+        yield fake
+    finally:
+        worker_client.actor.reset(marker)
+
+
+def dispatched(**changes):
+    order = arguments(**changes)
+
+    async def call():
+        return await worker_client.dispatch(lambda: worker_client.execute(**order))
+
+    return asyncio.run(call())
+
+
+def test_cause_names_the_failure_without_leaking_the_endpoint():
+    assert cause_of(ConnectionRefusedError("http://user:secret@worker:8080/mcp failed")) == "ConnectionRefusedError"
+    nested = ExceptionGroup("wrapped", [TimeoutError("read timeout on http://worker:8080/mcp")])
+    assert cause_of(nested) == "TimeoutError"
+    response = type("Response", (), {"status_code": 401})()
+    assert cause_of(RuntimeError("unauthorized")) == "RuntimeError"
+    assert cause_of(type("Boom", (RuntimeError,), {"response": response})("401")) == "Boom(HTTP 401)"
+
+
+def test_order_id_is_deterministic_per_authenticated_caller():
+    payload = {"request_id": "", "task": "same task"}
+    assert order_id(ACTOR, "", False, payload) == order_id(ACTOR, "", False, payload)
+    assert order_id(ACTOR, "", False, payload) != order_id("b" * 64, "", False, payload)
+    assert order_id(ACTOR, "client-order-1", False, payload) == order_id(ACTOR, "client-order-1", False, payload)
+    assert order_id(ACTOR, "client-order-1", False, payload) != order_id("b" * 64, "client-order-1", False, payload)
+    assert order_id(ACTOR, "client-order-1", False, payload) != order_id(ACTOR, "client-order-2", False, payload)
+    assert len(order_id(ACTOR, "", True, payload)) == 33
+    assert order_id(ACTOR, "", True, payload) != order_id(ACTOR, "", True, payload)
+
+
+def test_missing_configuration_leaves_every_other_tool_alone(monkeypatch):
+    monkeypatch.delenv("WORKER_MCP_URL", raising=False)
+    assert worker_client.from_env() is None
+
+
+@pytest.mark.parametrize("url", ["ftp://worker:8080/mcp", "http://user:pw@worker:8080/mcp",
+                                 "http://worker:8080/mcp?debug=1", "not-a-url"])
+def test_url_validation(url, monkeypatch, tmp_path):
+    monkeypatch.setenv("WORKER_MCP_URL", url)
+    monkeypatch.setenv("WORKER_MCP_TOKEN_FILE", str(secret(tmp_path)))
+    with pytest.raises(Fault) as fault:
+        worker_client.from_env()
+    assert fault.value.code == "CONFIG"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="NTFS has no POSIX permission bits")
+@pytest.mark.parametrize("mode", [0o644, 0o604])
+def test_group_and_world_readable_token_is_refused(mode, monkeypatch, tmp_path):
+    monkeypatch.setenv("WORKER_MCP_URL", URL)
+    monkeypatch.setenv("WORKER_MCP_TOKEN_FILE", str(secret(tmp_path, mode=mode)))
+    with pytest.raises(Fault) as fault:
+        worker_client.from_env()
+    assert fault.value.code == "SECRET_MODE"
+
+
+def test_symlink_and_short_token_are_refused(monkeypatch, tmp_path):
+    monkeypatch.setenv("WORKER_MCP_URL", URL)
+    target = secret(tmp_path)
+    link = tmp_path / "link.txt"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks need privileges on this host")
+    monkeypatch.setenv("WORKER_MCP_TOKEN_FILE", str(link))
+    with pytest.raises(Fault) as fault:
+        worker_client.from_env()
+    assert fault.value.code == "SECRET_MODE"
+    monkeypatch.setenv("WORKER_MCP_TOKEN_FILE", str(secret(tmp_path, value="short")))
+    with pytest.raises(Fault) as fault:
+        worker_client.from_env()
+    assert fault.value.code == "SECRET_FORMAT"
+
+
+@pytest.mark.parametrize(("changes", "code"), [
+    ({"task": ""}, "TASK_TOO_LARGE"),
+    ({"task": "x" * 8001}, "TASK_TOO_LARGE"),
+    ({"task": "ä" * 4001}, "TASK_TOO_LARGE"),
+    ({"context": "y" * 16001}, "CONTEXT_TOO_LARGE"),
+    ({"data_class": "secret"}, "DATA_CLASS"),
+    ({"format": "yaml"}, "FORMAT"),
+    ({"timeout_ms": 0}, "TIMEOUT_LIMIT"),
+    ({"timeout_ms": 61000}, "TIMEOUT_LIMIT"),
+    ({"max_output_tokens": 4001}, "OUTPUT_LIMIT"),
+])
+def test_refused_before_any_connection(upstream, changes, code):
+    with pytest.raises(Fault) as fault:
+        asyncio.run(worker_client.execute(**arguments(**changes)))
+    assert fault.value.code == code
+    assert upstream.attempts == []
+
+
+def test_actor_is_required(monkeypatch, tmp_path):
+    fake = Upstream()
+    wire(monkeypatch, tmp_path, fake)
+    with pytest.raises(Fault) as fault:
+        asyncio.run(worker_client.execute(**arguments()))
+    assert fault.value.code == "OAUTH"
+    assert fake.attempts == []
+
+
+def test_one_attempt_with_bearer_token_and_derived_order(upstream):
+    result = asyncio.run(worker_client.execute(**arguments(request_id="client-order-9")))
+    assert result["ok"] is True and result["worker"]["status"] == "ok"
+    assert upstream.attempts == [URL]
+    name, order = upstream.calls[0]
+    assert name == "worker_execute"
+    assert order["request_id"] == order_id(ACTOR, "client-order-9", False, {
+        "request_id": "", "task": "draft a test", "data_class": "synthetic", "cloud_allowed": False,
+        "timeout_ms": 60000, "max_output_tokens": 2000, "format": "text"})
+    assert "context" not in order and order["max_output_tokens"] == 2000
+    token = Path(os.environ["WORKER_MCP_TOKEN_FILE"]).read_text().strip()
+    assert upstream.client_kwargs[0]["headers"] == {"Authorization": "Bearer " + token}
+    assert upstream.client_kwargs[0]["trust_env"] is False
+    assert upstream.client_kwargs[0]["follow_redirects"] is False
+    assert token not in json.dumps(result)
+
+
+def test_one_answer_is_returned_without_a_second_attempt(upstream):
+    result = dispatched()
+    assert result["ok"] is True and result["worker"]["result"] == "draft"
+    assert len(upstream.attempts) == 1 and len(upstream.calls) == 1
+
+
+def test_unreachable_worker_cools_down_without_retrying(upstream):
+    upstream.error = ConnectionRefusedError("connection refused")
+    first = dispatched()
+    assert first["ok"] is False and first["error"]["code"] == "UNAVAILABLE"
+    assert 0 < first["error"]["retry_after_ms"] <= 30000
+    second = dispatched()
+    assert second["error"]["code"] == "UNAVAILABLE"
+    assert len(upstream.attempts) == 1
+
+
+def test_timeout_never_retries_and_keeps_the_route_open(monkeypatch, tmp_path):
+    fake = Upstream()
+
+    async def slow(name, order):
+        await asyncio.sleep(6.5)
+
+    fake.call_tool = slow
+    wire(monkeypatch, tmp_path, fake)
+    marker = worker_client.actor.set(ACTOR)
+    try:
+        result = dispatched()
+    finally:
+        worker_client.actor.reset(marker)
+    assert result["error"]["code"] == "TIMEOUT"
+    assert len(fake.attempts) == 1
+    assert worker_client._blocked_until == 0.0
+
+
+def test_cancellation_propagates_without_cooldown(upstream):
+    upstream.error = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(worker_client.execute(**arguments()))
+    assert worker_client._blocked_until == 0.0
+
+
+@pytest.mark.parametrize("text", ["not json", json.dumps(["a", "list"]),
+                                  json.dumps({"status": "ok", "echo": "w" * 40})])
+def test_unusable_or_leaking_answer_is_rejected(upstream, text):
+    upstream.text = text
+    result = dispatched()
+    assert result["error"]["code"] == ("REDACTED" if "echo" in text else "RESPONSE")
+
+
+# ---------------------------------------------------------------- listener boundary
+
+
+def session(client, token=None):
+    response = initialize(client, token)
+    assert "result" in rpc_response(response)
+    headers = {"Accept": "application/json, text/event-stream", "Mcp-Protocol-Version": "2025-11-25",
+               "Mcp-Session-Id": response.headers["mcp-session-id"]}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    assert client.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                       headers=headers).status_code == 202
+    return headers
+
+
+def rpc(client, params, token=None):
+    response = client.post("/mcp", json={"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": params},
+                           headers=session(client, token))
+    assert response.status_code == 200, response.text
+    return rpc_response(response)["result"]
+
+
+def test_worker_tool_is_hidden_on_lan_and_write_scoped_outside(apps):
+    lan, public = apps[0], apps[1]
+    lan_tools, _ = tools_list(lan)
+    public_tools, _ = tools_list(public, tokens(public)["access_token"])
+    names = [tool["name"] for tool in public_tools]
+    assert "worker_execute" in names and "worker_execute" not in [tool["name"] for tool in lan_tools]
+    worker = [tool for tool in public_tools if tool["name"] == "worker_execute"][0]
+    assert worker["securitySchemes"] == [{"type": "oauth2", "scopes": ["mcp:write"]}]
+    assert set(listeners.WORKER_TOOLS) <= listeners.WRITE_TOOLS
+
+
+def test_lan_call_is_refused_server_side(apps):
+    result = rpc(apps[0], {"name": "worker_execute", "arguments": arguments()})
+    assert result["isError"] is True
+    assert "authenticated OAuth listener" in result["content"][0]["text"]
+
+
+def test_public_call_requires_write_scope(apps):
+    public = apps[1]
+    result = rpc(public, {"name": "worker_execute", "arguments": arguments()},
+                 tokens(public, scope="mcp:read")["access_token"])
+    assert result["isError"] is True
+    assert result["content"][0]["text"] == "mcp:write scope is required"
+    assert 'scope="mcp:write"' in result["_meta"]["mcp/www_authenticate"][0]
+
+
+def test_write_scope_without_worker_configuration_keeps_ck_working(apps, monkeypatch):
+    monkeypatch.delenv("WORKER_MCP_URL", raising=False)
+    public = apps[1]
+    token = tokens(public, scope="mcp:read mcp:write")["access_token"]
+    result = rpc(public, {"name": "worker_execute", "arguments": arguments()}, token)
+    assert result["isError"] is False
+    assert json.loads(result["content"][0]["text"])["error"]["code"] == "NOT_CONFIGURED"
+    assert rpc(public, {"name": "current_time", "arguments": {}}, token)["isError"] is False

@@ -18,6 +18,7 @@ COPY x_public.py ./
 COPY exa_provider.py ./
 COPY openclaw_client.py openclaw_models.py openrouter.py ./
 COPY openclaw_resources.py ./
+COPY worker_client.py ./
 
 RUN groupadd --gid 10001 mcp && useradd --uid 10001 --gid mcp --no-create-home mcp && \
     mkdir -p /data && chown mcp:mcp /data
