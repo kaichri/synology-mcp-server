@@ -58,7 +58,8 @@ class Upstream:
         self.calls.append((name, order))
         if self.error is not None:
             raise self.error
-        payload = {"status": "ok", "request_id": order["request_id"], "result": "draft", "attempts": 1}
+        payload = {"status": "ok", "request_id": order["request_id"], "result": "draft", "attempts": 1,
+                   "result_status": "complete", "finish_reason": "stop", "provider_dispatch": "sent"}
         block = type("Block", (), {"type": "text", "text": self.text or json.dumps(payload)})()
         return type("Result", (), {"content": [block], "is_error": False})()
 
@@ -219,9 +220,11 @@ def test_unreachable_worker_cools_down_without_retrying(upstream):
     upstream.error = ConnectionRefusedError("connection refused")
     first = dispatched()
     assert first["ok"] is False and first["error"]["code"] == "UNAVAILABLE"
+    assert first["error"]["worker_dispatch"] == "possibly_sent"
     assert 0 < first["error"]["retry_after_ms"] <= 30000
     second = dispatched()
     assert second["error"]["code"] == "UNAVAILABLE"
+    assert second["error"]["worker_dispatch"] == "not_sent"
     assert len(upstream.attempts) == 1
 
 
@@ -239,6 +242,7 @@ def test_timeout_never_retries_and_keeps_the_route_open(monkeypatch, tmp_path):
     finally:
         worker_client.actor.reset(marker)
     assert result["error"]["code"] == "TIMEOUT"
+    assert result["error"]["worker_dispatch"] == "possibly_sent"
     assert len(fake.attempts) == 1
     assert worker_client._blocked_until == 0.0
 
@@ -256,6 +260,32 @@ def test_unusable_or_leaking_answer_is_rejected(upstream, text):
     upstream.text = text
     result = dispatched()
     assert result["error"]["code"] == ("REDACTED" if "echo" in text else "RESPONSE")
+    assert result["error"]["worker_dispatch"] == "sent"
+
+
+@pytest.mark.parametrize(("payload", "quality", "reason"), [
+    ({"status": "error", "result_status": "truncated", "finish_reason": "length"}, "truncated", "length"),
+    ({"status": "error", "result_status": "invalid", "finish_reason": "stop"}, "invalid", "stop"),
+    ({"status": "error", "result_status": "unconfirmed"}, "unconfirmed", None),
+    ({"status": "ok", "result": "partial",
+      "uncertainties": ["output truncated at max_output_tokens"]}, "truncated", "length"),
+    ({"status": "ok", "result": "legacy"}, "unconfirmed", None),
+])
+def test_gateway_preserves_result_quality_without_retry(upstream, payload, quality, reason):
+    upstream.text = json.dumps({**payload, "usage": {"output_tokens": 12}})
+    result = dispatched()
+    assert result["ok"] is False
+    assert result["worker"]["status"] == "error"
+    assert result["worker"]["result_status"] == quality
+    assert result["worker"].get("finish_reason") == reason
+    assert result["worker"]["usage"]["output_tokens"] == 12
+    assert "result" not in result["worker"]
+    assert len(upstream.calls) == 1
+
+
+def test_local_limit_rejection_sends_nothing(upstream):
+    assert dispatched(max_output_tokens=4001)["error"]["worker_dispatch"] == "not_sent"
+    assert upstream.attempts == []
 
 
 # ---------------------------------------------------------------- listener boundary

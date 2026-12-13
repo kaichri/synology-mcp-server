@@ -31,14 +31,15 @@ _blocked_until = 0.0
 
 
 class Fault(Exception):
-    def __init__(self, code):
+    def __init__(self, code, worker_dispatch="not_sent"):
         super().__init__(code)
         self.code = code
+        self.worker_dispatch = worker_dispatch
 
 
-def check(ok, code):
+def check(ok, code, worker_dispatch="not_sent"):
     if not ok:
-        raise Fault(code)
+        raise Fault(code, worker_dispatch)
 
 
 @dataclass(frozen=True)
@@ -137,31 +138,49 @@ async def execute(task, context, request_id, data_class, cloud_allowed, timeout_
 
     headers = {"Authorization": "Bearer " + config.token}
     timeout = httpx2.Timeout(connect=config.connect, read=config.deadline, write=config.deadline, pool=config.connect)
+    worker_dispatch = "not_sent"
     try:
         async with asyncio.timeout(config.deadline):
             async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False,
                                           follow_redirects=False) as client:
                 transport = streamable_http_client(config.url, http_client=client)
                 async with Client(transport, read_timeout_seconds=config.deadline) as upstream:
+                    worker_dispatch = "possibly_sent"
                     result = await upstream.call_tool(TOOL, order)
     except TimeoutError:
         # An order that ran out of time stays unresolved upstream; only Worker MCP settles it.
-        raise Fault("TIMEOUT") from None
+        raise Fault("TIMEOUT", worker_dispatch) from None
     except Exception as exc:
         _blocked_until = time.monotonic() + config.cooldown
         # Only the exception class: connection errors can carry the endpoint and never the token.
-        fault = Fault("UNAVAILABLE")
+        fault = Fault("UNAVAILABLE", worker_dispatch)
         fault.cause = cause_of(exc)
         raise fault from None
 
     text = "".join(block.text for block in result.content if getattr(block, "type", None) == "text")
-    check(len(text) <= 262144, "SIZE")
+    check(len(text) <= 262144, "SIZE", "sent")
     try:
         payload = json.loads(text)
     except ValueError:
-        raise Fault("RESPONSE") from None
-    check(isinstance(payload, dict), "RESPONSE")
-    check(config.token not in json.dumps(payload), "REDACTED")
+        raise Fault("RESPONSE", "sent") from None
+    check(isinstance(payload, dict), "RESPONSE", "sent")
+    check(config.token not in json.dumps(payload), "REDACTED", "sent")
+    if payload.get("status") == "ok" and (
+        payload.get("result_status") != "complete" or payload.get("finish_reason") != "stop"
+    ):
+        # A v0.0.4 worker advertised partial results as successes.
+        warnings = payload.get("uncertainties")
+        truncated = payload.get("finish_reason") == "length" or (
+            isinstance(warnings, list) and "output truncated at max_output_tokens" in warnings
+        )
+        payload.pop("result", None)
+        payload.update(
+            status="error",
+            result_status="truncated" if truncated else "unconfirmed",
+            error={"code": "OUTPUT_TRUNCATED" if truncated else "OUTPUT_UNCONFIRMED", "scope": "result"},
+        )
+        if truncated:
+            payload["finish_reason"] = "length"
     return {"ok": payload.get("status") == "ok" and not result.is_error, "worker": payload}
 
 
@@ -169,14 +188,18 @@ async def dispatch(operation, *args):
     try:
         return await operation(*args)
     except Fault as fault:
-        error = {"code": fault.code}
+        error = {"code": fault.code, "worker_dispatch": fault.worker_dispatch}
         if fault.code == "UNAVAILABLE":
             error["retry_after_ms"] = int(max(0.0, _blocked_until - time.monotonic()) * 1000)
             if getattr(fault, "cause", None):
                 error["cause"] = fault.cause
-            error["detail"] = "Worker MCP is unreachable; the internal route is cooling down. No order was sent."
+            error["detail"] = "Worker MCP is unavailable; the internal route is cooling down."
         elif fault.code == "NOT_CONFIGURED":
             error["detail"] = "Set WORKER_MCP_URL and WORKER_MCP_TOKEN_FILE to enable worker delegation."
-        else:
+        elif fault.worker_dispatch == "not_sent":
             error["detail"] = "The order was refused before it reached Worker MCP."
+        elif fault.worker_dispatch == "possibly_sent":
+            error["detail"] = "Worker MCP may have received the order. Do not resend it automatically."
+        else:
+            error["detail"] = "Worker MCP replied, but the gateway could not use the reply."
         return {"ok": False, "error": error}

@@ -174,6 +174,8 @@ Behavior: one tool call is exactly one upstream order. There is no retry, no fal
 
 `worker_execute` is a write tool on the authenticated listener only. On the unauthenticated LAN listener it is hidden from `tools/list` **and** refused server-side, so a direct call there fails even though the listener needs no login. A read-only OAuth token is refused with `mcp:write scope is required`. Because every delegation runs under this one worker client, worker-side accounting is per service token, not per OAuth user.
 
+The gateway preserves the worker's `finish_reason`, `result_status`, and usage. Its outer `ok` requires a confirmed complete result. Legacy successes without a confirmed finish become `unconfirmed`, or `truncated` when the worker reported its output limit. Gateway errors report `worker_dispatch` as `not_sent`, `possibly_sent`, or `sent`. The latter two describe a possible dispatch or a received reply, independent of the worker's own dispatch to the model provider.
+
 ```bash
 python -m pytest -q tests/test_worker_gateway.py -k lan
 ```
