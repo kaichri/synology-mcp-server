@@ -1261,7 +1261,8 @@ async def openrouter_update(
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
 async def worker_execute(
     task: str, context: str = "", request_id: str = "", data_class: str = "synthetic", cloud_allowed: bool = False,
-    timeout_ms: int = 60000, max_output_tokens: int = 2000, format: str = "text", fresh: bool = False,
+    timeout_ms: int | None = None, max_output_tokens: int | None = None, format: str = "text", fresh: bool = False,
+    reasoning_effort: str | None = None,
 ) -> dict:
     """OAuth write. Delegate one bounded drafting task (test draft, code draft, log analysis, refactoring or
     documentation proposal) to the local Worker MCP model and return its compact result. The worker reads no files,
@@ -1273,7 +1274,7 @@ async def worker_execute(
     """
     from worker_client import dispatch, execute
     return await dispatch(execute, task, context, request_id, data_class, cloud_allowed, timeout_ms,
-                          max_output_tokens, format, fresh)
+                          max_output_tokens, format, fresh, reasoning_effort)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))

@@ -168,7 +168,8 @@ The network is a plain bridge, not `internal: true`, because this container stil
 | `WORKER_MCP_DEADLINE_SECONDS` | total deadline per call, default 120 |
 | `WORKER_MCP_CONNECT_TIMEOUT_SECONDS` | connect deadline, default 3 |
 | `WORKER_MCP_COOLDOWN_SECONDS` | how long a connection failure short-circuits further calls, default 30 |
-| `WORKER_MCP_MAX_TIMEOUT_MS` / `WORKER_MCP_MAX_OUTPUT_TOKENS` | upper bound for the caller-supplied budget, default 60000 / 4000 |
+| `WORKER_MCP_MAX_TIMEOUT_MS` / `WORKER_MCP_MAX_OUTPUT_TOKENS` | Local ceilings, default 60000 ms / 4096 tokens. The supported output ceiling is 16384. CK negotiates smaller limits from Worker MCP discovery before sending an order. |
+| `WORKER_MCP_REASONING_EFFORTS` | Optional comma-separated allowlist. Only values also advertised by Worker MCP can be sent. Empty by default. |
 
 Behavior: one tool call is exactly one upstream order. There is no retry, no fallback route, and a refused or timed-out order is never sent again because only Worker MCP settles it. A connection failure opens the cooldown and answers `UNAVAILABLE` with `cause` and `retry_after_ms` without connecting again. Order ids derive from the authenticated caller, so identical arguments replay the same order and `fresh=true` forces a new one. The service token is never echoed in a result. Startup, healthchecks and all other tools stay independent of the worker.
 

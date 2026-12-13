@@ -24,33 +24,48 @@ from openclaw_models import actor
 TOOL = "worker_execute"
 TASK_BYTES = 8000
 CONTEXT_BYTES = 16000
-DATA_CLASSES = frozenset({"synthetic", "approved", "business", "confidential", "personal"})
+DATA_CLASSES = frozenset({"synthetic", "approved"})
 FORMATS = frozenset({"text", "json"})
+MAX_OUTPUT_TOKENS = 16384
+DEFAULT_OUTPUT_TOKENS = 2000
+DEFAULT_TIMEOUT_MS = 60000
+REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "max"})
 _TOKEN = re.compile(r"[!-~]{16,512}")
 _blocked_until = 0.0
 
 
 class Fault(Exception):
-    def __init__(self, code, worker_dispatch="not_sent"):
+    def __init__(self, code, worker_dispatch="not_sent", **constraints):
         super().__init__(code)
         self.code = code
         self.worker_dispatch = worker_dispatch
+        self.constraints = constraints
 
 
-def check(ok, code, worker_dispatch="not_sent"):
+def check(ok, code, worker_dispatch="not_sent", **constraints):
     if not ok:
-        raise Fault(code, worker_dispatch)
+        raise Fault(code, worker_dispatch, **constraints)
+
+
+@dataclass(frozen=True)
+class Limits:
+    deadline: int
+    max_timeout_ms: int
+    max_output_tokens: int
+    reasoning_efforts: tuple[str, ...]
+
+    @property
+    def default_timeout_ms(self):
+        return min(DEFAULT_TIMEOUT_MS, self.max_timeout_ms)
 
 
 @dataclass(frozen=True)
 class Config:
     url: str
     token: str
-    deadline: float
     connect: float
     cooldown: float
-    max_timeout_ms: int
-    max_output_tokens: int
+    limits: Limits
 
 
 def _number(name, default, low, high):
@@ -75,6 +90,85 @@ def _secret(path):
     return value
 
 
+def limits_from_env():
+    deadline = _number("WORKER_MCP_DEADLINE_SECONDS", 120, 5, 600)
+    max_timeout = _number("WORKER_MCP_MAX_TIMEOUT_MS", DEFAULT_TIMEOUT_MS, 1000, 580000)
+    max_output = _number("WORKER_MCP_MAX_OUTPUT_TOKENS", 4096, 1, MAX_OUTPUT_TOKENS)
+    efforts = tuple(sorted({item.strip() for item in
+                            os.environ.get("WORKER_MCP_REASONING_EFFORTS", "").split(",") if item.strip()}))
+    check(set(efforts) <= REASONING_EFFORTS, "CONFIG")
+    # Leave room for MCP setup and response handling beyond the worker timeout.
+    return Limits(deadline, min(max_timeout, (deadline - 2) * 1000), max_output, efforts)
+
+
+def advertised_schema(schema, upstream=None):
+    try:
+        limits = limits_from_env()
+    except Fault:
+        # A bad optional gateway setting must not break discovery of other tools.
+        return schema
+    props = {key: dict(value) for key, value in schema["properties"].items()}
+    upstream = upstream or {}
+    max_timeout = effective_max(upstream, "timeout_ms", limits.max_timeout_ms)
+    max_output = effective_max(upstream, "max_output_tokens", limits.max_output_tokens)
+    props["timeout_ms"].update(type="integer", minimum=1, maximum=max_timeout,
+                               default=min(limits.default_timeout_ms, max_timeout))
+    props["timeout_ms"].pop("anyOf", None)
+    props["max_output_tokens"].update(type="integer", minimum=1, maximum=max_output,
+                                      default=min(DEFAULT_OUTPUT_TOKENS, max_output))
+    props["max_output_tokens"].pop("anyOf", None)
+    props["format"]["enum"] = sorted(FORMATS)
+    props["data_class"]["enum"] = sorted(DATA_CLASSES)
+    props["task"].update(minLength=1, maxLength=TASK_BYTES, description="UTF-8 byte limit also applies.")
+    props["context"].update(maxLength=CONTEXT_BYTES, description="UTF-8 byte limit also applies.")
+    efforts = shared_efforts(limits, upstream)
+    if efforts:
+        props["reasoning_effort"] = {"type": "string", "enum": efforts,
+                                      "description": "Omit to keep the provider setting."}
+    else:
+        props.pop("reasoning_effort", None)
+    return {**schema, "properties": props}
+
+
+def effective_max(properties, field, configured):
+    prop = properties.get(field)
+    bound = prop.get("maximum") if isinstance(prop, dict) else None
+    return min(bound, configured) if type(bound) is int and bound > 0 else configured
+
+
+def shared_efforts(limits, properties):
+    prop = properties.get("reasoning_effort")
+    upstream = prop.get("enum") if isinstance(prop, dict) else None
+    return [effort for effort in limits.reasoning_efforts if isinstance(upstream, list) and effort in upstream]
+
+
+async def upstream_properties(client):
+    listing = await client.list_tools()
+    for tool in listing.tools:
+        if tool.name == TOOL:
+            props = tool.input_schema.get("properties")
+            return props if isinstance(props, dict) else {}
+    return {}
+
+
+async def discover_properties():
+    # Discovery is optional and bounded independently of order execution.
+    # An unavailable worker cannot take other CK tools offline.
+    try:
+        config = from_env()
+        if config is None:
+            return {}
+        async with asyncio.timeout(2):
+            headers = {"Authorization": "Bearer " + config.token}
+            async with httpx2.AsyncClient(headers=headers, timeout=2, trust_env=False,
+                                          follow_redirects=False) as http:
+                transport = streamable_http_client(config.url, http_client=http)
+                async with Client(transport, read_timeout_seconds=2) as upstream:
+                    return await upstream_properties(upstream)
+    except Exception:
+        return {}
+
+
 def from_env():
     url = os.environ.get("WORKER_MCP_URL", "").strip()
     if not url:
@@ -87,11 +181,9 @@ def from_env():
     return Config(
         url=url,
         token=_secret(token_file),
-        deadline=_number("WORKER_MCP_DEADLINE_SECONDS", 120, 5, 600),
         connect=_number("WORKER_MCP_CONNECT_TIMEOUT_SECONDS", 3, 1, 30),
         cooldown=_number("WORKER_MCP_COOLDOWN_SECONDS", 30, 1, 600),
-        max_timeout_ms=_number("WORKER_MCP_MAX_TIMEOUT_MS", 60000, 1000, 180000),
-        max_output_tokens=_number("WORKER_MCP_MAX_OUTPUT_TOKENS", 4000, 1, 32000),
+        limits=limits_from_env(),
     )
 
 
@@ -115,38 +207,63 @@ def cause_of(exc):
     return type(exc).__name__ + ("(HTTP %d)" % status if status else "")
 
 
-async def execute(task, context, request_id, data_class, cloud_allowed, timeout_ms, max_output_tokens, format, fresh):
+async def execute(task, context, request_id, data_class, cloud_allowed, timeout_ms, max_output_tokens, format, fresh,
+                  reasoning_effort=None):
     global _blocked_until
     config = from_env()
     check(config, "NOT_CONFIGURED")
     owner = actor.get()
     check(owner, "OAUTH")
-    check(0 < len(task.encode()) <= TASK_BYTES, "TASK_TOO_LARGE")
-    check(len(context.encode()) <= CONTEXT_BYTES, "CONTEXT_TOO_LARGE")
-    check(data_class in DATA_CLASSES, "DATA_CLASS")
-    check(format in FORMATS, "FORMAT")
-    check(1 <= timeout_ms <= config.max_timeout_ms, "TIMEOUT_LIMIT")
-    check(1 <= max_output_tokens <= config.max_output_tokens, "OUTPUT_LIMIT")
+    limits = config.limits
+    check(0 < len(task.encode()) <= TASK_BYTES, "TASK_TOO_LARGE", field="task", minimum_bytes=1, maximum_bytes=TASK_BYTES)
+    check(len(context.encode()) <= CONTEXT_BYTES, "CONTEXT_TOO_LARGE", field="context", maximum_bytes=CONTEXT_BYTES)
+    check(data_class in DATA_CLASSES, "DATA_CLASS", field="data_class", allowed=sorted(DATA_CLASSES))
+    check(format in FORMATS, "FORMAT", field="format", allowed=sorted(FORMATS))
+    check_budgets(timeout_ms, max_output_tokens, limits.max_timeout_ms, limits.max_output_tokens)
+    if reasoning_effort is not None:
+        check(reasoning_effort in limits.reasoning_efforts, "REASONING_EFFORT", field="reasoning_effort",
+              allowed=list(limits.reasoning_efforts))
     if time.monotonic() < _blocked_until:
         raise Fault("UNAVAILABLE")
 
-    order = {"request_id": "", "task": task, "data_class": data_class, "cloud_allowed": cloud_allowed,
-             "timeout_ms": timeout_ms, "max_output_tokens": max_output_tokens, "format": format}
+    order = {"request_id": "", "task": task, "data_class": data_class, "cloud_allowed": cloud_allowed, "format": format}
     if context:
         order["context"] = context
-    order["request_id"] = order_id(owner, request_id, fresh, order)
+    if reasoning_effort is not None:
+        order["reasoning_effort"] = reasoning_effort
 
     headers = {"Authorization": "Bearer " + config.token}
-    timeout = httpx2.Timeout(connect=config.connect, read=config.deadline, write=config.deadline, pool=config.connect)
+    deadline = limits.deadline
+    timeout = httpx2.Timeout(connect=config.connect, read=deadline, write=deadline, pool=config.connect)
     worker_dispatch = "not_sent"
+    rejection = None
     try:
-        async with asyncio.timeout(config.deadline):
+        async with asyncio.timeout(deadline):
             async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False,
                                           follow_redirects=False) as client:
                 transport = streamable_http_client(config.url, http_client=client)
-                async with Client(transport, read_timeout_seconds=config.deadline) as upstream:
-                    worker_dispatch = "possibly_sent"
-                    result = await upstream.call_tool(TOOL, order)
+                async with Client(transport, read_timeout_seconds=deadline) as upstream:
+                    properties = await upstream_properties(upstream)
+                    max_timeout = effective_max(properties, "timeout_ms", limits.max_timeout_ms)
+                    max_output = effective_max(properties, "max_output_tokens", limits.max_output_tokens)
+                    try:
+                        check_budgets(timeout_ms, max_output_tokens, max_timeout, max_output)
+                        if reasoning_effort is not None:
+                            supported = shared_efforts(limits, properties)
+                            check(reasoning_effort in supported, "REASONING_EFFORT",
+                                  field="reasoning_effort", allowed=supported)
+                    except Fault as fault:
+                        # Exit the SDK task group normally. Exceptions crossing
+                        # it can turn a local rejection into a transport fault.
+                        rejection = fault
+                    else:
+                        order["timeout_ms"] = min(limits.default_timeout_ms, max_timeout) if timeout_ms is None else timeout_ms
+                        order["max_output_tokens"] = min(DEFAULT_OUTPUT_TOKENS, max_output) if max_output_tokens is None else max_output_tokens
+                        order["request_id"] = order_id(owner, request_id, fresh, order)
+                        worker_dispatch = "possibly_sent"
+                        # The high-level SDK can issue follow-up calls for
+                        # inputRequired. Delegation has exactly one attempt.
+                        result = await upstream.session.call_tool(TOOL, order)
     except TimeoutError:
         # An order that ran out of time stays unresolved upstream; only Worker MCP settles it.
         raise Fault("TIMEOUT", worker_dispatch) from None
@@ -156,6 +273,8 @@ async def execute(task, context, request_id, data_class, cloud_allowed, timeout_
         fault = Fault("UNAVAILABLE", worker_dispatch)
         fault.cause = cause_of(exc)
         raise fault from None
+    if rejection is not None:
+        raise rejection
 
     text = "".join(block.text for block in result.content if getattr(block, "type", None) == "text")
     check(len(text) <= 262144, "SIZE", "sent")
@@ -184,11 +303,18 @@ async def execute(task, context, request_id, data_class, cloud_allowed, timeout_
     return {"ok": payload.get("status") == "ok" and not result.is_error, "worker": payload}
 
 
+def check_budgets(timeout_ms, max_output_tokens, max_timeout, max_output):
+    check(timeout_ms is None or 1 <= timeout_ms <= max_timeout, "TIMEOUT_LIMIT", field="timeout_ms",
+          minimum=1, maximum=max_timeout)
+    check(max_output_tokens is None or 1 <= max_output_tokens <= max_output, "OUTPUT_LIMIT",
+          field="max_output_tokens", minimum=1, maximum=max_output)
+
+
 async def dispatch(operation, *args):
     try:
         return await operation(*args)
     except Fault as fault:
-        error = {"code": fault.code, "worker_dispatch": fault.worker_dispatch}
+        error = {"code": fault.code, "worker_dispatch": fault.worker_dispatch, **fault.constraints}
         if fault.code == "UNAVAILABLE":
             error["retry_after_ms"] = int(max(0.0, _blocked_until - time.monotonic()) * 1000)
             if getattr(fault, "cause", None):

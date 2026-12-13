@@ -393,49 +393,66 @@
   "worker_execute": {
     "inputSchema": {
       "properties": {
-        "cloud_allowed": {
-          "default": false,
-          "title": "Cloud Allowed",
-          "type": "boolean"
+        "task": {
+          "title": "Task",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000,
+          "description": "UTF-8 byte limit also applies."
         },
         "context": {
           "default": "",
           "title": "Context",
-          "type": "string"
-        },
-        "data_class": {
-          "default": "synthetic",
-          "title": "Data Class",
-          "type": "string"
-        },
-        "format": {
-          "default": "text",
-          "title": "Format",
-          "type": "string"
-        },
-        "fresh": {
-          "default": false,
-          "title": "Fresh",
-          "type": "boolean"
-        },
-        "max_output_tokens": {
-          "default": 2000,
-          "title": "Max Output Tokens",
-          "type": "integer"
+          "type": "string",
+          "maxLength": 16000,
+          "description": "UTF-8 byte limit also applies."
         },
         "request_id": {
           "default": "",
           "title": "Request Id",
           "type": "string"
         },
-        "task": {
-          "title": "Task",
-          "type": "string"
+        "data_class": {
+          "default": "synthetic",
+          "title": "Data Class",
+          "type": "string",
+          "enum": [
+            "approved",
+            "synthetic"
+          ]
+        },
+        "cloud_allowed": {
+          "default": false,
+          "title": "Cloud Allowed",
+          "type": "boolean"
         },
         "timeout_ms": {
           "default": 60000,
           "title": "Timeout Ms",
-          "type": "integer"
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000
+        },
+        "max_output_tokens": {
+          "default": 2000,
+          "title": "Max Output Tokens",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "format": {
+          "default": "text",
+          "title": "Format",
+          "type": "string",
+          "enum": [
+            "json",
+            "text"
+          ]
+        },
+        "fresh": {
+          "default": false,
+          "title": "Fresh",
+          "type": "boolean"
         }
       },
       "required": [

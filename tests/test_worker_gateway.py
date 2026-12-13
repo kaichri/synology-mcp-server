@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +40,8 @@ class Upstream:
         self.calls = []
         self.text = text
         self.error = error
+        self.properties = {}
+        self.session = self
 
     def transport(self, url, http_client=None):
         self.attempts.append(url)
@@ -54,6 +57,10 @@ class Upstream:
     async def __aexit__(self, *exc):
         return False
 
+    async def list_tools(self):
+        tool = SimpleNamespace(name="worker_execute", input_schema={"properties": self.properties})
+        return SimpleNamespace(tools=[tool])
+
     async def call_tool(self, name, order):
         self.calls.append((name, order))
         if self.error is not None:
@@ -64,13 +71,14 @@ class Upstream:
         return type("Result", (), {"content": [block], "is_error": False})()
 
 
-def wire(monkeypatch, tmp_path, fake, deadline="5"):
+def wire(monkeypatch, tmp_path, fake, deadline="120"):
     monkeypatch.setenv("WORKER_MCP_URL", URL)
     monkeypatch.setenv("WORKER_MCP_TOKEN_FILE", str(secret(tmp_path)))
     monkeypatch.setenv("WORKER_MCP_COOLDOWN_SECONDS", "30")
     monkeypatch.setenv("WORKER_MCP_DEADLINE_SECONDS", deadline)
     monkeypatch.delenv("WORKER_MCP_MAX_TIMEOUT_MS", raising=False)
     monkeypatch.delenv("WORKER_MCP_MAX_OUTPUT_TOKENS", raising=False)
+    monkeypatch.delenv("WORKER_MCP_REASONING_EFFORTS", raising=False)
     monkeypatch.setattr(worker_client, "_blocked_until", 0.0)
     real_client = worker_client.httpx2.AsyncClient
 
@@ -175,7 +183,7 @@ def test_symlink_and_short_token_are_refused(monkeypatch, tmp_path):
     ({"format": "yaml"}, "FORMAT"),
     ({"timeout_ms": 0}, "TIMEOUT_LIMIT"),
     ({"timeout_ms": 61000}, "TIMEOUT_LIMIT"),
-    ({"max_output_tokens": 4001}, "OUTPUT_LIMIT"),
+    ({"max_output_tokens": 4097}, "OUTPUT_LIMIT"),
 ])
 def test_refused_before_any_connection(upstream, changes, code):
     with pytest.raises(Fault) as fault:
@@ -235,10 +243,10 @@ def test_timeout_never_retries_and_keeps_the_route_open(monkeypatch, tmp_path):
         await asyncio.sleep(6.5)
 
     fake.call_tool = slow
-    wire(monkeypatch, tmp_path, fake)
+    wire(monkeypatch, tmp_path, fake, deadline="5")
     marker = worker_client.actor.set(ACTOR)
     try:
-        result = dispatched()
+        result = dispatched(timeout_ms=3000)
     finally:
         worker_client.actor.reset(marker)
     assert result["error"]["code"] == "TIMEOUT"
@@ -284,7 +292,7 @@ def test_gateway_preserves_result_quality_without_retry(upstream, payload, quali
 
 
 def test_local_limit_rejection_sends_nothing(upstream):
-    assert dispatched(max_output_tokens=4001)["error"]["worker_dispatch"] == "not_sent"
+    assert dispatched(max_output_tokens=4097)["error"]["worker_dispatch"] == "not_sent"
     assert upstream.attempts == []
 
 
@@ -344,3 +352,47 @@ def test_write_scope_without_worker_configuration_keeps_ck_working(apps, monkeyp
     assert result["isError"] is False
     assert json.loads(result["content"][0]["text"])["error"]["code"] == "NOT_CONFIGURED"
     assert rpc(public, {"name": "current_time", "arguments": {}}, token)["isError"] is False
+
+
+def test_gateway_negotiates_limits_and_omits_unspecified_effort(upstream, monkeypatch):
+    monkeypatch.setenv("WORKER_MCP_MAX_OUTPUT_TOKENS", "16384")
+    upstream.properties = {"max_output_tokens": {"maximum": 8192}, "timeout_ms": {"maximum": 30000}}
+    assert dispatched(max_output_tokens=16384, timeout_ms=None)["error"] == {
+        "code": "OUTPUT_LIMIT", "worker_dispatch": "not_sent", "field": "max_output_tokens",
+        "minimum": 1, "maximum": 8192, "detail": "The order was refused before it reached Worker MCP.",
+    }
+    assert upstream.calls == []
+    assert dispatched(timeout_ms=30001, max_output_tokens=None)["error"]["maximum"] == 30000
+    assert upstream.calls == []
+    assert dispatched(timeout_ms=None, max_output_tokens=None)["ok"]
+    sent = upstream.calls[0][1]
+    assert (sent["timeout_ms"], sent["max_output_tokens"]) == (30000, 2000)
+    assert "reasoning_effort" not in sent
+
+
+def test_gateway_reaches_16k_with_new_worker_and_rejects_above(upstream, monkeypatch):
+    monkeypatch.setenv("WORKER_MCP_MAX_OUTPUT_TOKENS", "16384")
+    upstream.properties = {"max_output_tokens": {"maximum": 16384}}
+    assert dispatched(max_output_tokens=16384)["ok"]
+    assert upstream.calls[0][1]["max_output_tokens"] == 16384
+    assert dispatched(max_output_tokens=16385)["error"]["maximum"] == 16384
+    assert len(upstream.calls) == 1
+
+
+def test_existing_lower_gateway_cap_keeps_omission_usable(upstream, monkeypatch):
+    monkeypatch.setenv("WORKER_MCP_MAX_OUTPUT_TOKENS", "1000")
+    assert dispatched(max_output_tokens=None)["ok"]
+    assert upstream.calls[0][1]["max_output_tokens"] == 1000
+    assert dispatched(max_output_tokens=2000)["error"]["maximum"] == 1000
+    assert len(upstream.calls) == 1
+
+
+def test_reasoning_requires_both_gateway_and_upstream_support(upstream, monkeypatch):
+    monkeypatch.setenv("WORKER_MCP_REASONING_EFFORTS", "low,high")
+    assert dispatched(reasoning_effort="low")["error"]["allowed"] == []
+    assert upstream.calls == []
+    upstream.properties = {"reasoning_effort": {"enum": ["low", "none"]}}
+    assert dispatched(reasoning_effort="low")["ok"]
+    assert upstream.calls[0][1]["reasoning_effort"] == "low"
+    assert dispatched(reasoning_effort="high")["error"]["allowed"] == ["low"]
+    assert len(upstream.calls) == 1

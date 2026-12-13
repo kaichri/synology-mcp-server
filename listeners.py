@@ -84,6 +84,10 @@ class ToolSecurityMetadata:
                     schemes = [{"type": "oauth2", "scopes": [req_scope]}]
                 else:
                     schemes = [{"type": "noauth"}]
+                if tool.get("name") in WORKER_TOOLS and "inputSchema" in tool:
+                    from worker_client import advertised_schema, discover_properties
+                    properties = await discover_properties()
+                    tool = {**tool, "inputSchema": advertised_schema(tool["inputSchema"], properties)}
                 tools.append({
                     **tool,
                     "securitySchemes": schemes,
