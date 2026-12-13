@@ -187,6 +187,10 @@ For rollback from Worker MCP v0.0.5, restore the pinned CK predecessor Compose f
 
 An implicit replay keeps its pre-upgrade order identity. If its negotiated budget or timeout has changed, Worker MCP rejects the mismatch without inference. Repeat the original explicit values with the original caller identity and request ID to replay the booked order. Use a new request ID only for a new authorized order.
 
+**Production record, 13.12.2026.** The joint switch ran as `v005-20261213-184006-c3`: this server moved from `12543c426842` to `55fccc74ed4a` (image `sha256:f03c96e5d00b3e56f35c1e40141e9793ebf96c1e6e6e919fadc77b126932ba56`) and Worker MCP from `e26a2e43d42a` to `07063f38059f` (image `sha256:5b4127650ffa2b3f4ea014e2ef0c01b93e2fc47cabae0b151a269a9c704af2d5`). The operator reports both containers `healthy` afterwards, with the productive backups, the restore rehearsals and the ChatGPT and Codex acceptance passing. The retained predecessor images are `sha256:e7c2b2f533163acffdaacd3c45f35772cded06c51c69b2c144a13c3099a32778` (this server, `mcp-server-mcp-server:12543c426842`) and `sha256:682279990e9179375594012f271ec49a40a289ac60c6f77716718718aba8a902` (`worker-mcp:0.0.4`); both were `running` and `healthy` with zero restarts before the switch. Rollback order stays this server first, then the worker.
+
+Set budgets explicitly for managed clients — 2000 output tokens and a 30-second order timeout is the current conservative operating profile — instead of omitting them. Omitted values follow worker discovery (8192 by default), and an implicit replay that meets a changed effective budget is rejected before inference. Explicit values keep order identity, cost ceiling and legacy replay identity predictable. Launchers, build evidence and the rollback runbook live in the operator's private deployment archive outside both repositories and outside any temporary working directory; its location is recorded in the Worker MCP operations documentation (`DEPLOYMENT.md`).
+
 ## Synology Reverse Proxy
 
 DSM 7: **Control Panel > Login Portal > Advanced > Reverse Proxy**. Configure your public hostname; `mcp.example.com` is an example:
