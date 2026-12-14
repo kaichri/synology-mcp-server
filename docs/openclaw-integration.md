@@ -13,7 +13,7 @@ ChatGPT -> Synology MCP Server (Python 3.13 / httpx) -> OpenClaw admin-http-rpc 
 - **OpenClaw version:** `v2026.10.8` (no upgrade or state migration required; the bundled `admin-http-rpc` plugin has shipped with OpenClaw since May 2026 and is already present in `v2026.10.8`).
 - **Transport & dependencies:** Stateless JSON-over-HTTP via the already installed `httpx==0.28.1` (**zero new Python dependencies**).
 - **Authentication:** Private-network `Authorization: Bearer <OPENCLAW_GATEWAY_TOKEN>` stored server-side only (`config.env` / `OPENCLAW_GATEWAY_TOKEN_FILE`).
-- **Scope:** Phase A (status & cron reads), Phase B (cron CRUD & manual run), and `agents.list` — **9 MCP tools** in total. General agent conversation and session management (Phase C) are intentionally out of scope.
+- **Original scope:** Phase A (status & cron reads), Phase B (cron CRUD & manual run), and `agents.list` — **9 MCP tools** in total. General agent conversation and session management (Phase C) are intentionally out of scope.
 
 ### Evaluated & Rejected Alternatives
 
@@ -28,6 +28,8 @@ ChatGPT -> Synology MCP Server (Python 3.13 / httpx) -> OpenClaw admin-http-rpc 
 
 | MCP Tool | OpenClaw RPC Method(s) | External OAuth Scope | Annotations |
 | :--- | :--- | :--- | :--- |
+| `openclaw_topics_get` | `config.get`, `status`, `cron.list`, `channels.status` and Bot API reads | `mcp:read` | OAuth listener only |
+| `openclaw_topics_update` | Forum checks, `cron.get`, `cron.add`, `cron.update`, Bot API and registry | **`mcp:write`** | One-time plan, OAuth listener only |
 | `openclaw_status` | `health`, `status`, `cron.status` | `mcp:read` | `readOnly=true, idempotent=true` |
 | `openclaw_agents_list` | `agents.list` | `mcp:read` | `readOnly=true, idempotent=true` |
 | `openclaw_cron_list` | `cron.list` | `mcp:read` | `readOnly=true, idempotent=true` |
@@ -137,9 +139,9 @@ Keep `openclaw/config/` (`openclaw.json`, SQLite DBs), `openclaw/auth/`, and `wo
   - **Yahoo Finance Disclaimer:** Yahoo Finance's chart endpoint is an unofficial public endpoint without SLA, guaranteed availability, or formal commercial automation license; no scraping of broker/OTC sites or paid APIs is used.
 - **YouTube Monitor:** Already externalized (`youtube-channels.json`) and can be registered read-only or moved to `job-configs/` without new MCP tools.
 - **Telegram Forum Topics (`telegram-topics.config`):** Declarative registry of logical Telegram forum topic targets (see [telegram-topics.example.json](../telegram-topics.example.json), configured via `OPENCLAW_TELEGRAM_TOPICS_FILE` and registered as a 6th resource in `openclaw-resources.json`).
-  - **Security boundary (`telegram-topics-v1`):** Updating `telegram-topics.config` via `openclaw_resource_update` can **never** authorize a new Telegram supergroup — every `group.chatId` must already be present in the admin-controlled `OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS` env allowlist.
+  - **Security boundary (`telegram-topics-v1`):** Use [forum operations](telegram-forum.md) for all topic changes. Generic MCP writes to this resource are blocked. The server requires one explicit allowlisted forum and verifies its OpenClaw configuration.
   - **Canonical addressing & backwards compatibility:** `openclaw_cron_add` / `openclaw_cron_update` accept logical topic IDs (`delivery.target: "portfolio"` or `delivery.to: "portfolio"` / `"topic:portfolio"`), explicit canonical `-100<groupId>:topic:<threadId>`, or legacy private DM chat IDs, and normalize all topic deliveries to OpenClaw `v2026.10.8`'s native `<chatId>:topic:<threadId>` format. Unrouted supergroup broadcasts, unregistered/disabled topics, and unauthorized groups are rejected fail-closed.
-  - **Enriched read metadata:** `openclaw_cron_list` and `openclaw_cron_get` attach additive, backwards-compatible fields (`target`, `groupId`, `groupName`, `topicName`, `threadId`, `targetValid`) to `delivery` without changing the 24-tool surface or returning any root-level `"content"` key.
+  - **Enriched read metadata:** `openclaw_cron_list` and `openclaw_cron_get` attach additive, backwards-compatible fields (`target`, `groupId`, `groupName`, `topicName`, `threadId`, `targetValid`) to `delivery` without returning any root-level `"content"` key.
   - **OpenClaw group lockdown:** Configure `channels.telegram.groupPolicy: "allowlist"`, explicit `groupAllowFrom` user IDs, and remove `groups["*"]` in favor of only the explicitly allowed private supergroup ID (granting the bot only `Manage Topics` admin permission).
 - **News Monitor (deferred):** Do **not** enable writable feed URLs until `news-status.mjs` replaces `execSync(curl ...)` with native `fetch()` **and** enforces SSRF protections (no private IP/loopback targets, safe redirect handling, DNS-rebinding mitigation).
 - **Preservation across deployments:** External mounted configs (`job-configs/*.json`) and the NAS-local registry (`openclaw-resources.json`) are excluded from Git and Docker build contexts so future CK MCP updates never overwrite live production configurations with repository examples.

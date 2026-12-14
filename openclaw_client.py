@@ -946,7 +946,11 @@ class OpenClawClient:
             params["status"] = status
         return {"ok": True, "result": await self.rpc("cron.runs", params)}
 
-    async def cron_add(
+    async def cron_add(self, **kwargs):
+        params = await self.prepare_cron_add(**kwargs)
+        return {"ok": True, "result": await self.rpc("cron.add", params)}
+
+    async def prepare_cron_add(
         self,
         *,
         name: str,
@@ -1003,7 +1007,7 @@ class OpenClawClient:
             params["deleteAfterRun"] = delete_after_run
         if clean_failure_alert is not None:
             params["failureAlert"] = clean_failure_alert
-        return {"ok": True, "result": await self.rpc("cron.add", params)}
+        return params
 
     async def _resolved_job(self, job):
         view = deepcopy(job)
@@ -1097,6 +1101,11 @@ class OpenClawClient:
         if "delivery" in clean_patch and isinstance(merged.get("delivery"), dict):
             clean_patch["delivery"] = _validate_delivery(merged["delivery"], self.config, allow_server_fields=True)
             delivery=clean_patch["delivery"]
+            # The gateway merges delivery patches. 'none' alone retains the old address.
+            if delivery["mode"] == "none":
+                for field_name in ("channel", "to", "accountId"):
+                    if (existing.get("delivery") or {}).get(field_name) is not None:
+                        delivery[field_name] = None
             if (existing.get("delivery") or {}).get("threadId") is not None:
                 delivery["threadId"]=None
         if "failureAlert" in clean_patch and merged.get("failureAlert") is not None:
@@ -1161,9 +1170,99 @@ class OpenClawClient:
 
 async def call_openclaw(method: str, **kwargs: Any) -> dict[str, Any]:
     try:
-        client = OpenClawClient(OpenClawConfig.from_env())
-        return await getattr(client, method)(**kwargs)
+        from openclaw_resources import TOPIC_LOCK
+        if method in {"cron_update", "cron_add", "cron_remove", "cron_run"}:
+            if not TOPIC_LOCK.acquire(blocking=False):
+                raise OpenClawError("TOPIC_BUSY", "A scheduling operation is in progress.")
+            try:
+                return await getattr(OpenClawClient(OpenClawConfig.from_env()), method)(**kwargs)
+            finally:
+                TOPIC_LOCK.release()
+        return await getattr(OpenClawClient(OpenClawConfig.from_env()), method)(**kwargs)
     except OpenClawError as exc:
         return exc.as_dict()
     except Exception:
         return OpenClawError("OPENCLAW_UNAVAILABLE", "OpenClaw request could not be completed.").as_dict()
+
+
+# Forum administration. Keep the token out of HTTP client request logs, redirects,
+# proxies, trace hooks, exception strings and MCP results.
+class TelegramForum:
+    METHODS = frozenset({
+        "getMe", "getChat", "getChatMember", "getForumTopicIconStickers",
+        "createForumTopic", "editForumTopic", "closeForumTopic", "reopenForumTopic",
+    })
+
+    def __init__(self, chat):
+        self.chat = chat
+        path = Path(os.getenv("OPENCLAW_TELEGRAM_BOT_TOKEN_FILE", "/data/telegram-bot-token"))
+        try:
+            if (path.is_symlink() or not path.is_file() or path.stat().st_size > 256
+                    or (os.name == "posix" and path.stat().st_mode & 0o077)):
+                raise ValueError()
+            token = path.read_text(encoding="ascii").strip()
+            if not re.fullmatch(r"[0-9]{5,16}:[a-zA-Z0-9_-]{30,100}", token):
+                raise ValueError()
+        except (OSError, ValueError):
+            raise OpenClawError("BOT_SECRET_UNAVAILABLE", "Provision the existing bot secret file.") from None
+        self._token = token
+
+    def _post(self, method, params):
+        from http.client import HTTPSConnection
+        conn = HTTPSConnection("api.telegram.org", timeout=10)
+        conn.set_debuglevel(0)
+        try:
+            conn.request("POST", "/bot" + self._token + "/" + method, json.dumps(params),
+                         {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError()
+            data = json.loads(body)
+            if response.status == 200 and data.get("ok") is True:
+                return redact(data["result"], self._token)
+            if response.status in {400, 401, 403, 404, 429} and data.get("ok") is False:
+                raise OpenClawError("TELEGRAM_REJECTED", "Telegram rejected the request.")
+            raise ValueError()
+        except OpenClawError:
+            raise
+        except Exception:
+            raise OpenClawError("TELEGRAM_UNKNOWN", "Telegram outcome unknown. Reconcile before retry.") from None
+        finally:
+            conn.close()
+
+    async def call(self, method, **params):
+        if method not in self.METHODS or "chat_id" in params:
+            raise OpenClawError("TELEGRAM_DENIED", "Forbidden Telegram request.")
+        if method not in {"getMe", "getForumTopicIconStickers"}:
+            params["chat_id"] = self.chat
+        try:
+            async with asyncio.timeout(15):
+                return await asyncio.to_thread(self._post, method, params)
+        except TimeoutError:
+            raise OpenClawError("TELEGRAM_UNKNOWN", "Telegram outcome unknown.") from None
+
+    async def permissions(self, client):
+        me = await self.call("getMe")
+        # Narrow private call, never expose arbitrary methods, probes or config.
+        channels = await client._send_rpc("channels.status", {"probe": True}, None)
+        accounts = channels["channelAccounts"]["telegram"]
+        active = [a for a in accounts if a.get("enabled", True) and a.get("configured", True)]
+        if (len(active) != 1 or me.get("is_bot") is not True or type(me.get("id")) is not int
+                or (active[0].get("probe") or {}).get("bot", {}).get("id") != me["id"]):
+            raise OpenClawError("BOT_MISMATCH", "Cannot verify the OpenClaw Telegram identity.")
+        group = await self.call("getChat")
+        if (str(group.get("id")) != self.chat or group.get("type") != "supergroup"
+                or group.get("is_forum") is not True):
+            raise OpenClawError("FORUM_MISMATCH", "Cannot verify the authorized forum.")
+        member = await self.call("getChatMember", user_id=me["id"])
+        if member.get("user", {}).get("id") != me["id"]:
+            raise OpenClawError("BOT_MISMATCH", "Unexpected member identity.")
+        allowed = member.get("status") == "administrator" and member.get("can_manage_topics") is True
+        return {"source": "telegram", "forum": True, "openClawBot": True,
+                "can_manage_topics": allowed, "botId": me["id"]}
+
+    async def icons(self):
+        rows = await self.call("getForumTopicIconStickers")
+        return [{"id": row["custom_emoji_id"], "emoji": str(row.get("emoji", ""))[:24]}
+                for row in rows if re.fullmatch(r"[0-9]{1,24}", row.get("custom_emoji_id", ""))]

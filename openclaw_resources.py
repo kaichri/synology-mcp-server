@@ -15,12 +15,14 @@ Enforces:
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -28,10 +30,16 @@ import re
 import stat
 import threading
 import time
+import unicodedata
 from typing import Any
 from urllib.parse import urlsplit
 
 import jsonschema
+
+from openclaw_client import (OpenClawClient, OpenClawConfig, OpenClawError, TelegramForum,
+                             TELEGRAM_TOPIC_ADDRESS_RE, TELEGRAM_SUPERGROUP_RE,
+                             TelegramTopicEntry, _validate_full_job)
+from openclaw_models import actor, digest, ticket
 
 try:
     import fcntl  # type: ignore[import-not-found]
@@ -1128,3 +1136,493 @@ def update_resource(
             return result
     except ResourceError as exc:
         return exc.as_dict()
+
+
+# Forum registry and saga. These live alongside the atomic resource primitives
+# because the NAS build recipe pins the set of imported application files.
+TOPICS = "telegram-topics.config"
+TOPIC_DATA = Path("/data")
+TOPIC_LOCK = threading.Lock()
+PROTECTED = {"general", "system"}
+SECRET_PATTERN = re.compile(r"[0-9]{5,16}:[a-zA-Z0-9_-]{30,100}")
+
+
+def check_topic(condition, code="TOPIC_INVALID"):
+    if not condition:
+        raise OpenClawError(code, "Topic operation blocked.")
+
+
+def topic_name(name):
+    return " ".join(unicodedata.normalize("NFKC", name).casefold().replace("\ufe0f", "").split())
+
+
+def topic_audit(operation, phase, plan):
+    logging.getLogger(__name__).warning("forum operation=%s phase=%s actor=%s plan=%s",
+                                       operation, phase, digest(actor.get())[:12], digest(plan)[:16])
+
+
+def route_thread(route, chat):
+    if not isinstance(route, dict) or route.get("channel") not in (None, "telegram"):
+        return None
+    to = str(route.get("to", "")).removeprefix("telegram:")
+    match = TELEGRAM_TOPIC_ADDRESS_RE.fullmatch(to)
+    if match and match[1] == chat:
+        return int(match[2])
+    if to == chat and str(route.get("threadId", "")).isdigit():
+        return int(route["threadId"])
+    return None
+
+
+def read_forum(client):
+    resource = get_resource(TOPICS)
+    check_topic(resource.get("ok") and resource.get("exists"), "REGISTRY_UNAVAILABLE")
+    spec = load_registry().resources[TOPICS]
+    check_topic(spec.semantic_validator == "telegram-topics-v1" and
+                spec.path == Path(os.environ["OPENCLAW_TELEGRAM_TOPICS_FILE"]), "REGISTRY_MISMATCH")
+    validate_resource_content(spec, resource["data"])
+    groups = resource["data"]["groups"]
+    authorized = {v for v in client.config.allowed_telegram_chat_ids if TELEGRAM_SUPERGROUP_RE.fullmatch(v)}
+    check_topic(len(groups) == 1 and groups[0]["enabled"] and
+                authorized == {groups[0]["chatId"]}, "FORUM_NOT_AUTHORIZED")
+    group = groups[0]
+    entries = client.config.telegram_topics.by_id
+    check_topic(len(entries) == len(group["topics"]) and all(
+        t["id"] in entries and (entries[t["id"]].chat_id, entries[t["id"]].thread_id,
+                                entries[t["id"]].name, entries[t["id"]].enabled) ==
+        (group["chatId"], t["threadId"], t["name"], t["enabled"]) for t in group["topics"]
+    ), "REGISTRY_MISMATCH")
+    return resource
+
+
+async def forum_jobs(client):
+    jobs = {}
+    snapshot = None
+    while True:
+        page = await client.rpc("cron.list", {"includeDisabled": True, "limit": 200, "offset": len(jobs)})
+        if jobs:
+            check_topic(snapshot and snapshot == page.get("snapshotRevision"), "CRON_CONFLICT")
+        snapshot = page.get("snapshotRevision")
+        for job in page["jobs"]:
+            check_topic(job["id"] not in jobs and job.get("configRevision"), "CRON_CONFLICT")
+            jobs[job["id"]] = job
+        if not page.get("hasMore"):
+            check_topic(len(jobs) == page.get("total", len(jobs)), "CRON_INCOMPLETE")
+            return jobs
+        check_topic(page["jobs"] and len(jobs) < 10000, "CRON_INCOMPLETE")
+
+
+def observed_threads(status, chat):
+    result = {}
+    sessions = status.get("sessions") or {}
+    for source in [sessions, *sessions.get("byAgent", [])]:
+        for row in source.get("recent", []):
+            match = re.search(r":telegram:group:" + re.escape(chat) + r":topic:([0-9]+)$", row.get("key", ""))
+            if match:
+                key = int(match[1])
+                result[key] = max(result.get(key, 0), row.get("updatedAt") or 0)
+    return result
+
+
+class ForumWorkflow:
+    def __init__(self):
+        self.client = OpenClawClient(OpenClawConfig.from_env())
+        self.resource = read_forum(self.client)
+        self.group = self.resource["data"]["groups"][0]
+        self.chat = self.group["chatId"]
+        self.topics = {t["id"]: t for t in self.group["topics"]}
+        self.path = TOPIC_DATA / ("forum-" + digest(self.chat) + ".json")
+        self.state = {"creates": {}, "observations": {}, "assignments": {}, "renames": {}}
+        try:
+            self.state = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            pass
+        self.completed = []
+
+    def save(self):
+        _atomic_write_bytes(TOPIC_DATA, self.path, json.dumps(self.state).encode(), 0o600)
+
+    async def load(self):
+        snap = await self.client._model_rpc("config.get")
+        cfg = snap["sourceConfig"]
+        telegram = cfg["channels"]["telegram"]
+        groups = telegram.get("groups", {})
+        self.authorized = (telegram.get("enabled", True) and telegram.get("groupPolicy") == "allowlist"
+                           and self.chat in groups and "*" not in groups
+                           and groups[self.chat].get("enabled", True))
+        self.config_hash = snap["hash"]
+        check_topic(bool(self.config_hash), "VERIFY_OPENCLAW")
+        self.overrides = groups.get(self.chat, {}).get("topics", {})
+        self.models = cfg["channels"].get("modelByChannel", {}).get("telegram", {})
+        self.jobs = await forum_jobs(self.client)
+        self.observed = observed_threads(await self.client.rpc("status"), self.chat)
+        self.links = {}
+        for jid, job in self.jobs.items():
+            dest = job.get("delivery") or {}
+            for kind, route in (("delivery", dest), ("failureAlert", job.get("failureAlert")),
+                                ("failureDestination", dest.get("failureDestination"))):
+                tid = route_thread(route, self.chat)
+                if kind == "delivery" and dest.get("mode") == "none":
+                    tid = self.state["assignments"].get(jid)
+                    kind = "pending"
+                if tid:
+                    self.links.setdefault(tid, []).append({
+                        "id": jid, "name": job["name"], "via": kind,
+                        "active": kind != "pending" and job.get("enabled") is not False,
+                        "revision": job["configRevision"],
+                    })
+        self.revision = digest([self.resource["revision"], self.config_hash, self.state,
+                                {k: v["configRevision"] for k, v in self.jobs.items()}])
+
+    def protected(self, tid):
+        return (tid == 1 or str(tid) in self.overrides or f"{self.chat}:topic:{tid}" in self.models
+                or any(t["threadId"] == tid and (t.get("isGeneral") or t["id"] in PROTECTED)
+                       for t in self.topics.values())
+                or any((self.jobs[j["id"]].get("declarationKey") or "").startswith("heartbeat:")
+                       for j in self.links.get(tid, [])))
+
+    async def inventory(self, include_icons):
+        known = {t["threadId"] for t in self.topics.values()}
+        names = [topic_name(t["name"]) for t in self.topics.values()]
+        issues = []
+        if not self.authorized:
+            issues.append("OPENCLAW_GROUP_POLICY")
+        if len(set(names)) != len(names):
+            issues.append("DUPLICATE_NAME")
+        if self.links.keys() - known:
+            issues.append("UNREGISTERED_DELIVERY")
+        if any(jid not in self.jobs or (self.jobs[jid].get("delivery") or {}).get("mode") != "none"
+               for jid in self.state["assignments"]):
+            issues.append("STALE_PENDING_ASSIGNMENT")
+        if self.state["creates"] or self.state["renames"]:
+            issues.append("RECOVERY_PENDING")
+        result = dict(revision=self.revision, registryRevision=self.resource["revision"],
+                      consistent=not issues, issues=issues, completeTelegramList=False,
+                      writable=self.resource["writable"] and self.client.config.allow_write and self.authorized,
+                      pendingCreates=self.state["creates"], pendingRenames=self.state["renames"],
+                      topics=[], unregistered=[])
+        for tid in sorted(known | self.observed.keys() | self.links.keys()):
+            item = dict(threadId=tid, jobs=self.links.get(tid, []), protected=self.protected(tid),
+                        openClawRecentSessionAt=self.observed.get(tid),
+                        lastTelegramObservation=self.state["observations"].get(str(tid)))
+            if tid in known:
+                row = next(t for t in self.topics.values() if t["threadId"] == tid)
+                result["topics"].append(dict(item, slug=row["id"], name=row["name"],
+                                             enabled=row["enabled"], source="registry"))
+            else:
+                result["unregistered"].append(item)
+        try:
+            check_topic(self.authorized, "OPENCLAW_GROUP_POLICY")
+            bot = TelegramForum(self.chat)
+            result["permissions"] = await bot.permissions(self.client)
+            if include_icons:
+                result["icons"] = await bot.icons()
+        except OpenClawError as exc:
+            result.setdefault("permissions", {"can_manage_topics": None})
+            result["telegramError"] = exc.code
+        return result
+
+    def candidate(self, op, slug, name, tid):
+        data = deepcopy(self.resource["data"])
+        rows = data["groups"][0]["topics"]
+        if op in {"create", "register"}:
+            check_topic(tid not in {t["threadId"] for t in rows}, "THREAD_CONFLICT")
+            rows.append(dict(id=slug, name=name, threadId=tid, enabled=True, isGeneral=False))
+        elif op == "rename":
+            next(t for t in rows if t["id"] == slug)["name"] = name
+        elif op == "unregister":
+            rows.remove(self.topics[slug])
+        validate_resource_content(load_registry().resources[TOPICS], data)
+        return data
+
+    def preview_client(self, slug, name, tid):
+        registry = deepcopy(self.client.config.telegram_topics)
+        entry = TelegramTopicEntry(slug, name, self.group["id"], self.group["name"], self.chat, tid, True)
+        registry.by_id[slug] = entry
+        registry.by_chat_thread[self.chat, tid] = entry
+        return OpenClawClient(replace(self.client.config, telegram_topics=registry))
+
+    async def verify(self, expected):
+        self.client = OpenClawClient(OpenClawConfig.from_env())
+        current = read_forum(self.client)
+        check_topic(current["data"] == expected, "VERIFY_REGISTRY")
+        snap = await self.client._model_rpc("config.get")
+        check_topic(snap["hash"] == self.config_hash, "VERIFY_OPENCLAW")
+        return current["revision"]
+
+
+    async def job_steps(self, client, op, slug, tid, options, dry):
+        steps = []
+        activate = options["activate_delivery"]
+        for jid in options["job_ids"]:
+            job = self.jobs.get(jid)
+            check_topic(job and not (job.get("declarationKey") or "").startswith("heartbeat:")
+                        and job["payload"]["kind"] == "agentTurn", "JOB_PROTECTED")
+            route = job.get("delivery") or {}
+            old = route_thread(route, self.chat)
+            pending = self.state["assignments"].get(jid)
+            live = route.get("mode") == "announce"
+            if live:
+                check_topic(old and old in {t["threadId"] for t in self.topics.values()}
+                            and not self.protected(old), "PROTECTED_ROUTE")
+            else:
+                check_topic(route.get("mode") == "none", "UNSUPPORTED_ROUTE")
+            check_topic(not route.get("completionDestination") and not route.get("accountId"),
+                        "UNSUPPORTED_ROUTE")
+            patch = {}
+            if op == "unassign":
+                check_topic((old if live else pending) == tid, "JOB_NOT_ASSIGNED")
+                if live:
+                    patch["delivery"] = {"mode": "none"}
+                target = None
+            else:
+                target = tid
+                if (live or activate) and (not live or old != tid):
+                    patch["delivery"] = {"mode": "announce", "channel": "telegram", "target": slug}
+                if options["enable_jobs"] and not job["enabled"]:
+                    patch["enabled"] = True
+            if patch:
+                await client.cron_update(job_id=jid, patch=patch, expected_config_revision=job["configRevision"],
+                                         dry_run=dry)
+            delivery_on = bool(target and (live or activate))
+            step = dict(id=jid, name=job["name"], previousThreadId=old if live else pending,
+                        delivery=delivery_on, enabled=patch.get("enabled", job["enabled"]),
+                        previouslyEnabled=job["enabled"], previousDelivery=live,
+                        wildcardTools="*" in job["payload"].get("toolsAllow", []))
+            steps.append(step)
+            if not dry:
+                if not patch:
+                    current = await client.rpc("cron.get", {"id": jid})
+                    check_topic(current.get("configRevision") == job["configRevision"], "CRON_CONFLICT")
+                if target and not delivery_on:
+                    self.state["assignments"][jid] = tid
+                else:
+                    self.state["assignments"].pop(jid, None)
+                self.save()
+                self.completed.append(jid)
+        new = options["new_job"]
+        if new is not None:
+            check_topic(new and not set(new) - {"name", "agent_id", "payload", "schedule", "description",
+                                                "wake_mode", "delete_after_run"}
+                        and new.get("payload", {}).get("kind") == "agentTurn", "INVALID_NEW_JOB")
+            args = dict(new, enabled=options["enable_jobs"],
+                        delivery={"mode": "announce", "channel": "telegram", "target": slug}
+                        if activate else {"mode": "none"},
+                        declaration_key="ck-mcp:forum:" + digest([self.chat, slug, new])[:32])
+            check_topic(not any(j.get("declarationKey") == args["declaration_key"] or
+                                j["name"] == new.get("name") for j in self.jobs.values()), "JOB_CONFLICT")
+            params = await client.prepare_cron_add(**args)
+            _validate_full_job(params, client.config)
+            steps.append(dict(newJob=new["name"], enabled=args["enabled"], delivery=activate,
+                              schedule=params["schedule"], agent=params.get("agentId")))
+            if not dry:
+                created = await client.rpc("cron.add", params)
+                jid = created.get("job", created)["id"]
+                stored = await client.rpc("cron.get", {"id": jid})
+                dest = stored.get("delivery", {})
+                check_topic(stored["id"] == jid and stored["enabled"] == args["enabled"]
+                            and stored.get("declarationKey") == args["declaration_key"]
+                            and dest.get("mode") == args["delivery"]["mode"]
+                            and (not activate or route_thread(dest, self.chat) == tid), "VERIFY_NEW_JOB")
+                if not activate:
+                    self.state["assignments"][jid] = tid
+                    self.save()
+                self.completed.append(jid)
+        return steps
+
+    async def change(self, options):
+        self.client._require_write_enabled()
+        check_topic(self.resource["writable"], "RESOURCE_WRITE_DISABLED")
+        check_topic(self.authorized, "OPENCLAW_GROUP_POLICY")
+        op, slug, name = options["operation"], options["slug"], options["name"]
+        dry, plan = options["dry_run"], options["plan_id"]
+        ids = options["job_ids"]
+        check_topic(len(ids) <= 20 and len(set(ids)) == len(ids))
+        check_topic(op in {"create", "register", "rename", "close", "reopen", "unregister", "assign", "unassign"})
+        check_topic(TELEGRAM_SLUG_RE.fullmatch(slug) and not slug.isdigit()
+                    and slug not in PROTECTED, "PROTECTED_TOPIC")
+        check_topic((dry and plan is None) or (not dry and plan and options["expected_revision"]), "PLAN_REQUIRED")
+        check_topic(options["expected_revision"] in (None, self.revision), "REVISION_CONFLICT")
+        check_topic(not options["confirm_active"] or op == "close")
+        check_topic(not options["icon_id"] or op == "create")
+        check_topic((options["thread_id"] is not None) == (op == "register"))
+        check_topic((name is not None) == (op in {"create", "register", "rename"}))
+        check_topic(op in {"create", "register", "assign", "unassign"} or not ids)
+        check_topic(op not in {"assign", "unassign"} or ids or (op == "assign" and options["new_job"]))
+        check_topic(options["new_job"] is None or op in {"create", "assign"})
+        check_topic(not (options["activate_delivery"] or options["enable_jobs"]) or
+                    (op != "unassign" and (ids or options["new_job"])))
+        check_topic(not options["enable_jobs"] or options["activate_delivery"])
+        creates = self.state["creates"]
+        renames = self.state["renames"]
+        pending = creates.get(slug)
+        entry = self.topics.get(slug)
+        adding = op in {"create", "register"}
+        # Crash between atomic registry replacement and clearing the journal.
+        persisted = bool(entry and (pending or slug in renames) and entry["name"] == name)
+        check_topic((entry is None) == adding or (adding and persisted), "SLUG_CONFLICT")
+        if name is not None:
+            check_topic(name == name.strip() and 1 <= len(name) <= 120 and topic_name(name)
+                        and not SECRET_PATTERN.search(name)
+                        and not any(unicodedata.category(c) in {"Cc", "Cs"} for c in name))
+            check_topic(not any(topic_name(t["name"]) == topic_name(name)
+                                for t in self.topics.values() if not (persisted and t is entry)), "NAME_CONFLICT")
+            check_topic(not any(k != slug and topic_name(v["name"]) == topic_name(name)
+                                for k, v in {**creates, **renames}.items()), "PENDING_CONFLICT")
+        if pending:
+            check_topic(pending["name"] == name, "RECOVERY_CONFLICT")
+            if pending["outcome"] == "nameMismatch":
+                check_topic(op == "register" and options["thread_id"] == pending["threadId"], "VERIFY_CREATED_NAME")
+            elif pending.get("threadId"):
+                check_topic(op == "create" and not options["icon_id"], "RESUME_CREATE")
+            else:
+                check_topic(op == "register" and (persisted or
+                            self.observed.get(options["thread_id"], 0) >= int(pending["startedAt"] * 1000)),
+                            "CREATE_UNKNOWN_RECONCILE")
+        if slug in renames:
+            check_topic(op == "rename" and name == renames[slug]["name"]
+                        and entry["threadId"] == renames[slug]["threadId"], "RESUME_RENAME")
+        if op == "create":
+            check_topic(not pending or pending["outcome"] == "created", "CREATE_UNKNOWN_RECONCILE")
+            tid = (pending or {}).get("threadId")
+        elif op == "register":
+            tid = options["thread_id"]
+        else:
+            tid = entry["threadId"]
+        if persisted:
+            check_topic(tid == entry["threadId"], "RECOVERY_CONFLICT")
+        if tid is not None:
+            check_topic(type(tid) is int and 1 < tid <= 2147483647 and not self.protected(tid),
+                        "PROTECTED_TOPIC")
+            check_topic(not any(k != slug and v.get("threadId") == tid for k, v in creates.items()),
+                        "PENDING_CONFLICT")
+        links = self.links.get(tid, [])
+        active = [j for j in links if j["active"]]
+        check_topic(op != "unregister" or not links, "TOPIC_IN_USE")
+        if op == "close" and active and not dry:
+            check_topic(options["confirm_active"], "CONFIRM_ACTIVE_REQUIRED")
+        if op == "assign" or (op == "register" and ids):
+            check_topic((not entry or entry["enabled"]) and
+                        self.state["observations"].get(str(tid), {}).get("status") != "closed", "TOPIC_CLOSED")
+        remote = op in {"create", "rename", "close", "reopen"} and not pending and slug not in renames
+        permissions = None
+        if remote:
+            bot = TelegramForum(self.chat)
+            permissions = await bot.permissions(self.client)
+            check_topic(permissions["can_manage_topics"], "CAN_MANAGE_TOPICS_REQUIRED")
+            if options["icon_id"]:
+                check_topic(options["icon_id"] in {row["id"] for row in await bot.icons()}, "INVALID_ICON")
+        # A local placeholder validates schema, size and cron policy without predicting Telegram's ID.
+        preview_tid = tid or next(n for n in range(2147483647, 2147483000, -1)
+                                  if all(t["threadId"] != n for t in self.topics.values()))
+        candidate = self.resource["data"] if persisted else self.candidate(op, slug, name, preview_tid)
+        if candidate != self.resource["data"]:
+            result = update_resource(TOPICS, self.resource["revision"], candidate, dry_run=True)
+            check_topic(result.get("ok"), "REGISTRY_PREFLIGHT")
+        preview = self.preview_client(slug, name, preview_tid) if adding else self.client
+        steps = await self.job_steps(preview, op, slug, preview_tid, options, True)
+        intent = ["forum", self.revision, permissions, steps, active,
+                  {k: v for k, v in options.items() if k not in
+                   {"expected_revision", "plan_id", "dry_run", "confirm_active"}}]
+        if dry:
+            key, expires = ticket(intent)
+            topic_audit(op, "planned", key)
+            return dict(dryRun=True, plan_id=key, expiresAt=expires, expected_revision=self.revision,
+                        operation=op, slug=slug, name=name or entry["name"], threadId=tid, jobs=steps,
+                        telegramWrite=remote, permissions=permissions, activeDeliveries=active,
+                        requiresConfirmActive=bool(active and op == "close"),
+                        recovery=bool(pending or slug in renames), icon_id=options["icon_id"])
+        ticket(intent, plan, consume=True)
+        topic_audit(op, "applying", plan)
+        check_topic(get_resource(TOPICS, metadata_only=True).get("revision") == self.resource["revision"],
+                    "REVISION_CONFLICT")
+        latest = await self.client._model_rpc("config.get")
+        check_topic(latest["hash"] == self.config_hash, "REVISION_CONFLICT")
+        if op in {"close", "unregister"}:
+            latest_jobs = await forum_jobs(self.client)
+            check_topic({k: v["configRevision"] for k, v in latest_jobs.items()} ==
+                        {k: v["configRevision"] for k, v in self.jobs.items()}, "CRON_CONFLICT")
+        if remote:
+            await self.telegram_step(bot, op, slug, name, tid, options["icon_id"])
+            if op == "create":
+                tid = creates[slug]["threadId"]
+                candidate = self.candidate(op, slug, name, tid)
+        if candidate != self.resource["data"]:
+            result = update_resource(TOPICS, self.resource["revision"], candidate)
+            check_topic(result.get("ok"), "REGISTRY_WRITE_FAILED")
+        revision = await self.verify(candidate)
+        if adding:
+            creates.pop(slug, None)
+        if op == "rename":
+            renames.pop(slug, None)
+        self.save()
+        self.completed.append("registryVerified")
+        self.verified_thread = tid
+        await self.job_steps(self.client, op, slug, tid, options, False)
+        topic_audit(op, "verified", plan)
+        return dict(dryRun=False, operation=op, slug=slug, threadId=tid,
+                    registryRevision=revision, completed=self.completed)
+
+    async def telegram_step(self, bot, op, slug, name, tid, icon):
+        if op == "create":
+            creates = self.state["creates"]
+            creates[slug] = {"name": name, "outcome": "unknown", "startedAt": time.time()}
+            self.save()  # A crash or lost response must block a second create, even after restart.
+            try:
+                result = await bot.call("createForumTopic", name=name,
+                                        **({"icon_custom_emoji_id": icon} if icon else {}))
+            except OpenClawError as exc:
+                if exc.code == "TELEGRAM_REJECTED":
+                    del creates[slug]
+                    self.save()
+                raise
+            tid = result.get("message_thread_id") if isinstance(result, dict) else None
+            check_topic(type(tid) is int and 1 < tid <= 2147483647, "TELEGRAM_UNKNOWN")
+            creates[slug].update(threadId=tid, outcome="created" if result.get("name") == name else "nameMismatch")
+            self.save()  # Persist the real ID before any registry validation or write.
+            check_topic(result.get("name") == name, "TELEGRAM_NAME_MISMATCH")
+        else:
+            method = {"rename": "editForumTopic", "close": "closeForumTopic", "reopen": "reopenForumTopic"}[op]
+            result = await bot.call(method, message_thread_id=tid, **({"name": name} if name else {}))
+            check_topic(result is True, "TELEGRAM_UNKNOWN")
+            if op == "rename":
+                self.state["renames"][slug] = dict(threadId=tid, name=name)
+        observation = self.state["observations"].setdefault(str(tid), {})
+        if op != "rename":
+            observation.update(status="closed" if op == "close" else "open", statusAt=time.time())
+        if name:
+            observation.update(name=name, nameAt=time.time())
+        self.save()
+        self.completed.append("telegram")
+
+
+async def forum_dispatch(options=None, include_icons=False):
+    workflow = None
+    locked = False
+    try:
+        if options is not None:
+            check_topic(actor.get(), "OAUTH_REQUIRED")
+            locked = TOPIC_LOCK.acquire(blocking=False)
+            check_topic(locked, "TOPIC_BUSY")
+        workflow = ForumWorkflow()
+        await workflow.load()
+        response = await (workflow.change(options) if options is not None else workflow.inventory(include_icons))
+        return json.loads(SECRET_PATTERN.sub("[REDACTED]", json.dumps(dict(ok=True, **response))))
+    except Exception as exc:
+        code = exc.code if isinstance(exc, (OpenClawError, ResourceError)) else "TOPIC_UNAVAILABLE"
+        result = {"ok": False, "error": {"code": code}}
+        if options is not None:
+            topic_audit("request", code, options["plan_id"])
+            if workflow:
+                result["completed"] = workflow.completed
+                if hasattr(workflow, "verified_thread"):
+                    result["threadId"] = workflow.verified_thread
+                    result["reconcileJobsBeforeRetry"] = True
+                record = workflow.state["creates"].get(options["slug"])
+                if record:
+                    result["creation"] = {"outcome": record["outcome"], "threadId": record.get("threadId")}
+        if code == "CAN_MANAGE_TOPICS_REQUIRED":
+            result["setup"] = "Grant the existing forum bot only Manage Topics as administrator."
+        return result
+    finally:
+        if locked:
+            TOPIC_LOCK.release()

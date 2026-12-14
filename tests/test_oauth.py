@@ -13,7 +13,7 @@ import jwt
 import pytest
 from starlette.testclient import TestClient
 
-from listeners import WORKER_TOOLS, WRITE_TOOLS, create_apps
+from listeners import OAUTH_ONLY, WRITE_TOOLS, create_apps
 from oauth_config import OAuthConfig
 from oauth_server import COOKIE, OAuthService
 from oauth_store import digest
@@ -233,7 +233,7 @@ def test_full_oauth_flow_identical_tools_and_call(apps):
         expected_scope = "mcp:write" if tool["name"] in WRITE_TOOLS else "mcp:read"
         assert tool["_meta"]["securitySchemes"] == [{"type": "oauth2", "scopes": [expected_scope]}]
         assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"]
-    visible = [t for t in public_tools if t["name"] not in WORKER_TOOLS]
+    visible = [t for t in public_tools if t["name"] not in OAUTH_ONLY]
     assert [{k: v for k, v in t.items() if k not in ("_meta", "securitySchemes")} for t in lan_tools] == [
         {k: v for k, v in t.items() if k not in ("_meta", "securitySchemes")} for t in visible]
     expected = json.loads(__import__('pathlib').Path("tests/tool_schemas.json").read_text())

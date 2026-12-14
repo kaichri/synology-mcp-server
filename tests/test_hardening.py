@@ -27,8 +27,8 @@ def test_security_metadata_is_request_local(apps):
         public_future = pool.submit(tools_list, public, token)
         lan_tools, _ = lan_future.result()
         public_tools, _ = public_future.result()
-    # The worker upstream is the only tool the unauthenticated LAN listener must never see.
-    assert len(public_tools) == 30 and len(lan_tools) == 29
+    assert not {t["name"] for t in lan_tools} & listeners.OAUTH_ONLY
+    assert len(public_tools) == 32 and len(lan_tools) == 29
     assert [t["name"] for t in public_tools if t["name"] in listeners.WORKER_TOOLS] == ["worker_execute"]
     assert not [t["name"] for t in lan_tools if t["name"] in listeners.WORKER_TOOLS]
     for tool in public_tools:

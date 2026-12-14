@@ -30,11 +30,13 @@ WRITE_TOOLS = frozenset({
     "openclaw_cron_remove",
     "openclaw_cron_run",
     "openclaw_resource_update",
+    "openclaw_topics_update",
     "worker_execute",
 })
 
 # Worker MCP is a paid inference upstream: its tools never appear on the unauthenticated LAN listener.
 WORKER_TOOLS = frozenset({"worker_execute"})
+OAUTH_ONLY = WORKER_TOOLS | {"openclaw_topics_get", "openclaw_topics_update"}
 
 
 def tool_error(text, challenge=None):
@@ -47,11 +49,19 @@ class ToolSecurityMetadata:
     """SDK context middleware returns wire dictionaries and enforces per-tool OAuth scopes."""
     async def __call__(self, ctx, call_next):
         oauth = ctx.request.scope.get("mcp_external_oauth") if ctx.request is not None else None
+        if ctx.method == "tools/call":
+            params = ctx.params if isinstance(ctx.params, dict) else vars(ctx.params)
+            if params.get("name") in OAUTH_ONLY - WORKER_TOOLS:
+                args = params.get("arguments") or {}
+                if not isinstance(args, dict) or set(args) & {"chat_id", "chatId", "bot_token", "token", "botToken"}:
+                    return tool_error("Forum and bot are server-controlled")
         if oauth is None and ctx.method == "tools/call":
             params = ctx.params if isinstance(ctx.params, dict) else vars(ctx.params)
             name, args = params.get("name"), params.get("arguments") or {}
             patch = args.get("patch") if name == "openclaw_cron_update" else args
             payload = patch.get("payload") if isinstance(patch, dict) else None
+            if name in OAUTH_ONLY - WORKER_TOOLS:
+                return tool_error("Forum management requires the authenticated OAuth listener")
             if name in WORKER_TOOLS:
                 return tool_error("Worker delegation requires the authenticated OAuth listener")
             if name in {"openrouter_get", "openrouter_update", "openclaw_models_update", "openclaw_model_test"} or (
@@ -77,7 +87,7 @@ class ToolSecurityMetadata:
             external = oauth is not None
             tools = []
             for tool in result["tools"]:
-                if not external and tool.get("name") in WORKER_TOOLS:
+                if not external and tool.get("name") in OAUTH_ONLY:
                     continue
                 if external:
                     req_scope = "mcp:write" if tool.get("name") in WRITE_TOOLS else "mcp:read"

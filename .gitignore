@@ -37,6 +37,9 @@ credentials/
 credentials.json
 credentials.*.json
 secrets.json
+telegram-bot-token
+telegram-topics.json
+forum-*.json
 secrets.*.json
 *.pem
 *.key

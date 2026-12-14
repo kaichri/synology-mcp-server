@@ -1,3 +1,4 @@
+from typing import Literal
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 import asyncio
@@ -1278,6 +1279,38 @@ async def worker_execute(
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def openclaw_topics_get(include_icons: bool = False) -> dict:
+    """List registered forum topics, cron links, recent OpenClaw sessions, recovery and consistency.
+    Check live bot rights and optionally icons. Telegram cannot enumerate all topics or confirm current status.
+    """
+    from openclaw_resources import forum_dispatch
+    return await forum_dispatch(include_icons=include_icons)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+async def openclaw_topics_update(
+    operation: Literal["create", "rename", "close", "reopen", "register", "unregister", "assign", "unassign"],
+    slug: str, name: str | None = None, thread_id: int | None = None, icon_id: str | None = None,
+    job_ids: list[str] | None = None, new_job: dict | None = None, activate_delivery: bool = False,
+    enable_jobs: bool = False, confirm_active: bool = False, expected_revision: str | None = None,
+    dry_run: bool = True, plan_id: str | None = None,
+) -> dict:
+    """Manage the authorized forum. Always preview, show changes, obtain explicit user approval, then
+    repeat with dry_run=false, plan_id and expected_revision. Supply name for create/rename/register,
+    thread_id ONLY for register. Never repeat an unknown create. Inspect pendingCreates and recent
+    sessions, reconcile a verified ID via register. Resume a known ID via create without icon_id.
+    Assign moves existing delivery. Silent jobs stay pending unless activate_delivery=true.
+    enable_jobs separately starts disabled schedules. create/assign accept new_job with name, schedule,
+    agentTurn payload and agent_id. For close review activeDeliveries and explicitly confirm_active.
+    Unassign disables delivery. Unregister only removes an unused registry entry, never history.
+    """
+    options = locals().copy()
+    options["job_ids"] = job_ids or []
+    from openclaw_resources import forum_dispatch
+    return await forum_dispatch(options)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 async def openclaw_status() -> dict:
     """Read OpenClaw Gateway health, runtime status, cron scheduler status, and local write/delivery policy."""
     from openclaw_client import call_openclaw
@@ -1447,7 +1480,9 @@ async def openclaw_resource_update(
     Requires expected_revision from openclaw_resource_get for optimistic concurrency control.
     Set dry_run=true to validate and preview the resulting revision without writing.
     """
-    from openclaw_resources import update_resource
+    from openclaw_resources import TOPICS, update_resource
+    if resource_id == TOPICS:
+        return {"ok": False, "error": {"code": "USE_OPENCLAW_TOPICS_UPDATE"}}
     return await asyncio.to_thread(
         update_resource,
         resource_id=resource_id,

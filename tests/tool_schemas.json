@@ -1184,5 +1184,158 @@
       "type": "object"
     },
     "outputSchema": null
+  },
+  "openclaw_topics_get": {
+    "inputSchema": {
+      "properties": {
+        "include_icons": {
+          "default": false,
+          "title": "Include Icons",
+          "type": "boolean"
+        }
+      },
+      "title": "openclaw_topics_getArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_topics_update": {
+    "inputSchema": {
+      "properties": {
+        "activate_delivery": {
+          "default": false,
+          "title": "Activate Delivery",
+          "type": "boolean"
+        },
+        "confirm_active": {
+          "default": false,
+          "title": "Confirm Active",
+          "type": "boolean"
+        },
+        "dry_run": {
+          "default": true,
+          "title": "Dry Run",
+          "type": "boolean"
+        },
+        "enable_jobs": {
+          "default": false,
+          "title": "Enable Jobs",
+          "type": "boolean"
+        },
+        "expected_revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Revision"
+        },
+        "icon_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Icon Id"
+        },
+        "job_ids": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Ids"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "new_job": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "New Job"
+        },
+        "operation": {
+          "enum": [
+            "create",
+            "rename",
+            "close",
+            "reopen",
+            "register",
+            "unregister",
+            "assign",
+            "unassign"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "plan_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Id"
+        },
+        "slug": {
+          "title": "Slug",
+          "type": "string"
+        },
+        "thread_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thread Id"
+        }
+      },
+      "required": [
+        "operation",
+        "slug"
+      ],
+      "title": "openclaw_topics_updateArguments",
+      "type": "object"
+    },
+    "outputSchema": null
   }
 }
