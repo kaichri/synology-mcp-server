@@ -25,6 +25,7 @@ data
 tests
 docs
 tools
+nas-admin
 .github
 pyproject.toml
 analysis-xeneon

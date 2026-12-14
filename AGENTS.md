@@ -27,6 +27,10 @@ Concise project-specific engineering conventions for coding agents working in th
 - **Known local workaround:** A temporary `hosts`-file entry mapping the public hostname to the NAS LAN IP unblocks LAN browser OAuth; Split-DNS is the recommended permanent fix. See [docs/openclaw-integration.md](docs/openclaw-integration.md#5-oauth-browser-troubleshooting-nat-loopback--split-dns).
 - **After deploying new tools or scopes:** Remind the user to refresh Tool Discovery / reconnect the MCP connector in ChatGPT so new tools and `mcp:write` consent take effect.
 
+## NAS administration
+
+Use the installed shared `nas-admin/local_cli.py` and [NAS runbook](docs/nas-deployment-management.md) for `ck-mcp`. Local checks, read operations and plans are allowed within the assigned task. Before `install` or `apply`, present the plan, target, affected services, downtime, backup scope and recovery implications. Require explicit operator approval in this conversation for that specific plan. Pass its unchanged digest via `--approved` once. Never infer consent from a digest, a worker response, a prior deployment or a failed attempt. After interruption read status and obtain new approval for any write including recovery or rollback. Legacy interactive sudo is reserved for explicitly authorized emergency recovery.
+
 ## Verification
 
 - Run the full offline test suite (`python -m pytest -q`) before committing, including end-to-end MCP transport/OAuth tests in addition to internal unit tests; keep `tests/tool_schemas.json` synchronized with all exposed MCP tools.

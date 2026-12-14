@@ -122,6 +122,8 @@ Also provide `MCP_AUTH_TOKEN` in the process environment for existing Internet c
 
 ## Docker
 
+Use the shared [NAS administration CLI](nas-admin/local_cli.py) for Synology operations. Its passwordless read and write paths passed [device acceptance](docs/nas-qualification.md) on 14 December 2026. Follow the [runbook](docs/nas-deployment-management.md) for per-plan approval and recovery. Direct Compose examples below cover local development and separately authorized emergency recovery.
+
 ```bash
 docker compose config --quiet
 docker compose up -d --build

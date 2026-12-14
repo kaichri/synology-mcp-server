@@ -66,3 +66,6 @@ data/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# nas-admin local operator state (hosts, keys, plans, tickets)
+nas-admin/local/

@@ -1,0 +1,270 @@
+"""Agent CLI. Only install uses a console and interactive sudo."""
+import argparse
+import base64
+import io
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "nas_side"))
+import control
+import operations as ops
+import resources
+
+LAUNCHERS = {
+    "backup.py": "0ad4d1d6677cd3b546b8457b301ea5bb9c527888bf387da331415bca41a31b11",
+    "release.py": "08053864061241086fbfb73d31df34d12728c7d1b29f090fc804f5ee3b4ff28a",
+}
+RECIPES = {
+    "ck-mcp": "299da8b6dd80edbe914048327913bb192f24c7a1d5c99b00b4c1df2d01be3db4",
+    "worker-mcp": "2244e4499e2e3c7d96c81940802f95f0c26c31ef6b128d32bd44e06364eaa2c9",
+    "openportfolio": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
+}
+
+
+def config():
+    values = {}
+    for line in (HERE / "local/local.env").read_text(encoding="utf-8-sig").splitlines():
+        if line.strip() and not line.startswith("#"):
+            key, _, value = line.partition("=")
+            values[key.strip()] = value.strip()
+    for key in ["SSH_KEY", "KNOWN_HOSTS"]:
+        ops.require(Path(values[key]).is_file(), "missing " + key)
+    ops.require(re.fullmatch(r"[a-zA-Z0-9._:][a-zA-Z0-9.:_-]*", values["NAS_HOST"])
+                and values["NAS_HOST"] != "nas.example.com", "invalid NAS host")
+    return values
+
+
+def ssh(settings, command, tty=False):
+    return ["ssh", "-F", "none", "-tt" if tty else "-T", "-i", settings["SSH_KEY"],
+            "-p", settings["NAS_PORT"], "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+            "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+            "-o", 'UserKnownHostsFile="' + settings["KNOWN_HOSTS"].replace("\\", "/") + '"',
+            "-o", "GlobalKnownHostsFile=none", "-o", "ForwardAgent=no",
+            "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=12",
+            "-l", settings["ADMIN_USER"], settings["NAS_HOST"], command]
+
+
+def invoke(settings, action, data=b""):
+    ops.require(action in control.ACTIONS and len(data) <= ops.MAX_REQUEST, "invalid action or size")
+    role = "read" if action in resources.READS else "write"
+    command = "/usr/bin/sudo -k -n -- /usr/local/lib/nas-ops/" + role
+    data = ops.encode(dict(json.loads(data or b"{}"), action=action))
+    ops.require(len(data) <= ops.MAX_REQUEST, "oversize request")
+    result = subprocess.run(ssh(settings, command), input=data, stdout=subprocess.PIPE,
+                            timeout=150 if role == "read" else 7200)
+    if result.returncode:
+        raise RuntimeError("NAS call failed. Check status before any further action. " +
+                           (json.loads(result.stdout).get("error", "") if result.stdout else ""))
+    return json.loads(result.stdout)
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", str(repo), *args])
+
+
+def repository(settings, service):
+    if service == "ck-mcp":
+        return HERE.parent
+    if service == "openportfolio":
+        return Path(settings.get("PORTFOLIO_REPO", HERE.parents[1] / "open-portfolio"))
+    return Path(settings.get("WORKER_REPO", HERE.parents[1] / "worker-mcp"))
+
+
+def source(settings, service, revision):
+    repo = repository(settings, service)
+    ops.require(revision == "HEAD" or re.fullmatch("[0-9a-f]{40}", revision), "use a commit ID")
+    commit = git(repo, "rev-parse", "--verify", revision + "^{commit}").decode().strip()
+    ops.require(ops.digest(git(repo, "show", commit + ":Dockerfile")) == RECIPES[service],
+                "Dockerfile changed, review before upgrading the installed recipe")
+    files = {}
+    for entry in git(repo, "ls-tree", "-r", "-z", commit).split(b"\0"):
+        if not entry:
+            continue
+        meta, name = entry.decode().split("\t", 1)
+        if ops.SOURCE[service].fullmatch(name):
+            ops.require(meta.startswith("100"), "source must be a regular file")
+            blob = git(repo, "cat-file", "blob", meta.split()[2])
+            ops.require(not name.endswith(".go") or b"\r\n" not in blob, "CRLF Go source rejected")
+            files[name] = base64.b64encode(blob).decode()
+    payload = {"revision": commit, "files": files}
+    ops.require(len(ops.encode(payload)) < ops.MAX_REQUEST - 256, "source too large")
+    return payload
+
+
+def bundle(settings):
+    location = Path(settings.get("LAUNCHERS", HERE.parents[1] /
+                    "worker-ck-deployment/v0.0.5/launchers/continuation-c2-c3"))
+    files = {name: (HERE / "nas_side" / name).read_bytes()
+             for name in ("control.py", "operations.py", "resources.py")}
+    for name, expected in LAUNCHERS.items():
+        data = (location / name).read_bytes()
+        ops.require(ops.digest(data) == expected, "unqualified launcher " + name)
+        files[name] = data
+    for service, expected in RECIPES.items():
+        data = git(repository(settings, service), "show", "HEAD:Dockerfile")
+        ops.require(ops.digest(data) == expected, "unqualified Dockerfile")
+        files[service + ".Dockerfile"] = data
+    boot = (HERE / "install/bootstrap.py").read_bytes()
+    encoded = {name: base64.b64encode(value).decode() for name, value in files.items()}
+    return boot + b"\ninstall(" + ops.encode(encoded) + b")\n"
+
+
+def qualify(settings):
+    """Reproduce the Windows staging regression using both local release collections."""
+    location = Path(settings.get("LAUNCHERS", HERE.parents[1] /
+                    "worker-ck-deployment/v0.0.5/launchers/continuation-c2-c3"))
+    reports = {}
+    for service, revision in {
+        "ck-mcp": "55fccc74ed4ae0ea1fb96e24e602e1c962f967f5",
+        "worker-mcp": "07063f38059fdd129d372abb58de49ff8057222a",
+    }.items():
+        files = source(settings, service, revision)["files"]
+        report = {"files": len(files)}
+        for folder in ("launchers/canonical-release", "packages/abschluss-c1"):
+            archive = location.parents[1] / folder / ("v005-" + service + "-deployment.zip")
+            with zipfile.ZipFile(archive) as outer:
+                nested = io.BytesIO(outer.read("source.zip"))
+            with zipfile.ZipFile(nested) as inner:
+                expected = {name for name in inner.namelist() if ops.SOURCE[service].fullmatch(name)}
+                ops.require(expected == set(files), "release inventory mismatch")
+                different = [name for name, value in files.items()
+                             if inner.read(name) != base64.b64decode(value)]
+                report[folder] = {"different": len(different), "crlf_only": sum(
+                    inner.read(name).replace(b"\r\n", b"\n") == base64.b64decode(files[name])
+                    for name in different)}
+                if folder == "launchers/canonical-release":
+                    ops.require(not different, "canonical source mismatch")
+        reports[service] = report
+    return reports
+
+
+def install_command(path, data):
+    # Keep sudo's terminal entirely separate from the machine-readable result.
+    # Only the verified bootstrap can emit a diagnostic. Never log terminal I/O.
+    verify = f"""import hashlib, os, sys, traceback
+fd = os.open({path!r}, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+data = os.fdopen(fd, 'rb').read({len(data) + 1})
+if hashlib.sha256(data).hexdigest() != {ops.digest(data)!r}:
+    sys.exit(2)
+try:
+    exec(compile(data, '<nas-ops>', 'exec'))
+except Exception as failure:
+    frames = traceback.extract_tb(failure.__traceback__)
+    trace = ','.join(f'{{frame.name}}@{{frame.lineno}}' for frame in frames[-5:])
+    print('NAS_ERROR', type(failure).__name__, trace, flush=True)
+    sys.exit(1)
+"""
+    return "/usr/bin/sudo -k -- /usr/bin/python3 -ISB -c " + shlex.quote(verify)
+
+
+def install(settings, data):
+    # Stage inert bytes unprivileged. The root process hashes and executes the same bytes.
+    staging = ("import os,sys,tempfile,hashlib; data=sys.stdin.buffer.read(); "
+               "fd,path=tempfile.mkstemp(prefix='nasops-',dir='/tmp'); "
+               "f=os.fdopen(fd,'wb'); f.write(data); f.close(); "
+               "out,report=tempfile.mkstemp(prefix='nasops-',dir='/tmp'); os.close(out); "
+               "print(path,report,hashlib.sha256(data).hexdigest())")
+    output = subprocess.check_output(ssh(settings, "/usr/bin/python3 -ISB -c " + shlex.quote(staging)),
+                                     input=data, timeout=60)
+    path, report, staged = output.decode().split()
+    ops.require(all(re.fullmatch("/tmp/nasops-[a-z0-9_]+", p) for p in (path, report)),
+                "invalid staging response")
+    command = install_command(path, data) + " >" + report
+    try:
+        ops.require(staged == ops.digest(data), "transfer integrity failed before sudo")
+        if sys.platform == "win32":
+            process = subprocess.Popen(ssh(settings, command, True),
+                                       creationflags=subprocess.CREATE_NEW_CONSOLE)
+            code = process.wait()
+        else:
+            code = subprocess.run(ssh(settings, command, True)).returncode
+        if code:
+            response = subprocess.check_output(ssh(settings, "tail -c 512 " + report), timeout=30)
+            match = re.search(rb"NAS_ERROR [A-Za-z0-9_]+ [A-Za-z0-9_@,<>]+", response)
+            reason = match.group().decode() if match else "no bootstrap result"
+            raise RuntimeError(f"installation exited {code}: {reason}")
+    finally:
+        subprocess.run(ssh(settings, "/bin/rm -f " + path + " " + report), timeout=30)
+    return invoke(settings, "status")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=["check", "qualify", "install", "plan", "apply", *resources.READS])
+    parser.add_argument("action", nargs="?")
+    parser.add_argument("service", nargs="?")
+    parser.add_argument("--target")
+    parser.add_argument("--approved")
+    args = parser.parse_args()
+    settings = config()
+    if args.command == "qualify":
+        return qualify(settings)
+    if args.command in ("check", "install"):
+        data = bundle(settings)
+        if args.command == "check":
+            return {"installer": ops.digest(data), "bytes": len(data)}
+        ops.require(args.approved == ops.digest(data), "review and approve installer digest first")
+        return install(settings, data)
+    if args.command in ("status", "discover"):
+        return invoke(settings, args.command)
+    if args.command in resources.READS:
+        ops.require(args.action and not args.service, "provide one service")
+        return invoke(settings, args.command, ops.encode({"service": args.action}))
+    ops.require(args.action in resources.CHANGES and args.service, "action and service required")
+    ops.require(args.service in ops.SERVICES or resources.additional(args.service)
+                or args.service == "openportfolio", "unknown service")
+    payload = None
+    if args.action in ("deploy", "build"):
+        if args.service == "openclaw":
+            ops.require(args.target and ops.DIGEST.fullmatch(args.target), "provide official image digest")
+            payload = args.target
+        else:
+            ops.require(args.service in RECIPES, "no approved build profile")
+            payload = source(settings, args.service, args.target or "HEAD")
+    elif args.action in ("configure", "save-profile"):
+        ops.require(args.target, "provide a Compose service overlay JSON file")
+        if re.fullmatch("[0-9a-f]{64}", args.target):
+            payload = invoke(settings, "profiles", ops.encode({"service": args.service})).get(args.target)
+        else:
+            payload = json.loads(Path(args.target).read_bytes())
+        resources.validate_overlay(args.service, payload)
+    elif args.action in ("restore", "enroll"):
+        ops.require(args.target and re.fullmatch("[0-9a-f]{64}", args.target), "provide resource id")
+        payload = args.target
+    else:
+        ops.require(not args.target, "target not applicable")
+    status = invoke(settings, "status")
+    ops.require(args.action == "enroll" or args.service in status["services"], "service not enrolled")
+    plan = control.approval(status, args.action, args.service, payload)
+    if args.command == "apply":
+        ops.require(args.approved == plan, "approval missing or plan changed")
+    ops.require(status["qualified"] or args.action == "requalify", "platform requires qualification")
+    if status["pending"]:
+        ops.require(status["pending"]["service"] == args.service and args.action in ("recover", "rollback"),
+                    "unresolved operation")
+    if args.action == "rollback":
+        ops.require(status["services"][args.service]["previous"], "no retained predecessor")
+    if args.action == "promote":
+        ops.require(args.service in status["builds"], "no prepared image")
+    if args.command == "plan":
+        return {"plan": plan, "service": args.service, "action": args.action,
+                "target": payload.get("revision", payload) if isinstance(payload, dict) else payload,
+                "maintenance": resources.group(args.service) if args.action in
+                ("backup", "deploy", "promote", "configure", "recover") else
+                [args.service] if args.action in ("start", "stop", "restart", "rollback") else [],
+                "includes_backup": args.action in ("backup", "deploy", "promote", "configure"),
+                "status": status}
+    return invoke(settings, args.action, ops.encode(dict(service=args.service, approval=plan, payload=payload)))
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(), indent=2))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit(str(error) if isinstance(error, (ValueError, RuntimeError)) else type(error).__name__)
