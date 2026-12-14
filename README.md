@@ -20,6 +20,17 @@ The server also provides anonymous, read-only discovery and reading of public X/
 
 Authentication depends exclusively on the listener. `Host`, client IP, `X-Forwarded-For`, `X-Real-IP`, and `X-Forwarded-Host` never bypass external authentication. Host and origin checks also protect the MCP transport but do not select authentication. Proxy headers are not used to generate public URLs.
 
+## Start here
+
+Synology MCP Server is a self-hosted integration gateway for NAS operators and home labs. It connects MCP-compatible AI clients to web research, public media retrieval, and optional automation and inference services. ChatGPT is the primary tested client; other clients depend on their transport and authentication capabilities.
+
+- **Integrations:** Exa, public YouTube and X retrieval, OpenRouter, optional OpenClaw administration, and bounded inference delegation via [Worker MCP](https://github.com/kaichri/worker-mcp).
+- **Authentication:** separate HTTP listeners for trusted LAN access and authenticated Internet access using OAuth 2.1 / PKCE. The LAN listener is unauthenticated: restrict it to a trusted network and never expose it publicly.
+- **Development:** Python 3.13 and an isolated virtual environment. Follow [Setup and venv](#setup-and-venv), then run `python -m pytest -q` for offline verification.
+- **Deployment:** follow [Configure OAuth](#configure-oauth) and [Docker](#docker) in an isolated test environment first. Never reuse live credentials or production volumes in development. Keep optional write integrations disabled until deliberately configured.
+
+Contributions are welcome: [contribution guidelines](CONTRIBUTING.md), [security policy](SECURITY.md), [license](LICENSE), and [public release checklist](docs/public-release-checklist.md).
+
 ## Setup and venv
 
 Use Python 3.13. A virtual environment isolates local dependencies and is never committed.
