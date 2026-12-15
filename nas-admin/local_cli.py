@@ -21,9 +21,28 @@ LAUNCHERS = {
     "release.py": "08053864061241086fbfb73d31df34d12728c7d1b29f090fc804f5ee3b4ff28a",
 }
 RECIPES = {
+    "ck-mcp": "3d3fb285c7305c5569c89bdd487f40fca04cbe804a557a79cb62ef69042f775e",
+    "worker-mcp": "05ea2026e0b17603250af37b0634e5c3c86c345c822cefd9751db8e2573e3bf8",
+    "openportfolio": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
+}
+# Archived v0.0.5 recipes remain bound to the release archives used by
+# `nas qualify`; they are never accepted for a new build.
+ARCHIVED_RECIPES = {
     "ck-mcp": "299da8b6dd80edbe914048327913bb192f24c7a1d5c99b00b4c1df2d01be3db4",
     "worker-mcp": "2244e4499e2e3c7d96c81940802f95f0c26c31ef6b128d32bd44e06364eaa2c9",
-    "openportfolio": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
+}
+# Hashes of the NAS-side files installed on 14.12.2026 from bundle
+# 492195ea2ae1c0db42aaa48e65d6fac3143969d56833707952904b5a11afb833.
+# They bind the one-shot administration update to that known state.
+INSTALLED_ARTIFACTS = {
+    "control.py": "41da47ca1685ed3c1075b04de7bb62068c669fdf9b018f16e77a6cd69893c056",
+    "operations.py": "c6072f31025a2ad5990c89dd8faf5d5ddc4708636ac3f5200711f49506305f6f",
+    "resources.py": "7b0ee505be58e0e7280d617da42aa15fb77ecbd6dbd6fdb037f0af248ec9cdb7",
+    "backup.py": LAUNCHERS["backup.py"],
+    "release.py": LAUNCHERS["release.py"],
+    "ck-mcp.Dockerfile": "299da8b6dd80edbe914048327913bb192f24c7a1d5c99b00b4c1df2d01be3db4",
+    "worker-mcp.Dockerfile": "2244e4499e2e3c7d96c81940802f95f0c26c31ef6b128d32bd44e06364eaa2c9",
+    "openportfolio.Dockerfile": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
 }
 
 
@@ -76,11 +95,11 @@ def repository(settings, service):
     return Path(settings.get("WORKER_REPO", HERE.parents[1] / "worker-mcp"))
 
 
-def source(settings, service, revision):
+def source(settings, service, revision, recipes=RECIPES):
     repo = repository(settings, service)
     ops.require(revision == "HEAD" or re.fullmatch("[0-9a-f]{40}", revision), "use a commit ID")
     commit = git(repo, "rev-parse", "--verify", revision + "^{commit}").decode().strip()
-    ops.require(ops.digest(git(repo, "show", commit + ":Dockerfile")) == RECIPES[service],
+    ops.require(ops.digest(git(repo, "show", commit + ":Dockerfile")) == recipes[service],
                 "Dockerfile changed, review before upgrading the installed recipe")
     files = {}
     for entry in git(repo, "ls-tree", "-r", "-z", commit).split(b"\0"):
@@ -90,14 +109,14 @@ def source(settings, service, revision):
         if ops.SOURCE[service].fullmatch(name):
             ops.require(meta.startswith("100"), "source must be a regular file")
             blob = git(repo, "cat-file", "blob", meta.split()[2])
-            ops.require(not name.endswith(".go") or b"\r\n" not in blob, "CRLF Go source rejected")
+            ops.require(b"\r\n" not in blob, "CRLF source rejected")
             files[name] = base64.b64encode(blob).decode()
     payload = {"revision": commit, "files": files}
     ops.require(len(ops.encode(payload)) < ops.MAX_REQUEST - 256, "source too large")
     return payload
 
 
-def bundle(settings):
+def release_files(settings):
     location = Path(settings.get("LAUNCHERS", HERE.parents[1] /
                     "worker-ck-deployment/v0.0.5/launchers/continuation-c2-c3"))
     files = {name: (HERE / "nas_side" / name).read_bytes()
@@ -110,9 +129,46 @@ def bundle(settings):
         data = git(repository(settings, service), "show", "HEAD:Dockerfile")
         ops.require(ops.digest(data) == expected, "unqualified Dockerfile")
         files[service + ".Dockerfile"] = data
+    return files
+
+
+def bundle(settings):
+    files = release_files(settings)
     boot = (HERE / "install/bootstrap.py").read_bytes()
     encoded = {name: base64.b64encode(value).decode() for name, value in files.items()}
     return boot + b"\ninstall(" + ops.encode(encoded) + b")\n"
+
+
+def update_bundle(settings):
+    files = release_files(settings)
+    new = {name: ops.digest(value) for name, value in files.items()}
+    ops.require(set(files) == set(INSTALLED_ARTIFACTS), "unexpected update inventory")
+    payload = {"files": {name: base64.b64encode(value).decode() for name, value in files.items()},
+               "old": INSTALLED_ARTIFACTS, "new": new}
+    script = (HERE / "install/update.py").read_bytes()
+    return script + b"\nupdate(" + ops.encode(payload) + b")\n"
+
+
+def expected_artifacts(settings):
+    location = Path(settings.get("LAUNCHERS", HERE.parents[1] /
+                    "worker-ck-deployment/v0.0.5/launchers/continuation-c2-c3"))
+    expected = {name: ops.digest((HERE / "nas_side" / name).read_bytes())
+                for name in ("control.py", "operations.py", "resources.py")}
+    for name, digest in LAUNCHERS.items():
+        ops.require(ops.digest((location / name).read_bytes()) == digest, "unqualified launcher " + name)
+        expected[name] = digest
+    expected.update({service + ".Dockerfile": digest for service, digest in RECIPES.items()})
+    return expected
+
+
+def artifact_warnings(settings, status):
+    installed = status.get("artifacts")
+    if not installed:
+        return ["installed NAS artifacts are not verifiable; prepare and approve the NAS update first"]
+    expected = expected_artifacts(settings)
+    mismatched = sorted(name for name, digest in expected.items()
+                        if installed.get(name) != digest)
+    return ["installed NAS artifacts differ: " + ",".join(mismatched)] if mismatched else []
 
 
 def qualify(settings):
@@ -124,7 +180,7 @@ def qualify(settings):
         "ck-mcp": "55fccc74ed4ae0ea1fb96e24e602e1c962f967f5",
         "worker-mcp": "07063f38059fdd129d372abb58de49ff8057222a",
     }.items():
-        files = source(settings, service, revision)["files"]
+        files = source(settings, service, revision, ARCHIVED_RECIPES)["files"]
         report = {"files": len(files)}
         for folder in ("launchers/canonical-release", "packages/abschluss-c1"):
             archive = location.parents[1] / folder / ("v005-" + service + "-deployment.zip")
@@ -163,7 +219,7 @@ except Exception as failure:
     return "/usr/bin/sudo -k -- /usr/bin/python3 -ISB -c " + shlex.quote(verify)
 
 
-def install(settings, data):
+def _run_privileged(settings, data):
     # Stage inert bytes unprivileged. The root process hashes and executes the same bytes.
     staging = ("import os,sys,tempfile,hashlib; data=sys.stdin.buffer.read(); "
                "fd,path=tempfile.mkstemp(prefix='nasops-',dir='/tmp'); "
@@ -188,19 +244,45 @@ def install(settings, data):
             response = subprocess.check_output(ssh(settings, "tail -c 512 " + report), timeout=30)
             match = re.search(rb"NAS_ERROR [A-Za-z0-9_]+ [A-Za-z0-9_@,<>]+", response)
             reason = match.group().decode() if match else "no bootstrap result"
-            raise RuntimeError(f"installation exited {code}: {reason}")
+            raise RuntimeError(f"privileged step exited {code}: {reason}")
     finally:
         subprocess.run(ssh(settings, "/bin/rm -f " + path + " " + report), timeout=30)
+
+
+def install(settings, data):
+    _run_privileged(settings, data)
+    return invoke(settings, "status")
+
+
+def update_manifest(settings, data):
+    new = {name: ops.digest(value) for name, value in release_files(settings).items()}
+    status = invoke(settings, "status")
+    return {
+        "update": ops.digest(data), "bytes": len(data),
+        "installed_bundle": "492195ea2ae1c0db42aaa48e65d6fac3143969d56833707952904b5a11afb833",
+        "old": INSTALLED_ARTIFACTS, "new": new,
+        "installer": ops.digest(bundle(settings)),
+        "status_snapshot": {key: status.get(key) for key in
+                            ("generation", "installation", "platform", "integrity", "qualified", "pending")},
+        "installed_artifacts": status.get("artifacts"),
+        "warnings": artifact_warnings(settings, status),
+    }
+
+
+def update(settings, data):
+    _run_privileged(settings, data)
     return invoke(settings, "status")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["check", "qualify", "install", "plan", "apply", *resources.READS])
+    parser.add_argument("command", choices=["check", "qualify", "install", "update", "plan", "apply",
+                                            *resources.READS])
     parser.add_argument("action", nargs="?")
     parser.add_argument("service", nargs="?")
     parser.add_argument("--target")
     parser.add_argument("--approved")
+    parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     settings = config()
     if args.command == "qualify":
@@ -211,6 +293,12 @@ def main():
             return {"installer": ops.digest(data), "bytes": len(data)}
         ops.require(args.approved == ops.digest(data), "review and approve installer digest first")
         return install(settings, data)
+    if args.command == "update":
+        data = update_bundle(settings)
+        if args.check:
+            return update_manifest(settings, data)
+        ops.require(args.approved == ops.digest(data), "review and approve update digest first")
+        return update(settings, data)
     if args.command in ("status", "discover"):
         return invoke(settings, args.command)
     if args.command in resources.READS:
@@ -241,6 +329,10 @@ def main():
         ops.require(not args.target, "target not applicable")
     status = invoke(settings, "status")
     ops.require(args.action == "enroll" or args.service in status["services"], "service not enrolled")
+    warnings = artifact_warnings(settings, status)
+    if args.command == "apply" and args.action in ("build", "deploy", "promote", "rollback"):
+        ops.require(not warnings, "NAS administration or recipes outdated; prepare and approve the NAS update first: "
+                    + "; ".join(warnings))
     plan = control.approval(status, args.action, args.service, payload)
     if args.command == "apply":
         ops.require(args.approved == plan, "approval missing or plan changed")
@@ -259,6 +351,7 @@ def main():
                 ("backup", "deploy", "promote", "configure", "recover") else
                 [args.service] if args.action in ("start", "stop", "restart", "rollback") else [],
                 "includes_backup": args.action in ("backup", "deploy", "promote", "configure"),
+                "warnings": warnings,
                 "status": status}
     return invoke(settings, args.action, ops.encode(dict(service=args.service, approval=plan, payload=payload)))
 

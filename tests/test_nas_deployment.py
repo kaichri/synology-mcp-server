@@ -80,6 +80,7 @@ def test_status_filtered_and_read_only(system):
     status = control.run("status", b"")
     assert set(status["services"]) == set(ops.SERVICES)
     assert status["qualified"]
+    assert status["artifacts"]["ck-mcp.Dockerfile"] == ops.digest(b"FROM fixed")
     assert b"secret" not in ops.encode(status)
     assert "secret" not in (ops.DATA / "audit.jsonl").read_text()
     assert status["generation"] == 0
@@ -262,6 +263,7 @@ def test_installation_bundle_and_pins(tmp_path, monkeypatch):
         monkeypatch.setitem(cli.RECIPES, name, ops.digest(b"recipe"))
     data = cli.bundle({"LAUNCHERS": tmp_path})
     ast.parse(data, feature_version=(3, 8))
+    ast.parse((ROOT / "install" / "update.py").read_bytes(), feature_version=(3, 8))
     for module in (ROOT / "nas_side").glob("*.py"):
         ast.parse(module.read_bytes(), feature_version=(3, 8))
     assert b'NOPASSWD: NOSETENV: %s ""' in data
@@ -333,6 +335,96 @@ def test_crlf_worker_build_rejected(system):
                                             "go.mod": "", "go.sum": ""}}
     with pytest.raises(ops.Rejected, match="CRLF"):
         control.run("build", packet("build", "worker-mcp", data))
+
+
+def _source_git(monkeypatch, dockerfile, server=b"print('ok')\n"):
+    revision = "a" * 40
+    entries = (b"100644 blob " + b"1" * 40 + b"\tserver.py\0" +
+               b"100644 blob " + b"2" * 40 + b"\trequirements.txt\0")
+    def fake_git(repo, *args):
+        if args[0] == "rev-parse":
+            return revision.encode()
+        if args[0] == "show":
+            return dockerfile
+        if args[0] == "ls-tree":
+            return entries
+        if args[0] == "cat-file":
+            return server if args[2] == "1" * 40 else b"-r\n"
+        raise AssertionError(args)
+    monkeypatch.setattr(cli, "git", fake_git)
+    return revision
+
+
+def test_current_and_archived_recipes_are_separate(monkeypatch):
+    revision = _source_git(monkeypatch, b"old recipe")
+    monkeypatch.setitem(cli.RECIPES, "ck-mcp", ops.digest(b"new recipe"))
+    monkeypatch.setitem(cli.ARCHIVED_RECIPES, "ck-mcp", ops.digest(b"old recipe"))
+    with pytest.raises(ops.Rejected, match="Dockerfile changed"):
+        cli.source({}, "ck-mcp", revision)
+    assert cli.source({}, "ck-mcp", revision, cli.ARCHIVED_RECIPES)["revision"] == revision
+
+
+def test_ck_crlf_source_is_rejected(monkeypatch):
+    revision = _source_git(monkeypatch, b"new recipe", b"print('ok')\r\n")
+    monkeypatch.setitem(cli.RECIPES, "ck-mcp", ops.digest(b"new recipe"))
+    with pytest.raises(ops.Rejected, match="CRLF"):
+        cli.source({}, "ck-mcp", revision)
+
+
+def test_ck_dockerfile_pins_revision_labels():
+    text = (ROOT.parent / "Dockerfile").read_text(encoding="utf-8")
+    assert "ARG SOURCE_SHA=unknown" in text
+    assert 'org.opencontainers.image.revision="${SOURCE_SHA}"' in text
+    assert 'org.opencontainers.image.version="${VERSION}"' in text
+
+
+def test_candidate_passes_revision_to_both_application_images(monkeypatch):
+    calls = []
+    def fake_docker(*args, timeout=30, data=b""):
+        calls.append(args)
+        if args[0] == "image":
+            return json.dumps([{"Id": "sha256:" + "1" * 64, "Config": {}}])
+        return "built"
+    monkeypatch.setattr(ops, "docker", fake_docker)
+    for service in ("ck-mcp", "worker-mcp"):
+        calls.clear()
+        revision = "a" * 40
+        image = ops.candidate(service, {"revision": revision, "files": {}}, b"context")
+        assert image == "sha256:" + "1" * 64
+        build = next(call for call in calls if call[0] == "build")
+        assert "SOURCE_SHA=" + revision in build
+        assert "VERSION=git-" + revision[:12] in build
+
+
+def test_update_manifest_binds_old_and_new_artifacts(monkeypatch):
+    names = ("control.py", "operations.py", "resources.py", "backup.py", "release.py",
+             "ck-mcp.Dockerfile", "worker-mcp.Dockerfile", "openportfolio.Dockerfile")
+    files = {name: name.encode() for name in names}
+    old = {name: "0" * 64 for name in names}
+    new = {name: ops.digest(value) for name, value in files.items()}
+    monkeypatch.setattr(cli, "release_files", lambda settings: files)
+    monkeypatch.setattr(cli, "INSTALLED_ARTIFACTS", old)
+    monkeypatch.setattr(cli, "bundle", lambda settings: b"installer")
+    monkeypatch.setattr(cli, "invoke", lambda settings, action: {
+        "generation": 2, "installation": "i", "platform": "p", "integrity": True,
+        "qualified": True, "pending": None, "artifacts": {}})
+    data = cli.update_bundle({})
+    manifest = cli.update_manifest({}, data)
+    assert b"\nupdate(" in data
+    assert manifest["update"] == ops.digest(data)
+    assert manifest["old"] == old and manifest["new"] == new
+    assert manifest["installed_bundle"].startswith("492195ea")
+    assert manifest["warnings"]
+
+
+def test_cli_refuses_recipe_writes_until_admin_update(monkeypatch):
+    monkeypatch.setattr(cli, "config", lambda: {})
+    monkeypatch.setattr(cli, "invoke", lambda settings, action: {
+        "services": {"ck-mcp": {}}, "artifacts": {}})
+    monkeypatch.setattr(cli, "artifact_warnings", lambda settings, status: ["outdated"])
+    monkeypatch.setattr(sys, "argv", ["cli", "apply", "rollback", "ck-mcp", "--approved", "x"])
+    with pytest.raises(ops.Rejected, match="outdated"):
+        cli.main()
 
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart"])

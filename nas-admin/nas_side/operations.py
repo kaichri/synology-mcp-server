@@ -190,7 +190,7 @@ def candidate(service, payload, build_context):
         revision = payload["revision"]
         reference = "nas-ops-" + service + ":" + revision
         options = []
-        if service == "worker-mcp":
+        if service in ("ck-mcp", "worker-mcp"):
             options = ["--build-arg", "SOURCE_SHA=" + revision,
                        "--build-arg", "VERSION=git-" + revision[:12]]
         docker("build", "-q", "-t", reference, *options, "-", data=build_context, timeout=1800)

@@ -1,5 +1,12 @@
 FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
+ARG VERSION=dev
+ARG SOURCE_SHA=unknown
+LABEL org.opencontainers.image.title="ck-mcp" \
+      org.opencontainers.image.description="Synology MCP server with OAuth-scoped tools and Worker MCP gateway" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${SOURCE_SHA}"
+
 RUN apt-get update && \
     apt-get -y upgrade && \
     apt-get install -y --no-install-recommends \

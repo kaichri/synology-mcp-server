@@ -16,6 +16,8 @@ import resources
 
 ACTIONS = resources.READS + resources.CHANGES
 POLICY = Path("/etc/sudoers.d/nas-ops")
+ARTIFACTS = ("control.py", "operations.py", "resources.py", "backup.py", "release.py",
+             "ck-mcp.Dockerfile", "worker-mcp.Dockerfile", "openportfolio.Dockerfile")
 
 
 def platform_id():
@@ -104,10 +106,11 @@ def read_status():
                              "managed": bool(info and info["id"] == state["current"][service])}
     valid = installation["files"] == inventory() and POLICY.read_bytes() == (ops.BASE / "policy").read_bytes()
     platform = platform_id()
+    artifacts = {name: installation["files"].get(name) for name in ARTIFACTS}
     return dict(services=services, pending=state["pending"], generation=state["generation"],
                 installation=installation["installation"],
                 platform=platform, integrity=valid, builds=state.get("builds", {}),
-                last=state.get("last"), qualified=valid and
+                last=state.get("last"), artifacts=artifacts, qualified=valid and
                 state.get("platform", installation["platform"]) == platform), state
 
 
