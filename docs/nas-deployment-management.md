@@ -1,6 +1,6 @@
 # Gemeinsame NAS-Verwaltung
 
-Stand 14. Dezember 2026. Dieses Runbook beschreibt die optionale gemeinsame NAS-Verwaltung für Synology-NAS mit LAN-SSH-Zugang. Lesen und Schreiben erfolgen über diesen SSH-Zugang ohne weitere Passwortabfrage. Die [Abnahmekriterien](nas-qualification.md) nennen die Prüfungen, mit denen der Betreiber diese Verwaltung für seine Umgebung freigibt.
+Stand 16. Dezember 2026. Dieses Runbook beschreibt die optionale gemeinsame NAS-Verwaltung für Synology-NAS mit LAN-SSH-Zugang. Lesen und Schreiben erfolgen über diesen SSH-Zugang ohne weitere Passwortabfrage. Die [Abnahmekriterien](nas-qualification.md) nennen die Prüfungen, mit denen der Betreiber diese Verwaltung für seine Umgebung freigibt.
 
 ## Betriebsmodell
 
@@ -17,6 +17,8 @@ In der Tabelle bezeichnet `nas` den Aufruf `python <CK-Checkout>/nas-admin/local
 | Aufruf | Wirkung |
 | --- | --- |
 | `nas check` | Prüft lokale Dateien und qualifizierte Hashes und erstellt den Installer im Speicher. Liefert den exakten Paket-Hash. |
+| `nas update --check` | Prüft lokale Dateien, die Rezepte und den bekannten Ausgangsstand und liefert Update-Hash, Alt-/Neu-Hashes sowie eine Statusaufnahme. Führt keine Änderung aus. |
+| `nas update --approved <Update-Hash>` | Einmaliger, freigegebener Austausch der Verwaltungsdateien und gepinnten Rezepte auf einer bestehenden Installation. Erstellt vorher eine root-private Sicherung und stellt sie bei Fehlern wieder her. |
 | `nas qualify` | Vergleicht die Git-Blobs von CK und Worker mit den archivierten Referenz-Paketsätzen. |
 | `nas install --approved <Paket-Hash>` | Einmaliger privilegierter Bootstrap. Erfordert eigene ausdrückliche Freigabe. |
 | `nas status` | Dienst- und Image-IDs, Health, letzte Probe-Exitcodes, Restarts, OOM, Vorgänger, offene Operation, vorbereitete Images, letzte erfolgreiche Aktion und Plattformprüfung. |
@@ -42,6 +44,10 @@ Zulässige Standarddienste sind die verwalteten Compose-Dienste (`ck-mcp`, `work
 | `repair-permissions` | Private Profil- und verifizierte Archivverzeichnisse auf 0700 und darin enthaltene root-eigene reguläre Dateien auf 0600 setzen. |
 | `enroll` | Vollständige Container-ID aus `discover`. Die Aufnahme prüft Dienstidentität, Isolation und Umfang. |
 | `requalify` | Nach separater Prüfung eines Patch-Updates die Plattformkennung für die gesamte Installation neu erfassen. Der benannte Standarddienst dient als Bezugspunkt. |
+
+`nas check`/`nas install` sind der Neuanlage-Installer und verweigern eine bestehende Installation. Für einen Rezept- oder Verwaltungswechsel wird `nas update` verwendet. Es prüft vor jeder Änderung die bekannten Hashes der installierten Verwaltungsdateien, Rezepte und Launcher, den Zustand der drei Dienste und eine leere Vorgangsliste. Die neue Paketdatei wird wie beim Installer zunächst unprivilegiert nach `/tmp` übertragen, unter einem einmaligen interaktiven `sudo` gegen ihren Hash geprüft und ausgeführt. Neue Dateien werden atomar ersetzt, die Integritätsliste der Installation wird aktualisiert und der Lese-/Schreib-Selbsttest wiederholt. Es entstehen keine neuen SSH-Benutzer, Schlüssel, Listener, Proxy-Regeln oder dauerhaften sudo-Regeln. Die vorherige Verwaltung liegt unter dem privaten Zustandsverzeichnis in `admin-update-*`; bei einem Fehler stellt das Update sie automatisch wieder her. Nach einem harten Abbruch ist der tatsächliche Zustand mit dem Rettungszugang zu prüfen und die Sicherung von Hand zurückzuspielen; es gibt keinen automatischen Wiederanlauf.
+
+Die installierten Verwaltungsdateien und Rezepte werden in `nas status` unter `artifacts` als SHA-256-Werte ausgewiesen; die Integritätsprüfung bindet sie an den Abnahmestand. `nas plan` warnt, wenn diese Werte fehlen oder von den lokalen Dateien und Rezepten abweichen. `nas apply build`, `deploy`, `promote` und `rollback` verweigern vorher jede Änderung. Nach einem Update müssen alle Pläne neu erzeugt werden, weil sich der Status geändert hat. Die Rezeptbindung trennt die aktuellen Build-Rezepte von den archivierten v0.0.5-Rezepten, die ausschließlich `nas qualify` verwendet.
 
 Beispiel für ein CK-Profil:
 
@@ -81,6 +87,6 @@ Nach SSH-Abbruch oder Timeout zuerst `status` abrufen und Vorgangs-ID mit `last`
 
 Nach DSM- oder Container-Manager-Updates zuerst SSH, sudo-Drop-in, effektive Rechte, Mounts, Dienste und Diagnosen prüfen. Bei veränderter Plattformkennung sind reguläre Schreibzugriffe gesperrt. Innerhalb des geprüften DSM-/Container-Manager-/Python-Rahmens kommt nach Review `requalify` infrage. Fehlende Regeln, geänderte vertrauenswürdige Programme oder neue Versionsfamilien benötigen administrative Prüfung. Die Lösung repariert keine privilegierten Regeln beim Booten.
 
-Neue zustandslose Dienste können bei der regulären Bereitstellung durch einen Docker-Administrator die Kennzeichnung `io.ck.nas-ops=managed` und einen Namen `nas-app-<name>` erhalten. Sie benötigen Healthcheck, nichtprivilegierten Benutzer, verworfene Capabilities, keine Datenmounts und die vorgesehenen Isolationseinstellungen. Nach `discover` und freigegebenem `enroll` stehen Diagnose und Lifecycle bereit. Für zustandsbehaftete Dienste zuerst Build-Kontext, Datengrenzen, Probe, Sicherungsgruppe und Rückweg im zentralen Code qualifizieren. Eine Änderung am privilegierten Programm oder an einem gepinnten Dockerfile erfordert einen kontrollierten administrativen Austausch. Dafür gibt es keinen selbstbeschreibbaren Skript- oder Pluginpfad.
+Neue zustandslose Dienste können bei der regulären Bereitstellung durch einen Docker-Administrator die Kennzeichnung `io.ck.nas-ops=managed` und einen Namen `nas-app-<name>` erhalten. Sie benötigen Healthcheck, nichtprivilegierten Benutzer, verworfene Capabilities, keine Datenmounts und die vorgesehenen Isolationseinstellungen. Nach `discover` und freigegebenem `enroll` stehen Diagnose und Lifecycle bereit. Für zustandsbehaftete Dienste zuerst Build-Kontext, Datengrenzen, Probe, Sicherungsgruppe und Rückweg im zentralen Code qualifizieren. Eine Änderung am privilegierten Programm oder an einem gepinnten Dockerfile erfordert einen kontrollierten administrativen Austausch; dafür ist ausschließlich das hashgebundene `nas update` mit vorheriger Freigabe vorgesehen. Es gibt keinen selbstbeschreibbaren Skript- oder Pluginpfad und keinen automatischen Bezug neuer Regeln oder Rezepte.
 
 Zur Deaktivierung über den Rettungszugang laufende Aufträge prüfen, neue Zugriffe durch Entfernen ausschließlich des eigenen sudo-Drop-ins sperren, die effektive Richtlinie prüfen und anschließend das eindeutig identifizierte Programmverzeichnis aus dem Betrieb nehmen. Private Sicherungen, Journal und Audit für die Wiederherstellung erhalten. Vor einem Notfallwechsel zum vorherigen Launcher dessen alte Image-IDs und tatsächliche Mounts mit dem aktuellen Stand abgleichen. Interaktive sudo-Verfahren sind nach Abnahme auf solche ausdrücklich autorisierten Notfälle beschränkt.

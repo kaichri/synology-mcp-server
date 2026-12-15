@@ -24,6 +24,7 @@ These criteria are a checklist for the operator to verify in their own environme
 ### 1. Bundle and source-archive integrity
 
 - `nas check` produces the installer in memory and reports the exact package hash. The hash shown to the operator before installation matches the package that is installed.
+- A later change to the privileged helper or a pinned Dockerfile uses the separate, hash-approved `update` path, never the fresh-install path. The update binds the known old artifact hashes, a root-private backup, the new artifact hashes and the unchanged service/container state; a fresh `status` exposes the installed artifacts, and recipe-dependent writes are refused while those hashes are missing or stale.
 - Source archives and build inputs are compared with the expected Git states or release archives. Deviations caused solely by line endings (for example CRLF) are recorded and must not be used as a build source.
 - The installed helper, its configuration and its policies match the verified bundle. No file in the privileged path is writable by an unprivileged account.
 
@@ -57,6 +58,7 @@ These criteria are a checklist for the operator to verify in their own environme
 - Backup verifies the copy and the SQLite database. Restore reconstructs data in an isolated private directory and does not switch production data without a separate administrative decision.
 - An interrupted operation is identified by `status` (open operation, generation and lock). A second writer and re-execution of a stale plan are rejected.
 - After a failure before a switch, recovery is checked; after a switch, rollback is performed only on explicit approval. For the CK/Worker backup group, rollback order is observed (CK before Worker), and startup after a backup is Worker before CK.
+- The update path leaves existing container IDs, images, volumes and operation state unchanged; its backup and automatic rollback are verified with a fresh read/status and invalid-write self-test. A hard interruption is resolved through the rescue path from the `admin-update-*` backup, never by an automatic retry.
 - Audit and state output contain no user payloads.
 
 ### 6. Platform changes
