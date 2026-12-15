@@ -18,7 +18,13 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from oauth_config import OAuthConfig
-from oauth_server import OAuthService
+from oauth_server import (
+    SCOPE_ADMIN_READ,
+    SCOPE_ADMIN_WRITE,
+    SCOPE_READ,
+    SCOPE_WRITE,
+    OAuthService,
+)
 
 
 WRITE_TOOLS = frozenset({
@@ -36,19 +42,36 @@ WRITE_TOOLS = frozenset({
     "worker_config_update",
 })
 
-# Worker MCP is a paid inference upstream and the worker admin surface is
-# operator territory: neither ever appears on the unauthenticated LAN listener.
-WORKER_TOOLS = frozenset({
-    "worker_execute",
-    "worker_status",
+# Administrative Worker MCP tools. They require their own admin scope on top of
+# the operator allowlist and the separately provisioned upstream admin token:
+# regular OAuth read/write permissions never authorize them.
+ADMIN_READ_TOOLS = frozenset({
     "worker_providers_list",
     "worker_config_get",
     "worker_usage_get",
     "worker_history",
+})
+ADMIN_WRITE_TOOLS = frozenset({
     "worker_provider_update",
     "worker_config_update",
 })
+ADMIN_TOOLS = ADMIN_READ_TOOLS | ADMIN_WRITE_TOOLS
+
+# Worker MCP is a paid inference upstream and the worker admin surface is
+# operator territory: neither ever appears on the unauthenticated LAN listener.
+WORKER_TOOLS = frozenset({"worker_execute", "worker_status"}) | ADMIN_TOOLS
 OAUTH_ONLY = WORKER_TOOLS | {"openclaw_topics_get", "openclaw_topics_update"}
+
+
+def required_scope(name):
+    """Returns the narrowest OAuth scope that authorizes one tool call."""
+    if name in ADMIN_WRITE_TOOLS:
+        return SCOPE_ADMIN_WRITE
+    if name in ADMIN_READ_TOOLS:
+        return SCOPE_ADMIN_READ
+    if name in WRITE_TOOLS:
+        return SCOPE_WRITE
+    return SCOPE_READ
 
 
 def tool_error(text, challenge=None):
@@ -75,9 +98,10 @@ class ToolSecurityMetadata:
         if oauth is not None and ctx.method == "tools/call":
             tool_name = ctx.params.get("name") if isinstance(ctx.params, dict) else getattr(ctx.params, "name", None)
             scopes = ctx.request.scope.get("mcp_oauth_scopes") or set()
-            if tool_name in WRITE_TOOLS and "mcp:write" not in scopes:
-                description = "mcp:write scope is required"
-                challenge = auth_challenge(oauth.config, "insufficient_scope", description, scope="mcp:write")
+            scope = required_scope(tool_name)
+            if scope not in scopes:
+                description = scope + " scope is required"
+                challenge = auth_challenge(oauth.config, "insufficient_scope", description, scope=scope)
                 return tool_error(description, challenge)
         from openclaw_models import actor
         marker = actor.set(identity)
@@ -87,12 +111,19 @@ class ToolSecurityMetadata:
             actor.reset(marker)
         if ctx.method == "tools/list" and isinstance(result, dict) and "tools" in result:
             external = oauth is not None
+            scopes = (ctx.request.scope.get("mcp_oauth_scopes") or set()) if ctx.request is not None else set()
             tools = []
             for tool in result["tools"]:
                 if not identity and tool.get("name") in OAUTH_ONLY:
                     continue
                 if external:
-                    req_scope = "mcp:write" if tool.get("name") in WRITE_TOOLS else "mcp:read"
+                    # Admin tools are only advertised to grants that carry the
+                    # matching admin scope; normal master clients never see them.
+                    if tool.get("name") in ADMIN_READ_TOOLS and SCOPE_ADMIN_READ not in scopes:
+                        continue
+                    if tool.get("name") in ADMIN_WRITE_TOOLS and SCOPE_ADMIN_WRITE not in scopes:
+                        continue
+                    req_scope = required_scope(tool.get("name"))
                     schemes = [{"type": "oauth2", "scopes": [req_scope]}]
                 else:
                     schemes = [{"type": "noauth"}]

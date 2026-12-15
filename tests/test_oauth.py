@@ -13,7 +13,7 @@ import jwt
 import pytest
 from starlette.testclient import TestClient
 
-from listeners import OAUTH_ONLY, WRITE_TOOLS, create_apps
+from listeners import OAUTH_ONLY, WRITE_TOOLS, create_apps, required_scope
 from oauth_config import OAuthConfig
 from oauth_server import COOKIE, OAuthService
 from oauth_store import digest
@@ -230,14 +230,14 @@ def test_metadata(apps):
 
 def test_full_oauth_flow_identical_tools_and_call(apps):
     lan, public, _ = apps
-    token = tokens(public)["access_token"]
+    token = tokens(public, scope="mcp:read mcp:admin:read mcp:admin:write offline_access")["access_token"]
     lan_tools, lan_headers = tools_list(lan)
     public_tools, public_headers = tools_list(public, token)
     for tool in lan_tools:
         assert tool["_meta"]["securitySchemes"] == [{"type": "noauth"}]
         assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"]
     for tool in public_tools:
-        expected_scope = "mcp:write" if tool["name"] in WRITE_TOOLS else "mcp:read"
+        expected_scope = required_scope(tool["name"])
         assert tool["_meta"]["securitySchemes"] == [{"type": "oauth2", "scopes": [expected_scope]}]
         assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"]
     visible = [t for t in public_tools if t["name"] not in OAUTH_ONLY]
@@ -257,6 +257,24 @@ def test_full_oauth_flow_identical_tools_and_call(apps):
         assert "text" in result["result"]["content"][0]
     public_headers.pop("Authorization")
     assert public.post("/mcp", json={"jsonrpc": "2.0", "id": 4, "method": "tools/list"}, headers=public_headers).status_code == 401
+
+
+def test_admin_scopes_are_operator_only_and_require_the_base_read_scope(apps):
+    _, public, _ = apps
+    page = public.get("/oauth/authorize", params=auth_params(
+        scope="mcp:read mcp:admin:read mcp:admin:write offline_access"))
+    assert page.status_code == 200
+    assert "Worker-Administration lesen" in page.text and "Worker-Administration ändern" in page.text
+    issued = tokens(public, scope="mcp:read mcp:admin:read mcp:admin:write offline_access")
+    assert set(issued["scope"].split()) == {"mcp:read", "mcp:admin:read", "mcp:admin:write", "offline_access"}
+    for path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server"):
+        metadata = public.get(path).json()
+        assert "mcp:admin:read" not in metadata["scopes_supported"]
+        assert "mcp:admin:write" not in metadata["scopes_supported"]
+    response = public.get("/oauth/authorize", params=auth_params(scope="mcp:admin:read"), follow_redirects=False)
+    assert response.status_code in (302, 400)
+    if response.status_code == 302:
+        assert parse_qs(urlsplit(response.headers["location"]).query)["error"] == ["invalid_scope"]
 
 
 @pytest.mark.parametrize("changes", [
@@ -352,11 +370,22 @@ def test_refresh_rotation_replay_and_revocation(apps):
     assert initialize(public, new["access_token"]).status_code == 401
 
 
-@pytest.mark.parametrize("changes", [{"resource": "wrong"}, {"scope": "mcp:write"}, {"client_id": "unknown"}])
+@pytest.mark.parametrize("changes", [{"resource": "wrong"}, {"scope": "mcp:write"}, {"scope": "mcp:admin:read"},
+                                     {"client_id": "unknown"}])
 def test_refresh_rejects_changes(apps, changes):
     public = apps[1]
     old = tokens(public)
     assert refresh(public, old["refresh_token"], **changes).status_code in (400, 401)
+
+
+def test_admin_scopes_survive_refresh_without_expansion(apps):
+    _, public, _ = apps
+    old = tokens(public, scope="mcp:read mcp:admin:read offline_access")
+    response = refresh(public, old["refresh_token"])
+    assert response.status_code == 200, response.text
+    new = response.json()
+    assert set(new["scope"].split()) == {"mcp:read", "mcp:admin:read", "offline_access"}
+    assert refresh(public, new["refresh_token"], scope="mcp:admin:write").status_code == 400
 
 
 def test_refresh_expiry_and_invalid(apps):

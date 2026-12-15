@@ -1,5 +1,6 @@
 """Worker admin gateway: scoped tokens, structured refusals, audit and LAN isolation."""
 import asyncio
+import hashlib
 import json
 import os
 from types import SimpleNamespace
@@ -9,13 +10,18 @@ import pytest
 import listeners
 import worker_admin
 import worker_client
-from test_oauth import apps, config, initialize, password_hash, rpc_response, tokens, tools_list
+from test_oauth import (CLIENT, META, REDIRECT, apps, authorize, config, exchange, initialize, password_hash,
+                        rpc_response, tokens, tools_list)
 from test_worker_gateway import ACTOR, URL, secret, session, rpc, Upstream
 
 
 READ_TOKEN = "r" * 40
 WRITE_TOKEN = "w" * 40
 PRECHECK_TOKEN = "p" * 40
+# The verified OAuth identity the gateway derives from (sub, client_id).
+OWNER = hashlib.sha256(json.dumps(["owner", CLIENT]).encode()).hexdigest()
+OTHER_CLIENT = "https://chatgpt.com/oauth/other/client.json"
+OTHER_REDIRECT = "https://chatgpt.com/connector/oauth/other"
 
 
 class AdminUpstream(Upstream):
@@ -57,8 +63,15 @@ def token_file(tmp_path, name, value):
     return path
 
 
+def grant_for(public, client_id, redirect_uri, **changes):
+    code = authorize(public, client_id=client_id, redirect_uri=redirect_uri, **changes)
+    response = exchange(public, code, client_id=client_id, redirect_uri=redirect_uri)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
 def wire_admin(monkeypatch, tmp_path, fake, read_token=True, write_token=True, precheck_token=True,
-               read_operators=True, write_operators=True):
+               read_operators=True, write_operators=True, operator=ACTOR, allow_admin_write=True):
     monkeypatch.setenv("WORKER_MCP_URL", URL)
     for env_name, enabled, name, value in (
         ("WORKER_MCP_ADMIN_READ_TOKEN_FILE", read_token, "read-token.txt", READ_TOKEN),
@@ -70,13 +83,17 @@ def wire_admin(monkeypatch, tmp_path, fake, read_token=True, write_token=True, p
         else:
             monkeypatch.delenv(env_name, raising=False)
     for env_name, enabled, value in (
-        ("WORKER_MCP_ADMIN_READ_OPERATORS", read_operators, ACTOR),
-        ("WORKER_MCP_ADMIN_WRITE_OPERATORS", write_operators, ACTOR),
+        ("WORKER_MCP_ADMIN_READ_OPERATORS", read_operators, operator),
+        ("WORKER_MCP_ADMIN_WRITE_OPERATORS", write_operators, operator),
     ):
         if enabled:
             monkeypatch.setenv(env_name, value)
         else:
             monkeypatch.delenv(env_name, raising=False)
+    if allow_admin_write:
+        monkeypatch.setenv("WORKER_MCP_ALLOW_ADMIN_WRITE", "true")
+    else:
+        monkeypatch.delenv("WORKER_MCP_ALLOW_ADMIN_WRITE", raising=False)
     monkeypatch.setenv("WORKER_MCP_ADMIN_DEADLINE_SECONDS", "30")
     monkeypatch.setattr(worker_admin, "_admin_blocked_until", 0.0)
     real_client = worker_admin.httpx2.AsyncClient
@@ -113,18 +130,34 @@ def dispatched(tool, arguments=None, module=None):
 def test_admin_tools_are_hidden_on_lan_and_scoped(apps):
     lan, public = apps[0], apps[1]
     lan_tools, _ = tools_list(lan)
-    public_tools, _ = tools_list(public, tokens(public)["access_token"])
-    names = [tool["name"] for tool in public_tools]
+    lan_names = [tool["name"] for tool in lan_tools]
+    normal_tools, _ = tools_list(public, tokens(public, scope="mcp:read mcp:write offline_access")["access_token"])
+    read_tools, _ = tools_list(public, tokens(public, scope="mcp:read mcp:admin:read offline_access")["access_token"])
+    write_tools, _ = tools_list(public, tokens(public, scope="mcp:read mcp:admin:write offline_access")["access_token"])
+    normal_names = [tool["name"] for tool in normal_tools]
+    read_names = [tool["name"] for tool in read_tools]
+    write_names = [tool["name"] for tool in write_tools]
+    assert (len(normal_tools), len(read_tools), len(write_tools)) == (33, 37, 35)
     for name in sorted(listeners.WORKER_TOOLS):
-        assert name in names and name not in [tool["name"] for tool in lan_tools]
-    for name in ("worker_status", "worker_providers_list", "worker_config_get",
-                 "worker_usage_get", "worker_history"):
-        tool = [tool for tool in public_tools if tool["name"] == name][0]
-        assert tool["securitySchemes"] == [{"type": "oauth2", "scopes": ["mcp:read"]}]
-    for name in ("worker_provider_update", "worker_config_update"):
-        tool = [tool for tool in public_tools if tool["name"] == name][0]
-        assert tool["securitySchemes"] == [{"type": "oauth2", "scopes": ["mcp:write"]}]
+        assert name not in lan_names
+    # Normal master clients never see the administrative tools.
+    assert {"worker_execute", "worker_status"} <= set(normal_names)
+    assert not (set(normal_names) & listeners.ADMIN_TOOLS)
+    # Admin read and admin write are separate discovery surfaces.
+    for name in sorted(listeners.ADMIN_READ_TOOLS):
+        assert name in read_names and name not in write_names and name not in normal_names
+        tool = [tool for tool in read_tools if tool["name"] == name][0]
+        assert tool["securitySchemes"] == [{"type": "oauth2", "scopes": ["mcp:admin:read"]}]
+    for name in sorted(listeners.ADMIN_WRITE_TOOLS):
+        assert name in write_names and name not in read_names and name not in normal_names
+        tool = [tool for tool in write_tools if tool["name"] == name][0]
+        assert tool["securitySchemes"] == [{"type": "oauth2", "scopes": ["mcp:admin:write"]}]
         assert tool["annotations"]["readOnlyHint"] is False
+    for tool in normal_tools:
+        if tool["name"] == "worker_execute":
+            assert tool["securitySchemes"] == [{"type": "oauth2", "scopes": ["mcp:write"]}]
+        if tool["name"] == "worker_status":
+            assert tool["securitySchemes"] == [{"type": "oauth2", "scopes": ["mcp:read"]}]
 
 
 def test_lan_refuses_admin_tools_server_side(apps):
@@ -140,13 +173,118 @@ def test_public_read_tool_requires_only_read_scope(apps):
     assert result["isError"] is False
 
 
-def test_public_write_tool_requires_write_scope(apps):
+def test_public_admin_write_tool_requires_admin_write_scope(apps):
     public = apps[1]
     token = tokens(public, scope="mcp:read")["access_token"]
     result = rpc(public, {"name": "worker_provider_update",
                           "arguments": {"patch": {"WORKER_ROUTE_X_PRIORITY": "5"}}}, token)
     assert result["isError"] is True
-    assert result["content"][0]["text"] == "mcp:write scope is required"
+    assert result["content"][0]["text"] == "mcp:admin:write scope is required"
+    assert 'scope="mcp:admin:write"' in result["_meta"]["mcp/www_authenticate"][0]
+
+
+def test_normal_oauth_grant_cannot_reach_admin_tools(monkeypatch, tmp_path, apps):
+    fake = AdminUpstream()
+    wire_admin(monkeypatch, tmp_path, fake, operator=OWNER)
+    public = apps[1]
+    token = tokens(public, scope="mcp:read mcp:write offline_access")["access_token"]
+    for tool, arguments, scope in (
+        ("worker_providers_list", {}, "mcp:admin:read"),
+        ("worker_config_update", {"patch": {"WORKER_PROFILE_QUALITY": "high"}}, "mcp:admin:write"),
+    ):
+        result = rpc(public, {"name": tool, "arguments": arguments}, token)
+        assert result["isError"] is True
+        assert result["content"][0]["text"] == scope + " scope is required"
+        assert 'scope="' + scope + '"' in result["_meta"]["mcp/www_authenticate"][0]
+    assert fake.attempts == []
+
+
+def test_admin_scopes_separate_read_and_write_and_bound_same_pair_grants(monkeypatch, tmp_path, apps):
+    fake = AdminUpstream()
+    wire_admin(monkeypatch, tmp_path, fake, operator=OWNER, allow_admin_write=True)
+    public = apps[1]
+    # All three grants use the identical subject and client_id, so the owner
+    # digest is the same; only their granted scopes differ.
+    normal = tokens(public, scope="mcp:read mcp:write offline_access")["access_token"]
+    read = tokens(public, scope="mcp:read mcp:admin:read offline_access")["access_token"]
+    write = tokens(public, scope="mcp:read mcp:admin:write offline_access")["access_token"]
+    denied = rpc(public, {"name": "worker_providers_list", "arguments": {}}, normal)
+    assert denied["isError"] is True
+    assert denied["content"][0]["text"] == "mcp:admin:read scope is required"
+    assert fake.attempts == []
+    read_ok = rpc(public, {"name": "worker_providers_list", "arguments": {}}, read)
+    assert read_ok["isError"] is False and json.loads(read_ok["content"][0]["text"])["ok"] is True
+    denied_write = rpc(public, {"name": "worker_config_update",
+                                "arguments": {"patch": {"WORKER_PROFILE_QUALITY": "high"}}}, read)
+    assert denied_write["isError"] is True
+    assert denied_write["content"][0]["text"] == "mcp:admin:write scope is required"
+    denied_read = rpc(public, {"name": "worker_providers_list", "arguments": {}}, write)
+    assert denied_read["isError"] is True
+    assert denied_read["content"][0]["text"] == "mcp:admin:read scope is required"
+    write_ok = rpc(public, {"name": "worker_config_update",
+                            "arguments": {"patch": {"WORKER_PROFILE_QUALITY": "high"}}}, write)
+    assert write_ok["isError"] is False and json.loads(write_ok["content"][0]["text"])["ok"] is True
+    assert [name for name, _ in fake.calls] == ["worker_providers_list", "worker_config_update"]
+
+
+def test_admin_write_is_disabled_by_default_even_for_an_admin_write_grant(monkeypatch, tmp_path, apps):
+    fake = AdminUpstream()
+    wire_admin(monkeypatch, tmp_path, fake, operator=OWNER, allow_admin_write=False)
+    public = apps[1]
+    read = tokens(public, scope="mcp:read mcp:admin:read offline_access")["access_token"]
+    write = tokens(public, scope="mcp:read mcp:admin:write offline_access")["access_token"]
+    result = rpc(public, {"name": "worker_config_update",
+                          "arguments": {"patch": {"WORKER_PROFILE_QUALITY": "high"}}}, write)
+    payload = json.loads(result["content"][0]["text"])
+    assert result["isError"] is False
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "NOT_CONFIGURED"
+    assert payload["error"]["worker_dispatch"] == "not_sent"
+    assert "WORKER_MCP_ALLOW_ADMIN_WRITE" in payload["error"]["detail"]
+    assert fake.attempts == []
+    read_result = rpc(public, {"name": "worker_providers_list", "arguments": {}}, read)
+    assert json.loads(read_result["content"][0]["text"])["ok"] is True
+
+
+def test_admin_write_flag_is_strict(admin_upstream, monkeypatch):
+    monkeypatch.setenv("WORKER_MCP_ALLOW_ADMIN_WRITE", "maybe")
+    result = dispatched("worker_config_update", {"patch": {"WORKER_PROFILE_QUALITY": "high"}})
+    assert result["error"]["code"] == "CONFIG"
+    assert result["error"]["worker_dispatch"] == "not_sent"
+    assert admin_upstream.attempts == []
+
+
+def test_admin_allowlist_still_required_for_admin_scoped_grants(monkeypatch, tmp_path, apps):
+    fake = AdminUpstream()
+    wire_admin(monkeypatch, tmp_path, fake, operator="b" * 64, allow_admin_write=True)
+    public = apps[1]
+    read = tokens(public, scope="mcp:read mcp:admin:read offline_access")["access_token"]
+    write = tokens(public, scope="mcp:read mcp:admin:write offline_access")["access_token"]
+    read_result = rpc(public, {"name": "worker_providers_list", "arguments": {}}, read)
+    assert json.loads(read_result["content"][0]["text"])["error"]["code"] == "FORBIDDEN"
+    write_result = rpc(public, {"name": "worker_config_update",
+                                "arguments": {"patch": {"WORKER_PROFILE_QUALITY": "high"}}}, write)
+    assert json.loads(write_result["content"][0]["text"])["error"]["code"] == "FORBIDDEN"
+    assert fake.attempts == []
+
+
+def test_admin_authorization_uses_verified_identity_not_client_supplied_values(monkeypatch, tmp_path, apps):
+    fake = AdminUpstream()
+    wire_admin(monkeypatch, tmp_path, fake, operator=OWNER, allow_admin_write=True)
+    public, oauth = apps[1], apps[2]
+    oauth.store.cache_client(OTHER_CLIENT, dict(META, client_id=OTHER_CLIENT, redirect_uris=[OTHER_REDIRECT]))
+    other_digest = hashlib.sha256(json.dumps(["owner", OTHER_CLIENT]).encode()).hexdigest()
+    assert other_digest != OWNER
+    token = grant_for(public, OTHER_CLIENT, OTHER_REDIRECT,
+                      scope="mcp:read mcp:admin:read offline_access")["access_token"]
+    spoofed = {"X-Client-Id": CLIENT, "X-OAuth-Client-Id": CLIENT, "MCP-Client-Id": CLIENT,
+               "X-Forwarded-Client-Id": CLIENT}
+    result = rpc(public, {"name": "worker_providers_list", "arguments": {}}, token, **spoofed)
+    assert json.loads(result["content"][0]["text"])["error"]["code"] == "FORBIDDEN"
+    # The worker_history `client` argument is only a filter, never an identity source.
+    result = rpc(public, {"name": "worker_history", "arguments": {"client": "owner"}}, token)
+    assert json.loads(result["content"][0]["text"])["error"]["code"] == "FORBIDDEN"
+    assert fake.attempts == []
 
 
 def test_actor_is_required(monkeypatch, tmp_path):
@@ -218,6 +356,14 @@ def test_precheck_call_uses_only_the_precheck_token(admin_upstream, monkeypatch,
                       {"patch": {"WORKER_PROFILE_QUALITY": "high"}})["error"]["code"] == "NOT_CONFIGURED"
 
 
+def test_precheck_forwards_cloud_fields_unmodified(admin_upstream):
+    assert dispatched("worker_precheck", {"order": {"cloud_allowed": True}})["ok"] is True
+    assert admin_upstream.calls[-1] == ("worker_precheck", {"order": {"cloud_allowed": True}})
+    explicit = {"order": {"cloud_allowed": True, "data_class": "approved"}}
+    assert dispatched("worker_precheck", explicit)["ok"] is True
+    assert admin_upstream.calls[-1] == ("worker_precheck", explicit)
+
+
 @pytest.mark.parametrize("tool, arguments, operators_env", [
     ("worker_providers_list", {}, "WORKER_MCP_ADMIN_READ_OPERATORS"),
     ("worker_config_update", {"patch": {"WORKER_PROFILE_QUALITY": "high"}},
@@ -269,6 +415,24 @@ def test_structured_worker_refusal_passes_through(admin_upstream):
     assert result["ok"] is False
     assert result["error"]["code"] == "OPERATOR_RELEASE_REQUIRED"
     assert result["error"]["gated"] == ["WORKER_MONTH_LIMIT_USD: 5 -> 10"]
+
+
+def test_structured_update_fields_and_history_null_pass_through(admin_upstream):
+    admin_upstream.is_error = True
+    admin_upstream.text = {"code": "RESTART_REQUIRED_FIELD",
+                           "detail": "these fields need a server restart; the patch was not applied",
+                           "fields": ["WORKER_MAX_TASK_BYTES"]}
+    result = dispatched("worker_config_update", {"patch": {"WORKER_MAX_TASK_BYTES": "9000"}})
+    assert result["error"]["code"] == "RESTART_REQUIRED_FIELD"
+    assert result["error"]["fields"] == ["WORKER_MAX_TASK_BYTES"]
+    admin_upstream.is_error = False
+    admin_upstream.text = {"status": "ok", "orders": [{
+        "request_id": "order-1", "status": "in_progress",
+        "attempts": [{"attempt_no": 1, "state": "sent", "duration_ms": None}]}]}
+    result = dispatched("worker_history", {"status": "in_progress"})
+    assert result["ok"] is True
+    assert result["worker"]["orders"][0]["attempts"][0]["duration_ms"] is None
+    assert admin_upstream.calls[-1] == ("worker_history", {"status": "in_progress"})
 
 
 def test_unstructured_error_becomes_admin_error(admin_upstream):

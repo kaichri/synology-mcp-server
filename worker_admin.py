@@ -7,6 +7,14 @@ separately provisioned worker tokens with the scopes ``worker:admin:read`` and
 ``worker:admin:write``; neither token implies the other. One call is exactly
 one upstream request: there is no retry, no fallback, and a structured worker
 refusal is passed through as data.
+
+On the gateway, the admin tools additionally require the dedicated OAuth scopes
+``mcp:admin:read`` and ``mcp:admin:write`` (never the regular read/write
+scopes), and an owner digest from the matching operator allowlist. Because two
+OAuth grants of the same (subject, client_id) pair cannot be distinguished by
+the owner digest, admin writes stay disabled unless the operator explicitly
+enables them with ``WORKER_MCP_ALLOW_ADMIN_WRITE=true`` in addition to the
+write token and allowlist.
 """
 import asyncio
 import hashlib
@@ -55,7 +63,9 @@ def _token_file(kind):
 def _operators(kind):
     """Operator allowlist of the admin scope as sha256 ck_owner digests. Empty
     or malformed disables the admin scope instead of granting every OAuth
-    caller access to the privileged worker admin tokens."""
+    caller access to the privileged worker admin tokens. The digest identifies
+    the verified (subject, client_id) pair; the per-grant admin scope is checked
+    separately before this allowlist is consulted."""
     name = "WORKER_MCP_ADMIN_READ_OPERATORS" if kind == "read" else "WORKER_MCP_ADMIN_WRITE_OPERATORS"
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -68,6 +78,16 @@ def _operators(kind):
 
 def _operator_allowed(kind, owner):
     return any(hmac.compare_digest(owner, item) for item in _operators(kind))
+
+
+def _admin_write_enabled():
+    """Admin writes are opt-in: the operator digest cannot distinguish grants of
+    the same (subject, client_id) pair, so a write grant needs an explicit,
+    separate enable switch in addition to its scope, token and allowlist."""
+    raw = os.environ.get("WORKER_MCP_ALLOW_ADMIN_WRITE", "false").strip().lower()
+    if raw not in ("true", "false"):
+        raise Fault("CONFIG")
+    return raw == "true"
 
 
 class AdminConfig:
@@ -156,6 +176,8 @@ async def admin_call(tool, arguments):
     owner = actor.get()
     check(owner, "OAUTH")
     kind = "write" if tool in WRITE_TOOLS else "precheck" if tool in PRECHECK_TOOLS else "read"
+    if kind == "write" and not _admin_write_enabled():
+        raise Fault("NOT_CONFIGURED")
     if kind in ("read", "write"):
         if not _operators(kind):
             raise Fault("NOT_CONFIGURED")
@@ -239,7 +261,8 @@ async def dispatch(operation, *args):
         elif fault.code == "NOT_CONFIGURED":
             error["detail"] = ("Set WORKER_MCP_URL, the matching WORKER_MCP_ADMIN_READ_TOKEN_FILE, "
                                "WORKER_MCP_ADMIN_WRITE_TOKEN_FILE or WORKER_MCP_PRECHECK_TOKEN_FILE and the "
-                               "matching operator allowlist for the admin tools.")
+                               "matching operator allowlist for the admin tools. Admin writes additionally "
+                               "require WORKER_MCP_ALLOW_ADMIN_WRITE=true.")
         elif fault.code == "FORBIDDEN":
             error["detail"] = "The authenticated caller is not an operator for this worker admin scope."
         elif fault.worker_dispatch == "possibly_sent":

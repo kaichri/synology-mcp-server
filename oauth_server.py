@@ -28,7 +28,17 @@ from starlette.routing import Route
 
 from oauth_store import Store, digest
 
-SCOPES = ["mcp:read", "mcp:write", "offline_access"]
+SCOPE_READ = "mcp:read"
+SCOPE_WRITE = "mcp:write"
+SCOPE_ADMIN_READ = "mcp:admin:read"
+SCOPE_ADMIN_WRITE = "mcp:admin:write"
+SCOPE_OFFLINE = "offline_access"
+# Normal clients discover only the regular resource scopes. Admin scopes are
+# operator-only: they are accepted when an authorization request asks for them
+# explicitly, but are deliberately not advertised in the metadata documents.
+ADVERTISED_SCOPES = [SCOPE_READ, SCOPE_WRITE, SCOPE_OFFLINE]
+SCOPES = [SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN_READ, SCOPE_ADMIN_WRITE, SCOPE_OFFLINE]
+ADMIN_SCOPES = frozenset({SCOPE_ADMIN_READ, SCOPE_ADMIN_WRITE})
 COOKIE = "__Host-mcp-consent"
 SECURITY_HEADERS = {
     "Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer",
@@ -60,9 +70,11 @@ class Client(ClientMixin):
         return uri in self.metadata["redirect_uris"]
 
     def get_allowed_scope(self, scope):
-        scopes = scope.split() if scope else ["mcp:read"]
+        scopes = scope.split() if scope else [SCOPE_READ]
         if not set(scopes) <= set(SCOPES):
             raise InvalidScopeError()
+        if set(scopes) & ADMIN_SCOPES and SCOPE_READ not in scopes:
+            raise InvalidScopeError("mcp:read is required with admin scopes")
         return " ".join(scopes)
 
     def check_client_secret(self, secret):
@@ -339,14 +351,14 @@ class OAuthService(AuthorizationServer):
     async def resource_metadata(self, request):
         return JSONResponse({"resource": self.config.resource,
                              "authorization_servers": [self.config.public_base_url],
-                             "scopes_supported": ["mcp:read", "mcp:write"],
+                             "scopes_supported": [SCOPE_READ, SCOPE_WRITE],
                              "bearer_methods_supported": ["header"]}, headers=SECURITY_HEADERS)
 
     async def server_metadata(self, request):
         base = self.config.public_base_url
         return JSONResponse({"issuer": base, "authorization_endpoint": base + "/oauth/authorize",
                              "token_endpoint": base + "/oauth/token", "revocation_endpoint": base + "/oauth/revoke",
-                             "scopes_supported": SCOPES, "response_types_supported": ["code"],
+                             "scopes_supported": ADVERTISED_SCOPES, "response_types_supported": ["code"],
                              "grant_types_supported": ["authorization_code", "refresh_token"],
                              "code_challenge_methods_supported": ["S256"],
                              "token_endpoint_auth_methods_supported": ["none"],
@@ -372,6 +384,8 @@ class OAuthService(AuthorizationServer):
         escape = html.escape
         labels = {"mcp:read": "MCP-Tools zum Lesen und Abrufen verwenden",
                   "mcp:write": "Schreibzugriff auf OpenClaw-Cron-Jobs (Erstellen, Ändern, Ausführen, Löschen)",
+                  "mcp:admin:read": "Worker-Administration lesen (Anbieter, Konfiguration, Nutzung, Verlauf)",
+                  "mcp:admin:write": "Worker-Administration ändern (Konfiguration und Anbieter; nur nach ausdrücklicher Betreiberfreigabe)",
                   "offline_access": "Verbindung ohne erneute Anmeldung automatisch erneuern"}
         permissions = "".join("<li>" + escape(labels[s]) + "</li>" for s in scope.split()
                               if s != "offline_access")

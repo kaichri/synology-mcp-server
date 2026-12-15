@@ -24,6 +24,12 @@ def arguments(**changes):
     return order
 
 
+def arguments_without_data_class(**changes):
+    order = arguments(**changes)
+    order.pop("data_class", None)
+    return order
+
+
 def secret(tmp_path, value="w" * 40, mode=0o600):
     path = tmp_path / "worker-mcp-token.txt"
     path.write_text(value + "\n", encoding="utf-8")
@@ -296,24 +302,88 @@ def test_local_limit_rejection_sends_nothing(upstream):
     assert upstream.attempts == []
 
 
+def test_omitted_data_class_is_not_fabricated_and_keeps_the_legacy_identity(upstream):
+    order = arguments_without_data_class(request_id="client-order-omitted", cloud_allowed=True)
+    order["data_class"] = None  # what the gateway passes when the caller omitted the field
+
+    async def call():
+        return await worker_client.dispatch(lambda: worker_client.execute(**order))
+
+    result = asyncio.run(call())
+    assert result["ok"] is True
+    _, sent = upstream.calls[-1]
+    assert "data_class" not in sent
+    assert sent["cloud_allowed"] is True
+    # Worker normalizes an omitted class to synthetic without marking it explicit;
+    # the replay identity stays the historical one that carried the old default.
+    legacy_identity = {"request_id": "", "task": "draft a test", "data_class": "synthetic",
+                       "cloud_allowed": True, "timeout_ms": 60000, "max_output_tokens": 2000,
+                       "format": "text"}
+    assert sent["request_id"] == order_id(ACTOR, "client-order-omitted", False, legacy_identity)
+
+
+@pytest.mark.parametrize(("data_class", "cloud_allowed"), [("synthetic", False), ("approved", True)])
+def test_explicit_data_class_and_cloud_consent_reach_the_worker_unmodified(upstream, data_class, cloud_allowed):
+    assert dispatched(data_class=data_class, cloud_allowed=cloud_allowed)["ok"] is True
+    _, sent = upstream.calls[-1]
+    assert sent["data_class"] == data_class
+    assert sent["cloud_allowed"] is cloud_allowed
+
+
+@pytest.mark.parametrize(("changes", "code"), [
+    ({"data_class": "secret"}, "DATA_CLASS"),
+    ({"data_class": ""}, "DATA_CLASS"),
+    ({"data_class": 7}, "DATA_CLASS"),
+    ({"cloud_allowed": "true"}, "CLOUD_ALLOWED"),
+    ({"cloud_allowed": 1}, "CLOUD_ALLOWED"),
+])
+def test_invalid_cloud_consent_is_refused_before_any_connection(upstream, changes, code):
+    with pytest.raises(Fault) as fault:
+        asyncio.run(worker_client.execute(**arguments(**changes)))
+    assert fault.value.code == code
+    assert upstream.attempts == []
+
+
+def test_advertised_schema_never_defaults_an_explicit_data_class(monkeypatch):
+    monkeypatch.delenv("WORKER_MCP_REASONING_EFFORTS", raising=False)
+    schema = {"properties": {
+        "timeout_ms": {"type": "integer"}, "max_output_tokens": {"type": "integer"},
+        "format": {"type": "string"},
+        "data_class": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None},
+        "cloud_allowed": {"type": "boolean", "default": False},
+        "task": {"type": "string"}, "context": {"type": "string"},
+    }}
+    props = worker_client.advertised_schema(schema)["properties"]
+    assert props["data_class"]["type"] == "string"
+    assert props["data_class"]["enum"] == ["approved", "synthetic"]
+    assert "default" not in props["data_class"]
+    assert props["cloud_allowed"]["default"] is False
+    # The Worker schema itself advertises a synthetic default; the gateway
+    # must not copy it into the client-facing contract as an explicit default.
+    live = worker_client.advertised_schema(schema, {"data_class": {"type": "string", "default": "synthetic",
+                                                                   "enum": ["approved", "synthetic"]}})["properties"]
+    assert "default" not in live["data_class"]
+
+
 # ---------------------------------------------------------------- listener boundary
 
 
-def session(client, token=None):
-    response = initialize(client, token)
+def session(client, token=None, **extra):
+    response = initialize(client, token, **extra)
     assert "result" in rpc_response(response)
     headers = {"Accept": "application/json, text/event-stream", "Mcp-Protocol-Version": "2025-11-25",
                "Mcp-Session-Id": response.headers["mcp-session-id"]}
     if token:
         headers["Authorization"] = "Bearer " + token
+    headers.update(extra)
     assert client.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"},
                        headers=headers).status_code == 202
     return headers
 
 
-def rpc(client, params, token=None):
+def rpc(client, params, token=None, **extra):
     response = client.post("/mcp", json={"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": params},
-                           headers=session(client, token))
+                           headers=session(client, token, **extra))
     assert response.status_code == 200, response.text
     return rpc_response(response)["result"]
 
@@ -321,16 +391,29 @@ def rpc(client, params, token=None):
 def test_worker_tool_is_hidden_on_lan_and_write_scoped_outside(apps):
     lan, public = apps[0], apps[1]
     lan_tools, _ = tools_list(lan)
-    public_tools, _ = tools_list(public, tokens(public)["access_token"])
+    normal = tokens(public, scope="mcp:read mcp:write offline_access")["access_token"]
+    admin = tokens(public, scope="mcp:read mcp:admin:read mcp:admin:write offline_access")["access_token"]
+    normal_tools, _ = tools_list(public, normal)
+    public_tools, _ = tools_list(public, admin)
+    normal_names = {tool["name"] for tool in normal_tools}
     names = [tool["name"] for tool in public_tools]
     assert "worker_execute" in names and "worker_execute" not in [tool["name"] for tool in lan_tools]
     worker = [tool for tool in public_tools if tool["name"] == "worker_execute"][0]
     assert worker["securitySchemes"] == [{"type": "oauth2", "scopes": ["mcp:write"]}]
-    for name, scope in [("worker_status", "mcp:read"), ("worker_provider_update", "mcp:write"),
-                        ("worker_config_update", "mcp:write"), ("worker_history", "mcp:read")]:
+    for name, scope in [("worker_status", "mcp:read"),
+                        ("worker_providers_list", "mcp:admin:read"),
+                        ("worker_config_get", "mcp:admin:read"),
+                        ("worker_usage_get", "mcp:admin:read"),
+                        ("worker_history", "mcp:admin:read"),
+                        ("worker_provider_update", "mcp:admin:write"),
+                        ("worker_config_update", "mcp:admin:write")]:
         assert name in names and name not in [tool["name"] for tool in lan_tools]
         tool = [tool for tool in public_tools if tool["name"] == name][0]
         assert tool["securitySchemes"] == [{"type": "oauth2", "scopes": [scope]}]
+    # A normal master grant sees only execute and the bounded precheck among
+    # the Worker tools; all administrative tools stay hidden and unauthorized.
+    assert {"worker_execute", "worker_status"} <= normal_names
+    assert not (normal_names & (listeners.ADMIN_READ_TOOLS | listeners.ADMIN_WRITE_TOOLS))
     assert {"worker_execute", "worker_provider_update", "worker_config_update"} <= listeners.WRITE_TOOLS
 
 

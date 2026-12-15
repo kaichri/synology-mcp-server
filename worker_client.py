@@ -118,7 +118,17 @@ def advertised_schema(schema, upstream=None):
                                       default=effective_default(upstream, "max_output_tokens", DEFAULT_OUTPUT_TOKENS, max_output))
     props["max_output_tokens"].pop("anyOf", None)
     props["format"]["enum"] = sorted(FORMATS)
-    props["data_class"]["enum"] = sorted(DATA_CLASSES)
+    # The gateway must never invent an explicit data class. Omission stays
+    # implicit and is forwarded as omission; only an explicit caller value
+    # reaches the Worker as an explicit class.
+    if "data_class" in props:
+        props["data_class"].pop("anyOf", None)
+        props["data_class"].pop("default", None)
+        props["data_class"].update(type="string", enum=sorted(DATA_CLASSES),
+                                   description="Set explicitly for cloud orders; an omitted class stays implicit "
+                                               "and never authorizes cloud processing.")
+    if "cloud_allowed" in props:
+        props["cloud_allowed"].update(description="Must be true for a cloud route; omission sends false.")
     props["task"].update(minLength=1, maxLength=TASK_BYTES, description="UTF-8 byte limit also applies.")
     props["context"].update(maxLength=CONTEXT_BYTES, description="UTF-8 byte limit also applies.")
     efforts = shared_efforts(limits, upstream)
@@ -228,7 +238,10 @@ async def execute(task, context, request_id, data_class, cloud_allowed, timeout_
     limits = config.limits
     check(0 < len(task.encode()) <= TASK_BYTES, "TASK_TOO_LARGE", field="task", minimum_bytes=1, maximum_bytes=TASK_BYTES)
     check(len(context.encode()) <= CONTEXT_BYTES, "CONTEXT_TOO_LARGE", field="context", maximum_bytes=CONTEXT_BYTES)
-    check(data_class in DATA_CLASSES, "DATA_CLASS", field="data_class", allowed=sorted(DATA_CLASSES))
+    check(data_class is None or (isinstance(data_class, str) and data_class in DATA_CLASSES), "DATA_CLASS",
+          field="data_class",
+          allowed=sorted(DATA_CLASSES))
+    check(isinstance(cloud_allowed, bool), "CLOUD_ALLOWED", field="cloud_allowed")
     check(format in FORMATS, "FORMAT", field="format", allowed=sorted(FORMATS))
     check_budgets(timeout_ms, max_output_tokens, limits.max_timeout_ms, limits.max_output_tokens)
     if reasoning_effort is not None:
@@ -237,7 +250,12 @@ async def execute(task, context, request_id, data_class, cloud_allowed, timeout_
     if time.monotonic() < _blocked_until:
         raise Fault("UNAVAILABLE")
 
-    order = {"request_id": "", "task": task, "data_class": data_class, "cloud_allowed": cloud_allowed, "format": format}
+    order = {"request_id": "", "task": task, "cloud_allowed": cloud_allowed, "format": format}
+    # Forward the data class only when the caller supplied it: the Worker must
+    # be able to distinguish an explicit class from an omitted one for cloud
+    # routes. A missing class is never replaced by a gateway default.
+    if data_class is not None:
+        order["data_class"] = data_class
     if context:
         order["context"] = context
     if reasoning_effort is not None:
@@ -278,6 +296,12 @@ async def execute(task, context, request_id, data_class, cloud_allowed, timeout_
                         # Worker compares the actual normalized order with
                         # its ledger. Changed defaults must not cause a resend.
                         identity = order.copy()
+                        if data_class is None:
+                            # Worker normalizes an omitted class to synthetic
+                            # without marking it explicit. Keep the historical
+                            # replay identity of orders sent before the
+                            # gateway stopped defaulting the field.
+                            identity["data_class"] = "synthetic"
                         if timeout_ms is None:
                             identity["timeout_ms"] = legacy_timeout
                         if max_output_tokens is None:

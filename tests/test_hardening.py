@@ -21,7 +21,7 @@ from test_oauth import apps, config, password_hash, BASE, CLIENT, META, PASSWORD
 
 def test_security_metadata_is_request_local(apps):
     lan, public, _ = apps
-    token = tokens(public)["access_token"]
+    token = tokens(public, scope="mcp:read mcp:admin:read mcp:admin:write offline_access")["access_token"]
     with ThreadPoolExecutor(max_workers=2) as pool:
         lan_future = pool.submit(tools_list, lan)
         public_future = pool.submit(tools_list, public, token)
@@ -34,10 +34,14 @@ def test_security_metadata_is_request_local(apps):
         "worker_usage_get", "worker_history", "worker_provider_update", "worker_config_update"]
     assert not [t["name"] for t in lan_tools if t["name"] in listeners.WORKER_TOOLS]
     for tool in public_tools:
-        expected_scope = "mcp:write" if tool["name"] in listeners.WRITE_TOOLS else "mcp:read"
+        expected_scope = listeners.required_scope(tool["name"])
         assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"] == [{"type": "oauth2", "scopes": [expected_scope]}]
     for tool in lan_tools:
         assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"] == [{"type": "noauth"}]
+    # A normal master grant sees neither administrative Worker tool.
+    normal_tools, _ = tools_list(public, tokens(public, scope="mcp:read mcp:write offline_access")["access_token"])
+    assert len(normal_tools) == 33
+    assert not ({t["name"] for t in normal_tools} & listeners.ADMIN_TOOLS)
 
 
 @pytest.mark.parametrize("kind", ["missing", "invalid", "scope"])

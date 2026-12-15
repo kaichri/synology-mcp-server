@@ -1056,6 +1056,7 @@
       "properties": {
         "cloud_allowed": {
           "default": false,
+          "description": "Must be true for a cloud route; omission sends false.",
           "title": "Cloud Allowed",
           "type": "boolean"
         },
@@ -1067,7 +1068,7 @@
           "type": "string"
         },
         "data_class": {
-          "default": "synthetic",
+          "description": "Set explicitly for cloud orders; an omitted class stays implicit and never authorizes cloud processing.",
           "enum": [
             "approved",
             "synthetic"
