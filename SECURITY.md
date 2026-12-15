@@ -1,8 +1,17 @@
 # Security policy
 
+## Supported versions
+
+Security fixes are provided for the latest `0.2.x` release line. The earlier `v0.1.0` tag predates the project's `LICENSE` and this security policy and is not supported.
+
+| Version | Supported |
+| --- | --- |
+| `0.2.x` | Yes |
+| `< 0.2.0` (including `v0.1.0`) | No |
+
 ## Reporting a vulnerability
 
-Please report security vulnerabilities privately via the repository's [Security tab](https://github.com/kaichri/synology-mcp-server/security), using private vulnerability reporting if enabled. Otherwise contact the maintainer privately through publicly listed GitHub contact information, or open a minimal non-sensitive issue requesting a private channel.
+Please report security vulnerabilities privately through GitHub's [private vulnerability reporting form](https://github.com/kaichri/synology-mcp-server/security/advisories/new) or the repository's [Security tab](https://github.com/kaichri/synology-mcp-server/security). Do not open a public issue for a security vulnerability. If the private form is unavailable to you, open a minimal non-sensitive issue requesting a private channel.
 
 Include the affected revision, impact, prerequisites and a minimal reproduction with synthetic data. Do not publish credentials, exploitable private infrastructure details, personal information or live production logs. Do not test against someone else's NAS, accounts or services. The maintainer will coordinate investigation and disclosure where possible; no response-time SLA is promised.
 
