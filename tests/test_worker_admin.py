@@ -254,9 +254,10 @@ def test_admin_write_flag_is_strict(admin_upstream, monkeypatch):
     assert admin_upstream.attempts == []
 
 
-def test_admin_allowlist_still_required_for_admin_scoped_grants(monkeypatch, tmp_path, apps):
+@pytest.mark.parametrize("allow_admin_write", [False, True])
+def test_admin_allowlist_still_required_for_admin_scoped_grants(monkeypatch, tmp_path, apps, allow_admin_write):
     fake = AdminUpstream()
-    wire_admin(monkeypatch, tmp_path, fake, operator="b" * 64, allow_admin_write=True)
+    wire_admin(monkeypatch, tmp_path, fake, operator="b" * 64, allow_admin_write=allow_admin_write)
     public = apps[1]
     read = tokens(public, scope="mcp:read mcp:admin:read offline_access")["access_token"]
     write = tokens(public, scope="mcp:read mcp:admin:write offline_access")["access_token"]

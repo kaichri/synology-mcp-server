@@ -176,13 +176,16 @@ async def admin_call(tool, arguments):
     owner = actor.get()
     check(owner, "OAUTH")
     kind = "write" if tool in WRITE_TOOLS else "precheck" if tool in PRECHECK_TOOLS else "read"
-    if kind == "write" and not _admin_write_enabled():
-        raise Fault("NOT_CONFIGURED")
     if kind in ("read", "write"):
         if not _operators(kind):
             raise Fault("NOT_CONFIGURED")
         if not _operator_allowed(kind, owner):
             raise Fault("FORBIDDEN")
+    # Authorization is decided before the feature switch: a non-allowlisted
+    # caller stays FORBIDDEN even while admin writes are disabled, while an
+    # allowlisted caller receives NOT_CONFIGURED until the operator opts in.
+    if kind == "write" and not _admin_write_enabled():
+        raise Fault("NOT_CONFIGURED")
     config = from_env(kind)
     check(config, "NOT_CONFIGURED")
     _validate(tool, arguments)
