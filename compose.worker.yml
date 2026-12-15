@@ -4,8 +4,11 @@
 # precheck/read/write token files and sets the matching WORKER_MCP_* variables
 # (WORKER_MCP_PRECHECK_TOKEN_FILE, WORKER_MCP_ADMIN_READ_TOKEN_FILE,
 # WORKER_MCP_ADMIN_WRITE_TOKEN_FILE, WORKER_MCP_ADMIN_READ_OPERATORS,
-# WORKER_MCP_ADMIN_WRITE_OPERATORS, WORKER_MCP_ADMIN_DEADLINE_SECONDS). Do not commit
-# admin tokens or operator allowlists.
+# WORKER_MCP_ADMIN_WRITE_OPERATORS, WORKER_MCP_ALLOW_ADMIN_WRITE,
+# WORKER_MCP_ADMIN_DEADLINE_SECONDS). Admin scopes are operator-only OAuth scopes
+# (mcp:admin:read / mcp:admin:write), not the regular mcp:read/mcp:write scopes; admin
+# writes additionally need WORKER_MCP_ALLOW_ADMIN_WRITE=true. Do not commit admin
+# tokens or operator allowlists.
 services:
   mcp-server:
     environment:
