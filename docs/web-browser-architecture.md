@@ -158,7 +158,7 @@ are ignored `.venv/web-reader-*.json` files.
 Example using the existing local environments:
 
 ```powershell
-$env:PYTHONPATH='D:\mcp-server\.venv\x-playwright-poc\Lib\site-packages'
+$env:PYTHONPATH='.venv\x-playwright-poc\Lib\site-packages'
 .venv\Scripts\python.exe tools\web_reader_probe.py --only js_news --only forum
 .venv\Scripts\python.exe tools\web_reader_probe.py --only x_long --only x_thread --headed
 ```

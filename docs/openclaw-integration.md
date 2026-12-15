@@ -1,6 +1,6 @@
 # OpenClaw Integration (`admin-http-rpc`)
 
-Native, optional integration between **Synology MCP Server** (`d:\mcp-server`) and a private **OpenClaw** instance (`v2026.10.8`) running on the same Synology NAS.
+Native, optional integration between **Synology MCP Server** and a self-hosted or private-network **OpenClaw** instance (`v2026.10.8`) running on the same NAS or private network.
 
 ## 1. Architecture Decision
 
@@ -19,7 +19,7 @@ ChatGPT -> Synology MCP Server (Python 3.13 / httpx) -> OpenClaw admin-http-rpc 
 
 | Alternative | Reason Rejected |
 | :--- | :--- |
-| **Official OpenClaw MCP Relay** | Requires upgrading OpenClaw, carries significant state/agent schema migration and DSM kernel (`4.4.302+`) compatibility risks, has open ChatGPT OAuth issues, adds an external relay service, and does not provide a direct cron CRUD interface. |
+| **Official OpenClaw MCP Relay** | Requires upgrading OpenClaw, carries significant state/agent schema migration and DSM kernel compatibility risks, has open ChatGPT OAuth issues, adds an external relay service, and does not provide a direct cron CRUD interface. |
 | **Custom Gateway WebSocket RPC Client** | Adds a new Python dependency (`websockets`), Ed25519 device identity & challenge-response signing, one-time device pairing, device-token persistence, and reconnect/heartbeat state management — unnecessary complexity when `admin-http-rpc` already exists in `v2026.10.8`. |
 | **HTTP `POST /tools/invoke`** | Hard-denies `cron`, `gateway`, `nodes`, and `sessions_send` by default; less suitable for structured cron administration than the dedicated `admin-http-rpc` control-plane plugin. |
 | **Telegram as Agent Bridge** | Unnecessary indirect channel with extra auth/correlation complexity and non-deterministic job management. |
@@ -58,9 +58,9 @@ All settings are optional; when `OPENCLAW_URL` or `OPENCLAW_GATEWAY_TOKEN` is un
 ### Implemented Controls
 
 - **Hard RPC allowlist:** The 11 operations above remain separate from the [typed model operations](model-management.md) (no wildcards, no generic RPC tool).
-- **Mandatory `mcp:write` enforcement:** Write tools advertise `securitySchemes: [{"type": "oauth2", "scopes": ["mcp:write"]}]` externally and are blocked server-side in `listeners.py` if the OAuth token lacks `mcp:write` (legacy static bearer tokens are also rejected for write tools).
+- **Mandatory `mcp:write` enforcement:** Write tools advertise `securitySchemes: [{"type": "oauth2", "scopes": ["mcp:write"]}]` externally and are blocked server-side in `listeners.py` if the OAuth token lacks `mcp:write`. Writes are also refused server-side on the unauthenticated LAN listener, and OAuth-only tools (including the forum tools) are hidden there; legacy static bearer tokens are rejected for all write tools. The `OPENCLAW_ALLOW_WRITE` kill-switch applies independently.
 - **Kill-switch:** `OPENCLAW_ALLOW_WRITE` defaults to `false`.
-- **Schedule & payload hardening:** Only `schedule.kind ∈ {at, every, cron}` and `payload.kind ∈ {agentTurn, systemEvent}` are accepted. `command`, `script`, `on-exit`, `stream`, `trigger.script`, `allowUnsafeExternalContent=true`, and dangerous `toolsAllow` entries (`exec`, `shell`, `spawn`, `gateway`, `nodes`, `fs_write`, etc.) are rejected.
+- **Schedule & payload hardening:** Only `schedule.kind ∈ {at, every, cron}` and `payload.kind ∈ {agentTurn, systemEvent}` are accepted. `command`, `script`, `on-exit`, `stream`, `trigger.script`, `allowUnsafeExternalContent=true`, and dangerous `toolsAllow` entries (`exec`, `shell`, `spawn`, `gateway`, `nodes`, `fs_write`, etc.) are rejected. Wildcard `toolsAllow` grants (`"*"`) are refused for new or updated cron jobs.
 - **Delivery & agent allowlists:** External delivery is restricted to `mode="announce"`, `channel="telegram"`, and explicitly allowlisted chat IDs; omitted `delivery` on `openclaw_cron_add` is forced to `{"mode": "none"}`.
 - **Update & run integrity:** `openclaw_cron_update` loads the existing job via `cron.get`, validates the full merged job, and passes `expectedConfigRevision`. `openclaw_cron_run` validates the stored job before execution.
 - **Idempotency & no blind write retries:** `openclaw_cron_add` supplies a deterministic `declarationKey` (or validates a caller-provided key) to prevent duplicate jobs after timeouts; non-idempotent writes are never retried automatically.
@@ -69,9 +69,9 @@ All settings are optional; when `OPENCLAW_URL` or `OPENCLAW_GATEWAY_TOKEN` is un
 ### Remaining Risks & Future Hardening Points
 
 1. **Broad Gateway Token Authority (`v2026.10.8`):** `OPENCLAW_GATEWAY_TOKEN` grants full operator defaults (`operator.admin`) on OpenClaw `v2026.10.8`. CK MCP's allowlist restricts exposed MCP operations, not the underlying token's authority if the CK MCP host/container were compromised.
-2. **Omitted `payload.toolsAllow` Inherits Broad OpenClaw Default:** When a caller omits `payload.toolsAllow` on `openclaw_cron_add`, `openclaw_client.py` omits `toolsAllow` from the RPC payload (`openclaw_client.py` only validates `toolsAllow` when explicitly passed). OpenClaw then assigns its default (`toolsAllow: ["*"]`, `scheduledToolPolicy.mode: "trusted"`), so read-only behavior for prompt-driven jobs is currently prompt-enforced rather than technically constrained. **Future hardening option:** require an explicit minimal `toolsAllow` allowlist or default to a narrow read-only tool set in `openclaw_client.py`.
+2. **Legacy Cron Jobs with Wildcard `toolsAllow` (Migration Risk):** `openclaw_cron_add` defaults an omitted `payload.toolsAllow` to `["session_status"]`. Explicit grants must be a non-empty subset of `OPENCLAW_ALLOWED_CRON_TOOLS | {"session_status"}`; wildcard (`"*"`) and forbidden tools are refused. `openclaw_cron_update` may only narrow an existing grant (or replace a legacy wildcard grant with an allowed subset) and never widen it. Existing legacy jobs that already store `toolsAllow: ["*"]` are **not** migrated automatically; `openclaw_cron_update` dry-run reports a warning (`Existing wildcard tool policy`). Operators should review and narrow or disable such jobs before relying on minimal grants.
 3. **Dedicated Automation Agent:** Long-term, creating a dedicated OpenClaw agent with minimal tool permissions for scheduled jobs is preferable to reusing `main`.
-4. **Container Network Isolation:** `openclaw-gateway` and `synology-mcp` currently communicate over the private NAS LAN interface; attaching both to a shared internal Docker bridge network would further reduce LAN exposure.
+4. **Container Network Isolation:** Isolate OpenClaw and this server on a dedicated private Docker network and do not expose the OpenClaw Gateway publicly.
 5. **Future OpenClaw Upgrades:** Evaluate independently of this integration (the `admin-http-rpc` contract is also verified unchanged in `v2026.12.5`, where paired device tokens are additionally supported over HTTP).
 
 ## 5. OAuth Browser Troubleshooting: NAT Loopback / Split-DNS
@@ -134,13 +134,13 @@ Keep `openclaw/config/` (`openclaw.json`, SQLite DBs), `openclaw/auth/`, and `wo
 
 ### Reference Use Case & Future Jobs
 
-- **Market Monitor:** Externalizes assets, categories, ISINs, providers, and thresholds into `job-configs/market-monitor.json` with strictly isolated groups (`--group=market` vs. `--group=crypto`), separate baseline files (`market-baseline-market.json` / `market-baseline-crypto.json`), and separate lock/temp files — eliminating cross-job baseline-stealing. Verified end-to-end from ChatGPT against an external portfolio data provider (`openclaw_resource_get` → `dry_run` validation → atomic `openclaw_resource_update` with automatic backup and revision verification).
-  - **EUR Exchange & Calendar Architecture (v4):** Optional backwards-compatible schema fields (`tradingCalendar`, `defaultMaxQuoteAgeSeconds`, `closingGraceSeconds`, `exchange`, `fallbackSymbol`, `fallbackExchange`, `quoteType`, `maxQuoteAgeSeconds`) support unified EUR monitoring via German stock exchanges (primary Börse Stuttgart `.SG` `08:00–22:00` + Xetra `.DE` `09:00–17:30` fallback) using German exchange holidays (`Europe/Berlin`, DST-aware, no Austrian-only holiday blockage such as Dec 8), strict quote-freshness validation (`defaultMaxQuoteAgeSeconds: 1800`, rejecting stale/missing/future/wrong-currency/wrong-exchange quotes), closing-price grace window (`1800`s), per-source baselines (`assetId|provider|exchange|symbol|currency|quoteType`), and cross-source alert deduplication.
-  - **Yahoo Finance Disclaimer:** Yahoo Finance's chart endpoint is an unofficial public endpoint without SLA, guaranteed availability, or formal commercial automation license; no scraping of broker/OTC sites or paid APIs is used.
+- **Market Monitor (Example):** Externalizes assets, categories, ISINs, providers, and thresholds into `job-configs/market-monitor.json` with strictly isolated groups (`--group=market` vs. `--group=crypto`), separate baseline files (`market-baseline-market.json` / `market-baseline-crypto.json`), and separate lock/temp files — eliminating cross-job baseline-stealing. The generic resource workflow (`openclaw_resource_get` → `dry_run` validation → atomic `openclaw_resource_update` with automatic backup and revision verification) is covered by offline tests and a dry-run flow; operators validate the full end-to-end flow in their own environment.
+  - **Exchange & Calendar Architecture (v4):** Optional backwards-compatible schema fields (`tradingCalendar`, `defaultMaxQuoteAgeSeconds`, `closingGraceSeconds`, `exchange`, `fallbackSymbol`, `fallbackExchange`, `quoteType`, `maxQuoteAgeSeconds`) support trading-calendar-aware monitoring with quote-freshness validation (rejecting stale/missing/future/wrong-currency/wrong-exchange quotes), a closing-price grace window, per-source baselines (`assetId|provider|exchange|symbol|currency|quoteType`), and cross-source alert deduplication. Trading-calendar, exchange and symbol assumptions are provider-specific and belong in private job configuration, not in this repository.
+  - **Data-Provider Disclaimer:** Example jobs use external public or unofficial data endpoints without SLA, guaranteed availability, or a formal commercial automation license; operators must review each provider's terms before use and keep provider-specific access assumptions in private job configuration.
 - **YouTube Monitor:** Already externalized (`youtube-channels.json`) and can be registered read-only or moved to `job-configs/` without new MCP tools.
 - **Telegram Forum Topics (`telegram-topics.config`):** Declarative registry of logical Telegram forum topic targets (see [telegram-topics.example.json](../telegram-topics.example.json), configured via `OPENCLAW_TELEGRAM_TOPICS_FILE` and registered as a 6th resource in `openclaw-resources.json`).
   - **Security boundary (`telegram-topics-v1`):** Use [forum operations](telegram-forum.md) for all topic changes. Generic MCP writes to this resource are blocked. The server requires one explicit allowlisted forum and verifies its OpenClaw configuration.
-  - **Canonical addressing & backwards compatibility:** `openclaw_cron_add` / `openclaw_cron_update` accept logical topic IDs (`delivery.target: "portfolio"` or `delivery.to: "portfolio"` / `"topic:portfolio"`), explicit canonical `-100<groupId>:topic:<threadId>`, or legacy private DM chat IDs, and normalize all topic deliveries to OpenClaw `v2026.10.8`'s native `<chatId>:topic:<threadId>` format. Unrouted supergroup broadcasts, unregistered/disabled topics, and unauthorized groups are rejected fail-closed.
+  - **Canonical addressing & backwards compatibility:** `openclaw_cron_add` / `openclaw_cron_update` accept logical topic IDs (`delivery.target: "research"` or `delivery.to: "research"` / `"topic:research"`), explicit canonical `-100<groupId>:topic:<threadId>`, or legacy private DM chat IDs, and normalize all topic deliveries to OpenClaw `v2026.10.8`'s native `<chatId>:topic:<threadId>` format. Unrouted supergroup broadcasts, unregistered/disabled topics, and unauthorized groups are rejected fail-closed.
   - **Enriched read metadata:** `openclaw_cron_list` and `openclaw_cron_get` attach additive, backwards-compatible fields (`target`, `groupId`, `groupName`, `topicName`, `threadId`, `targetValid`) to `delivery` without returning any root-level `"content"` key.
   - **OpenClaw group lockdown:** Configure `channels.telegram.groupPolicy: "allowlist"`, explicit `groupAllowFrom` user IDs, and remove `groups["*"]` in favor of only the explicitly allowed private supergroup ID (granting the bot only `Manage Topics` admin permission).
 - **News Monitor (deferred):** Do **not** enable writable feed URLs until `news-status.mjs` replaces `execSync(curl ...)` with native `fetch()` **and** enforces SSRF protections (no private IP/loopback targets, safe redirect handling, DNS-rebinding mitigation).
@@ -148,17 +148,16 @@ Keep `openclaw/config/` (`openclaw.json`, SQLite DBs), `openclaw/auth/`, and `wo
 
 ### Remaining Optional Improvements (Not Yet Implemented)
 
-- Restrictive `toolsAllow` default for newly created cron jobs (instead of inheriting OpenClaw's `["*"]` / `trusted` default when omitted).
 - Dedicated automation agent (instead of `main`) for MCP-managed cron jobs.
-- Exchange-specific trading calendars (e.g., Xetra/Euronext vs. NYSE/NASDAQ) instead of checking Austrian public holidays uniformly (which can skip open foreign exchanges on Austrian-only holidays such as Dec 8).
+- Exchange-specific trading calendars (e.g., exchange-scoped holidays and trading sessions instead of a single uniform holiday calendar) for market-monitor jobs.
 - Permanent Split-DNS for LAN browser OAuth flows.
-- Automated portfolio synchronization without ChatGPT if ever desired.
+- Automated data synchronization without ChatGPT if ever desired.
 - Writable YouTube monitor config when needed, News Monitor `fetch()` + SSRF hardening, additional generic resources, and independent future OpenClaw upgrade evaluation.
 
 ## 7. Deployment, ChatGPT Tool Discovery & Rollback
 
 - **Enable OpenClaw plugin (one-time on NAS):** `openclaw plugins enable admin-http-rpc` (reversible via `disable`).
-- **ChatGPT reconnect:** After deploying new MCP tools or scopes, disconnect and reconnect the connector in ChatGPT so Tool Discovery refreshes all 27 tools and the OAuth consent flow grants `mcp:write`.
+- **ChatGPT reconnect:** After deploying new MCP tools or scopes, disconnect and reconnect the connector in ChatGPT so Tool Discovery refreshes all 39 external tools (29 on the LAN listener) and the OAuth consent flow grants `mcp:write`.
 - **Immediate write rollback:** Set `OPENCLAW_ALLOW_WRITE=false` and/or `OPENCLAW_ALLOW_RESOURCE_WRITE=false` in `config.env` and recreate the container, or disable `admin-http-rpc` in OpenClaw.
 - **Full rollback:** Restore the timestamped NAS project backup, `openclaw.json` backup, and tagged rollback Docker image without running `docker compose down -v`.
 

@@ -48,6 +48,8 @@ cp .env.example .env
 cp config.env.example config.env
 mkdir -p secrets
 python oauth_admin.py hash-password --output secrets/oauth-password-hash.txt
+sudo chown 10001:10001 secrets/oauth-password-hash.txt  # Linux/WSL only
+sudo chmod 600 secrets/oauth-password-hash.txt
 docker compose config --quiet
 docker compose up -d --build --wait
 docker compose exec -T mcp-server python healthcheck.py
@@ -55,9 +57,9 @@ python -m pytest -q tests/test_oauth.py::test_full_oauth_flow_identical_tools_an
 docker compose down
 ~~~
 
-Choose a disposable test password. On Linux, grant UID 10001 read access to the hash file before startup using the permissions below. The healthcheck verifies the local database and the external authentication challenge. The focused offline test initializes MCP, lists schemas and calls `current_time` on both test listeners. This workflow needs no provider accounts. For a public installation set your HTTPS origin and review the firewall and LAN binding before startup.
+Choose a disposable test password. The `sudo chown` and `sudo chmod` lines are needed only on Linux/WSL, where they grant UID 10001 read access to the hash file before startup; skip them on other systems. The healthcheck verifies the local database and the external authentication challenge. The focused offline test initializes MCP, lists schemas and calls `current_time` on both test listeners. This workflow needs no provider accounts. For a public installation set your HTTPS origin and review the firewall and LAN binding before startup.
 
-**Upgrade with Worker MCP** � use the [Worker Compose overlay](#worker-mcp-delegation-internal-network) on every Compose invocation. Existing deployments need to opt into this overlay to keep the shared network and token mount.
+**Upgrade with Worker MCP** — use the [Worker Compose overlay](#worker-mcp-delegation-internal-network) on every Compose invocation. Existing deployments need to opt into this overlay to keep the shared network and token mount.
 
 ## Setup and venv
 
@@ -79,11 +81,11 @@ source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 ```
 
-`requirements.txt` is sufficient for runtime use; `requirements-dev.txt` adds pytest. Run `deactivate` to leave the environment. Recreate it and install dependencies on another computer. The two requirements files pin transitive packages and hashes. Edit the corresponding .in files and regenerate both locks with the uv commands in their headers.
+`requirements.txt` is sufficient for runtime use; `requirements-dev.txt` adds pytest. Run `deactivate` to leave the environment. Recreate it and install dependencies on another computer. The two requirements files pin transitive packages and hashes. Edit the corresponding `.in` files and regenerate both locks with the `uv` commands documented in the headers of `requirements.txt` and `requirements-dev.txt`.
 
 ## Configure OAuth
 
-New installations use the quick-start files above and a 30-day refresh lifetime. After expiry the user signs in again. During migration keep your existing `.env` and `MCP_AUTH_TOKEN`. Keep MCP/OAuth deployment settings in `.env`; Exa settings now use the separate ignored `config.env` described below. All addresses below are placeholders: replace the public origin and `<NAS_LAN_IP>` with your actual deployment values in the ignored local `.env` only.
+New installations use the quick-start files above, which set `MCP_ALLOW_LEGACY_TOKEN=false` and a 30-day refresh lifetime (`MCP_REFRESH_TOKEN_SECONDS=2592000`); after expiry the user signs in again. Existing `.env` files are never overwritten and keep their values. During migration keep your existing `.env` and `MCP_AUTH_TOKEN`. Keep MCP/OAuth deployment settings in `.env`; Exa settings now use the separate ignored `config.env` described below. All addresses below are placeholders: replace the public origin and `<NAS_LAN_IP>` with your actual deployment values in the ignored local `.env` only.
 
 ```dotenv
 MCP_PUBLIC_BASE_URL=https://mcp.example.com
@@ -135,14 +137,14 @@ There is one private user. The username and password hash come from configuratio
 | `MCP_OAUTH_PASSWORD_HASH_FILE` | Argon2id hash file; configured by Compose |
 | `MCP_OAUTH_PASSWORD_HASH` | Alternative to the hash file for direct startup |
 | `MCP_AUTH_TOKEN` | Existing static bearer token; retain it for existing clients |
-| `MCP_ALLOW_LEGACY_TOKEN` | `true` (default) or `false`; disables legacy access without deleting the token |
+| `MCP_ALLOW_LEGACY_TOKEN` | `false` in the quickstart examples; code/Compose fallback when unset is `true`. Set to `false` to disable legacy access without deleting the token |
 | `MCP_AUTH_TOKEN_FILE` | Alternative secret file for direct startup |
 | `MCP_OAUTH_USERNAME_FILE` | Alternative secret file for the username |
 | `MCP_OAUTH_DATABASE` | Docker: `/data/oauth.sqlite3`; local: `data/oauth.sqlite3` |
 | `MCP_LAN_BIND_IP` | Compose bind IP for port 8000; set your NAS LAN IP (generic default `192.168.1.50`) |
 | `MCP_LAN_HOST` | Allowed LAN host for direct startup; set your NAS LAN IP (generic default `192.168.1.50`) |
 | `MCP_ACCESS_TOKEN_SECONDS` | Access-token lifetime; default 3600 seconds / 1 hour |
-| `MCP_REFRESH_TOKEN_SECONDS` | Absolute refresh-family lifetime; default 63072000 seconds / 730 days |
+| `MCP_REFRESH_TOKEN_SECONDS` | Absolute refresh-family lifetime; quickstart sets 2592000 seconds / 30 days, fallback when unset is 63072000 seconds / 730 days. Existing families keep their stored expiry |
 | `MCP_AUTH_CODE_SECONDS` | One-time code lifetime; default 120 seconds |
 
 `*_FILE` takes precedence over the corresponding direct secret value. The static token has no automatic expiration; revoke it by changing or removing configuration and restarting. An empty token or `MCP_ALLOW_LEGACY_TOKEN=false` disables this access path. After migration, prefer OAuth and set the legacy switch to `false`. It affects only `/mcp` on the external listener, never login, token, or discovery endpoints. Port 8000 remains unauthenticated independently.
@@ -161,7 +163,7 @@ Also provide `MCP_AUTH_TOKEN` in the process environment for existing Internet c
 
 ## Docker
 
-Use the shared [NAS administration CLI](nas-admin/local_cli.py) for Synology operations. Review [device acceptance criteria](docs/nas-qualification.md) for your environment. Follow the [runbook](docs/nas-deployment-management.md) for per-plan approval and recovery. Direct Compose examples below cover local development and separately authorized emergency recovery.
+Use the shared [NAS administration CLI](nas-admin/local_cli.py) for Synology operations. Review [NAS acceptance criteria](docs/nas-qualification.md) for your environment. Follow the [runbook](docs/nas-deployment-management.md) for per-plan approval and recovery. Direct Compose examples below cover local development and separately authorized emergency recovery.
 
 ```bash
 docker compose config --quiet
@@ -192,7 +194,7 @@ docker compose exec mcp-server python healthcheck.py
 
 The feature is optional. An empty `WORKER_MCP_URL` keeps every other tool unchanged and answers the worker call with `NOT_CONFIGURED`; an unreachable worker costs only the deadline of that one call.
 
-The base Compose file supports standalone operation. With Worker enabled use `docker compose -f docker-compose.yml -f compose.worker.yml` for every command, including config, up and down. Supply the worker URL in config.env and mount the execution secret using the overlay. To enable the seven optional management tools, mount separate read and write secrets through a private overlay and set `WORKER_MCP_ADMIN_READ_TOKEN_FILE` and `WORKER_MCP_ADMIN_WRITE_TOKEN_FILE` to their respective container paths. Grant only the corresponding `worker:admin:read` or `worker:admin:write` upstream scope.
+The base Compose file supports standalone operation. With Worker enabled use `docker compose -f docker-compose.yml -f compose.worker.yml` for every command, including config, up and down. Supply the worker URL in config.env and mount the execution secret using the overlay. This tracked overlay wires only `worker_execute`; the seven optional management tools need a separate private overlay, described under [Worker management tools](#worker-management-tools-optional).
 
 Create the external network once for the Worker integration.
 
@@ -213,6 +215,18 @@ The network is a plain bridge, not `internal: true`, because this container stil
 | `WORKER_MCP_COOLDOWN_SECONDS` | how long a connection failure short-circuits further calls, default 30 |
 | `WORKER_MCP_MAX_TIMEOUT_MS` / `WORKER_MCP_MAX_OUTPUT_TOKENS` | Gateway ceilings, default 210000 ms / 16384 tokens. CK negotiates lower limits and valid defaults from Worker MCP discovery. Older schemas without valid defaults use 60000 ms / 2000 tokens within the known limits. Explicit budgets are sent unchanged or rejected before sending. |
 | `WORKER_MCP_REASONING_EFFORTS` | Optional comma-separated allowlist. Only values also advertised by Worker MCP can be sent. Empty by default. |
+
+### Worker management tools (optional)
+
+The seven optional management tools are separate opt-ins. All are OAuth-only, hidden from LAN discovery and refused server-side there. Mount their token files and set the matching variables through a private Compose overlay that is not committed; never add admin tokens or allowlists to the tracked `compose.worker.yml`.
+
+| Tool(s) | Token file | Upstream scope | Additional gate |
+| --- | --- | --- | --- |
+| `worker_status` (upstream `worker_precheck`) | `WORKER_MCP_PRECHECK_TOKEN_FILE` | `worker:read` | None (no operator allowlist); read-only availability/precheck route, sends nothing billable |
+| `worker_providers_list`, `worker_config_get`, `worker_usage_get`, `worker_history` | `WORKER_MCP_ADMIN_READ_TOKEN_FILE` | `worker:admin:read` | `WORKER_MCP_ADMIN_READ_OPERATORS` required |
+| `worker_provider_update`, `worker_config_update` | `WORKER_MCP_ADMIN_WRITE_TOKEN_FILE` | `worker:admin:write` | `WORKER_MCP_ADMIN_WRITE_OPERATORS` required |
+
+Each kind is optional and an unset token file disables only its matching tools; `worker_status` returns `NOT_CONFIGURED` without a precheck token. Both operator allowlists are comma-separated lowercase SHA-256 hex digests (64 hex characters): each entry is a `ck_owner` value, which the gateway derives server-side from the OAuth identity as the SHA-256 hex digest of `json.dumps([sub, client_id])`. Empty or malformed allowlists disable that admin scope fail-closed. Grants for the same `(subject, client_id)` pair share operator rights, which is intended for single-owner self-hosting. `WORKER_MCP_ADMIN_DEADLINE_SECONDS` bounds admin requests (default 60, range 5–300); connect and cooldown use the existing `WORKER_MCP_CONNECT_TIMEOUT_SECONDS` and `WORKER_MCP_COOLDOWN_SECONDS`.
 
 Behavior: one tool call is exactly one upstream order. There is no retry, no fallback route, and a refused or timed-out order is never sent again because only Worker MCP settles it. A connection failure opens the cooldown and answers `UNAVAILABLE` with `cause` and `retry_after_ms` without connecting again. Order ids derive from the authenticated caller, so identical arguments replay the same order and `fresh=true` forces a new one. The service token is never echoed in a result. Startup, healthchecks and all other tools stay independent of the worker.
 
@@ -284,11 +298,13 @@ Port 8000 must bind to your NAS LAN IP and port 8001 to `127.0.0.1`, never `0.0.
 
 Example issuer: `https://mcp.example.com`. The resource and JWT audience consistently use **`https://mcp.example.com/mcp`**, the concrete MCP endpoint. Metadata URLs come exclusively from `MCP_PUBLIC_BASE_URL`, never request or proxy headers.
 
-Authlib 1.8 processes authorization-code and refresh grants and PKCE. PyJWT/cryptography sign access tokens with RS256 and verify signature, issuer, audience, and expiration; database checks also enforce issuance, revocation, and stored permissions. The persistent RSA key is generated on first startup. Opaque refresh tokens and codes are stored only as SHA-256 hashes. Authorization codes are short-lived and single-use; SQLite serializes concurrent token transactions.
+Authlib 1.9.11 processes authorization-code and refresh grants and PKCE. PyJWT/cryptography sign access tokens with RS256 and verify signature, issuer, audience, and expiration; database checks also enforce issuance, revocation, and stored permissions. The persistent RSA key is generated on first startup. Opaque refresh tokens and codes are stored only as SHA-256 hashes. Authorization codes are short-lived and single-use; SQLite serializes concurrent token transactions.
 
-The consent page offers a checked-by-default checkbox, "Verbindung ohne erneute Anmeldung automatisch erneuern". After explicitly confirming the page, checking it adds `offline_access` to the approved scopes and issues a refresh token; unchecking it removes `offline_access`, even when requested by the client, and issues only an access token. Original resource scopes remain unchanged. No manual authorization-URL editing is needed. This consent behavior applies to every authorization-code client accepted by the existing client-validation policy; it introduces no ChatGPT-specific consent logic or new client origins. A request containing only `offline_access` cannot be approved with the checkbox unchecked because that would leave no approved scope. Existing token families are unaffected. Refresh tokens are issued only with final consent to `offline_access`. Access tokens expire after one hour; a client using refresh tokens, including the tested ChatGPT flow, can renew them in the background. Each refresh rotates the token. The absolute family lifetime is 730 days and does not extend on refresh. A refresh may omit `resource`; the stored binding is retained. An explicitly supplied resource must match exactly, and scopes and audience cannot expand. Valid stored refresh tokens remain usable when the trusted ChatGPT metadata omits `refresh_token` from `grant_types`; no other grants are supported. Manual login should normally be needed only after family expiry, revocation, replay detection, data loss or an OAuth/client error. This depends on the client continuing to refresh; the server cannot guarantee client behavior. Existing families keep their stored expiry: after deployment, reconnect once to obtain a new 730-day family. Existing `.env` overrides remain effective and must be reviewed manually; they are never overwritten automatically. Reusing an old refresh token revokes the whole family, including access tokens. Reusing a code also revokes its issued tokens. `/oauth/revoke` revokes the corresponding family. Legacy static-token access is independent.
+The consent page offers a checked-by-default checkbox, "Verbindung ohne erneute Anmeldung automatisch erneuern". After explicitly confirming the page, checking it adds `offline_access` to the approved scopes and issues a refresh token; unchecking it removes `offline_access`, even when requested by the client, and issues only an access token. Original resource scopes remain unchanged. No manual authorization-URL editing is needed. This consent behavior applies to every authorization-code client accepted by the existing client-validation policy; it introduces no ChatGPT-specific consent logic or new client origins. A request containing only `offline_access` cannot be approved with the checkbox unchecked because that would leave no approved scope. Existing token families are unaffected. Refresh tokens are issued only with final consent to `offline_access`. Access tokens expire after one hour; a client using refresh tokens, including the tested ChatGPT flow, can renew them in the background. Each refresh rotates the token. The absolute family lifetime is set by `MCP_REFRESH_TOKEN_SECONDS` (730 days when unset; the quickstart sets 30 days) and does not extend on refresh. A refresh may omit `resource`; the stored binding is retained. An explicitly supplied resource must match exactly, and scopes and audience cannot expand. Valid stored refresh tokens remain usable when the trusted ChatGPT metadata omits `refresh_token` from `grant_types`; no other grants are supported. Manual login should normally be needed only after family expiry, revocation, replay detection, data loss or an OAuth/client error. This depends on the client continuing to refresh; the server cannot guarantee client behavior. Existing families keep their stored expiry: after deployment, reconnect once to obtain a new family with the configured lifetime (730 days unless configured, for example 30 days in the quickstart). Existing `.env` files are never overwritten and keep their values; review them manually. Reusing an old refresh token revokes the whole family, including access tokens. Reusing a code also revokes its issued tokens. `/oauth/revoke` revokes the corresponding family. Legacy static-token access is independent.
 
-Read tools require `mcp:read`: the six core tools (`current_time`, `web_search`, `web_fetch`, `youtube_metadata`, `youtube_transcript`, `youtube_comments`), the four public X tools, `web_deep_search` / `web_search_and_fetch`, and the five read-only OpenClaw tools (`openclaw_status`, `openclaw_agents_list`, `openclaw_cron_list`, `openclaw_cron_get`, `openclaw_cron_runs`). The four mutating OpenClaw cron tools (`openclaw_cron_add`, `openclaw_cron_update`, `openclaw_cron_remove`, `openclaw_cron_run`) require **`mcp:write`** on the external OAuth listener (in addition to `mcp:read` for MCP session access) and **`OPENCLAW_ALLOW_WRITE=true`** server-side; legacy static bearer tokens cannot invoke write tools. Read tools use `readOnlyHint=true, destructiveHint=false, idempotentHint=true`; write tools use `readOnlyHint=false, idempotentHint=false`, and `openclaw_cron_remove` sets `destructiveHint=true`. A token with only `mcp:write` cannot access the read tools. `offline_access` is an authorization-server scope, not a required resource scope.
+The external listener exposes 39 tools; the unauthenticated LAN listener exposes 29, with the 10 OAuth-only tools (the eight `worker_*` tools plus `openclaw_topics_get` and `openclaw_topics_update`) hidden there and refused server-side. On the external listener, the 27 read tools require `mcp:read`: the six core tools (`current_time`, `web_search`, `web_fetch`, `youtube_metadata`, `youtube_transcript`, `youtube_comments`), `web_deep_search` / `web_search_and_fetch`, the four public X tools, the seven OpenClaw reads (`openclaw_status`, `openclaw_agents_list`, `openclaw_cron_list`, `openclaw_cron_get`, `openclaw_cron_runs`, `openclaw_resources_list`, `openclaw_resource_get`), `openclaw_models_get`, `openrouter_get` (read-only, but requires an authenticated OAuth identity and is refused on LAN and for legacy tokens), the five OAuth-only Worker reads (`worker_status`, `worker_providers_list`, `worker_config_get`, `worker_usage_get`, `worker_history`), and the OAuth-only `openclaw_topics_get`.
+
+The 12 write tools require **`mcp:write`** on the external OAuth listener (in addition to `mcp:read` for MCP session access): `openclaw_cron_add`, `openclaw_cron_update`, `openclaw_cron_remove`, `openclaw_cron_run`, `openclaw_model_test`, and `openclaw_models_update` (all require **`OPENCLAW_ALLOW_WRITE=true`**); `openclaw_resource_update` (**`OPENCLAW_ALLOW_RESOURCE_WRITE=true`**); `openclaw_topics_update` (both **`OPENCLAW_ALLOW_WRITE=true`** and **`OPENCLAW_ALLOW_RESOURCE_WRITE=true`**); `openrouter_update` (**`OPENCLAW_ALLOW_WRITE=true`**, a write credential, and the `/data/openrouter/enabled` marker); `worker_execute` (Worker URL and execution token); and `worker_provider_update` / `worker_config_update` (Worker admin write token and write operator allowlist). Legacy static bearer tokens are read-only: they can call only the 20 read tools available without OAuth (the six core tools, `web_deep_search` / `web_search_and_fetch`, the four public X tools, the seven OpenClaw reads, and `openclaw_models_get`; the `telegram-topics.config` resource through `openclaw_resource_get` and the `profiles` view of `openclaw_models_get` still require an OAuth identity), and cannot call `openrouter_get`, any OAuth-only Worker/forum tool, or any write tool. The eight write tools that are not OAuth-only remain listed on LAN with `noauth`, but calls are refused server-side; all 12 writes are unavailable to LAN and legacy clients. Read tools use `readOnlyHint=true, destructiveHint=false, idempotentHint=true`; write tools use `readOnlyHint=false, destructiveHint=false, idempotentHint=false`, except `openclaw_cron_remove` and `openrouter_update`, which set `destructiveHint=true`. A token with only `mcp:write` cannot access the read tools. `offline_access` is an authorization-server scope, not a required resource scope.
 
 ## YouTube summaries and request limits
 
@@ -372,7 +388,7 @@ Missing or invalid tokens receive external HTTP 401 with:
 WWW-Authenticate: Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource", scope="mcp:read"
 ```
 
-Invalid tokens add `error="invalid_token"`. Valid OAuth tokens without `mcp:read` receive 403 with `error="insufficient_scope"`. A valid configured static token can access all existing tools. Tokens in query strings are rejected and are never forwarded to Exa or YouTube.
+Invalid tokens add `error="invalid_token"`. Valid OAuth tokens without `mcp:read` receive 403 with `error="insufficient_scope"`. A valid configured static token is read-only: it can access only the 20 non-OAuth read tools (the six core tools, `web_deep_search` / `web_search_and_fetch`, the four public X tools, the seven OpenClaw reads, and `openclaw_models_get`). It cannot invoke `openrouter_get`, any OAuth-only Worker or forum tool, or any write tool. Tokens in query strings are rejected and are never forwarded to Exa or YouTube.
 
 For rejected identifiable `tools/call` requests, the same HTTP 401/403 response also includes an MCP tool error (`isError=true`) with `_meta["mcp/www_authenticate"]`, including resource-metadata URL, scope, error, and description. The HTTP challenge remains authoritative for transport clients; no anonymous tool executes and no second login flow starts. JSON request reading is bounded; malformed or large requests retain the HTTP authentication error. This follows [OpenAI tool-auth documentation](https://developers.openai.com/plugins/build/auth); verify actual ChatGPT UI behavior during the NAS connection test.
 
@@ -598,11 +614,11 @@ and the historical [browser PoC report](docs/web-browser-architecture.md).
 
 ## OpenClaw integration
 
-An optional, slim HTTP client ([`openclaw_client.py`](openclaw_client.py)) integrates with a private OpenClaw instance (`v2026.10.8`) via OpenClaw's bundled **`admin-http-rpc`** plugin (`POST /api/v1/admin/rpc`) using the existing `httpx` dependency (no new Python packages, no WebSocket client, no device pairing, no OpenClaw upgrade), paired with a generic, server-side registered job resource manager ([`openclaw_resources.py`](openclaw_resources.py)) for a total of 24 MCP tools.
+An optional, slim HTTP client ([`openclaw_client.py`](openclaw_client.py)) integrates with a private OpenClaw instance (`v2026.10.8`) via OpenClaw's bundled **`admin-http-rpc`** plugin (`POST /api/v1/admin/rpc`) using the existing `httpx` dependency (no new Python packages, no WebSocket client, no device pairing, no OpenClaw upgrade), paired with a generic, server-side registered job resource manager ([`openclaw_resources.py`](openclaw_resources.py)) for a total of 17 OpenClaw MCP tools.
 
 - **Read tools (`mcp:read`):** `openclaw_status`, `openclaw_agents_list`, `openclaw_cron_list`, `openclaw_cron_get`, `openclaw_cron_runs`, `openclaw_resources_list`, `openclaw_resource_get` (returns payload under `data` + `mediaType` for ChatGPT MCP compatibility).
 - **Write tools (`mcp:write` + kill-switch):** `openclaw_cron_add`, `openclaw_cron_update`, `openclaw_cron_remove`, `openclaw_cron_run` (`OPENCLAW_ALLOW_WRITE=true`) and `openclaw_resource_update` (`OPENCLAW_ALLOW_RESOURCE_WRITE=true`, with mandatory `expected_revision`, `dry_run`, exclusive locking, atomic writes, and automatic backups).
-- **Telegram forums** — [Setup, approval and recovery](docs/telegram-forum.md) for `openclaw_topics_get` and `openclaw_topics_update`. The external listener has 32 tools, LAN has 29.
+- **Telegram forums** — [Setup, approval and recovery](docs/telegram-forum.md) for `openclaw_topics_get` and `openclaw_topics_update`. The external listener exposes 39 tools; the LAN listener exposes 29 (the 10 OAuth-only Worker/forum tools are hidden).
 - **Configuration:** Set optional `OPENCLAW_URL`, `OPENCLAW_GATEWAY_TOKEN` (or `*_FILE`), `OPENCLAW_ALLOW_WRITE`, `OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS`, `OPENCLAW_ALLOWED_AGENTS`, `OPENCLAW_RESOURCES_REGISTRY`, `OPENCLAW_ALLOW_RESOURCE_WRITE`, and `OPENCLAW_TELEGRAM_TOPICS_FILE` in ignored `config.env` (see [`openclaw-resources.example.json`](openclaw-resources.example.json) and [`telegram-topics.example.json`](telegram-topics.example.json)). External mounted production configs are excluded from Git and preserved across deployments. When unset or unreachable, all other MCP tools continue operating normally.
 
 See [OpenClaw integration architecture, security, and OAuth NAT-loopback troubleshooting](docs/openclaw-integration.md) for full details.

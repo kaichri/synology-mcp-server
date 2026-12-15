@@ -1,23 +1,23 @@
 # Gemeinsame NAS-Verwaltung
 
-Stand 14. Dezember 2026. Die Verwaltung ist auf der Synology installiert. Lesen und Schreiben funktionieren über den bestehenden LAN-SSH-Zugang ohne weitere Passwortabfrage. Das [Abnahmeprotokoll](nas-qualification.md) nennt die geprüften Aktionen und die Grenzen der Geräteabnahme.
+Stand 14. Dezember 2026. Dieses Runbook beschreibt die optionale gemeinsame NAS-Verwaltung für Synology-NAS mit LAN-SSH-Zugang. Lesen und Schreiben erfolgen über diesen SSH-Zugang ohne weitere Passwortabfrage. Die [Abnahmekriterien](nas-qualification.md) nennen die Prüfungen, mit denen der Betreiber diese Verwaltung für seine Umgebung freigibt.
 
 ## Betriebsmodell
 
-Codex, Antigravity, Qoder und lokale Agenten nutzen dieselbe Python-CLI im CK-MCP-Checkout. Sie gibt JSON auf stdout aus und meldet Fehler über einen Exitcode ungleich null. Ein Agent führt die Aufrufe aus. Der Betreiber bestätigt den konkreten Eingriff im Gespräch. Bei der Ersteinrichtung gibt er einmal das DSM-Passwort in das von OpenSSH geöffnete Terminal ein. Der Agent liest, speichert und überträgt das Passwort nie selbst.
+MCP-fähige Agenten und lokale Automatisierung nutzen dieselbe Python-CLI aus dem CK-MCP-Checkout. Sie gibt JSON auf stdout aus und meldet Fehler über einen Exitcode ungleich null. Ein Agent führt die Aufrufe aus. Der Betreiber bestätigt den konkreten Eingriff im Gespräch. Bei der Ersteinrichtung gibt er einmal das DSM-Passwort in das von OpenSSH geöffnete Terminal ein. Der Agent liest, speichert und überträgt das Passwort nie selbst.
 
-Die Verbindung läuft über den bestehenden LAN-SSH-Zugang mit vorhandenem Schlüssel und fest hinterlegtem Hostschlüssel. Der Installer erzeugt weder neue Benutzer noch weitere SSH-Schlüssel, Listener oder Proxy-Routen. Die Anwendungscontainer erhalten keinen Docker-Zugang. Die bestehende Berechtigung des DSM-Administrators bleibt ein eigener Vertrauensbereich. Das Betriebsmodell setzt einen vertrauenswürdigen Agentenrechner voraus.
+Die Verbindung läuft über den LAN-SSH-Zugang mit einem vorhandenen Schlüssel und fest hinterlegtem Hostschlüssel. Der Installer erzeugt weder neue Benutzer noch weitere SSH-Schlüssel, Listener oder Proxy-Routen. Die Anwendungscontainer erhalten keinen Docker-Zugang. Die Berechtigung des DSM-Administrators bleibt ein eigener Vertrauensbereich. Das Betriebsmodell setzt einen vertrauenswürdigen Agentenrechner voraus.
 
 **Freigabegrenze.** Der Agent zeigt Aktion, Ziel, konkrete Revision oder Image-ID, Auswirkungen auf Nachbardienste, Ausfallzeit, Backup und Rückweg. Erst auf eine ausdrückliche Zustimmung zu diesem Plan folgt genau ein Schreibaufruf. Der SHA-256-Wert bindet Installation, Plattform, Generation, beobachteten Zustand, Ziel und Nutzdaten. Jeder akzeptierte Auftrag erhöht die Generation. Der Hash schützt vor Verwechslung und erneuter Ausführung. Ein Inhaber des SSH-Zugangs kann ihn selbst berechnen. Die NAS kann die Zustimmung im Chat nicht unabhängig nachweisen. Auch beliebiger Anwendungscode innerhalb der freigegebenen Builds kann auf die jeweiligen Anwendungsdaten zugreifen. Deshalb gehört der Review des Ziel-Commits zur Freigabe.
 
 ## Einheitlicher Agentenaufruf
 
-In der Tabelle bezeichnet `nas` den Aufruf `python <CK-Checkout>/nas-admin/local_cli.py`. Es ist kein zusätzlich zu installierender Shell-Alias. Der Aufrufer kann in jedem Projektverzeichnis stehen. Unter Windows startet der Agent den Installer mit einer eigenen Konsole. Die bestehenden lokalen SSH-Pfade werden aus dem ignorierten `nas-admin/local/local.env` gelesen. Erweiterbare Pfade zeigt [config.env.example](../nas-admin/config.env.example). Bei einer Verschiebung des Checkouts vorab die Pfade zum Schlüssel, zur Hostschlüsseldatei, zu den drei Quellprojekten und zu den archivierten Launchern prüfen.
+In der Tabelle bezeichnet `nas` den Aufruf `python <CK-Checkout>/nas-admin/local_cli.py`. Es ist kein zusätzlich zu installierender Shell-Alias. Der Aufrufer kann in jedem Projektverzeichnis stehen. Unter Windows startet der Agent den Installer mit einer eigenen Konsole. Lokale Pfade werden aus dem ignorierten `nas-admin/local/local.env` gelesen. Erweiterbare Pfade zeigt [config.env.example](../nas-admin/config.env.example). Nach einer Verschiebung des Checkouts sind die Pfade zu Schlüsseln, Quell-Checkouts und optionalen Launcher-Verzeichnissen zu prüfen.
 
 | Aufruf | Wirkung |
 | --- | --- |
 | `nas check` | Prüft lokale Dateien und qualifizierte Hashes und erstellt den Installer im Speicher. Liefert den exakten Paket-Hash. |
-| `nas qualify` | Vergleicht die Git-Blobs von CK und Worker mit beiden archivierten v0.0.5-Paketsätzen. |
+| `nas qualify` | Vergleicht die Git-Blobs von CK und Worker mit den archivierten Referenz-Paketsätzen. |
 | `nas install --approved <Paket-Hash>` | Einmaliger privilegierter Bootstrap. Erfordert eigene ausdrückliche Freigabe. |
 | `nas status` | Dienst- und Image-IDs, Health, letzte Probe-Exitcodes, Restarts, OOM, Vorgänger, offene Operation, vorbereitete Images, letzte erfolgreiche Aktion und Plattformprüfung. |
 | `nas diagnose <Dienst>` | Rechte und Mount-Ziele, Netzwerke, Portexposition, Ressourcen, Compose-Version, Logmuster, CK-OAuth- oder Worker-Modellprüfung. |
@@ -25,7 +25,7 @@ In der Tabelle bezeichnet `nas` den Aufruf `python <CK-Checkout>/nas-admin/local
 | `nas plan <Aktion> <Dienst> [--target <Ziel>]` | Erzeugt den Vorschlag aus dem aktuellen Zustand. Der Plan kann fachlich noch an späteren Vorbedingungen scheitern. |
 | `nas apply <Aktion> <Dienst> [--target <Ziel>] --approved <Plan-Hash>` | Wiederholt die lesende Prüfung und sendet den ausdrücklich genehmigten Auftrag einmal. |
 
-Zulässige Standarddienste sind `ck-mcp`, `worker-mcp` und `openclaw`. `openportfolio` setzt die Aufnahme des bestehenden Compose-Dienstes voraus. Die folgende Tabelle gilt für `plan` und `apply`.
+Zulässige Standarddienste sind die verwalteten Compose-Dienste (`ck-mcp`, `worker-mcp`, `openclaw`); weitere Dienste werden über `enroll` aufgenommen, sofern sie die Voraussetzungen erfüllen. Die folgende Tabelle gilt für `plan` und `apply`.
 
 | Aktion | Ziel und Grenzen |
 | --- | --- |
@@ -43,7 +43,7 @@ Zulässige Standarddienste sind `ck-mcp`, `worker-mcp` und `openclaw`. `openport
 | `enroll` | Vollständige Container-ID aus `discover`. Die Aufnahme prüft Dienstidentität, Isolation und Umfang. |
 | `requalify` | Nach separater Prüfung eines Patch-Updates die Plattformkennung für die gesamte Installation neu erfassen. Der benannte Standarddienst dient als Bezugspunkt. |
 
-Beispiel für ein CK-Profil aus dem letzten Release:
+Beispiel für ein CK-Profil:
 
 ```json
 {
@@ -61,17 +61,17 @@ Der Dienstbereich umfasst die im [Ressourcenmodul](../nas-admin/nas_side/resourc
 
 1. Der Agent prüft `check`, `qualify`, den Hostschlüssel, die aktuelle DSM-/Container-Manager-Version und die lokalen Prüfergebnisse. Einen unabhängigen administrativen Rettungszugang bereithalten. Vor der Bestätigung Installationsumfang und Hash vorlegen.
 2. Nach Freigabe startet der Agent `install`. Er überträgt die Paketbytes zunächst ohne Privilegien in eine temporäre Datei. Ein einziger interaktiver sudo-Aufruf prüft die gleichen in den Speicher gelesenen Bytes gegen den lokalen Hash und führt sie aus. Bei Erfolg entfernt der Client die temporäre Datei und prüft den Zugang erneut in einer frischen SSH-Verbindung.
-3. Der [Bootstrap](../nas-admin/install/bootstrap.py) prüft DSM, Engine, aktive Include-Direktive, Elternverzeichnisse, ACLs und vorhandene Container. Er verweigert das Überschreiben einer bestehenden Installation. Die Werkzeuge liegen in `/usr/local/lib/nas-ops`, der private Zustand in `/volume1/@nas-ops`. Das Drop-in `/etc/sudoers.d/nas-ops` erlaubt dem vorhandenen Konto ausschließlich die argumentlosen Einstiegspunkte `read` und `write` mit `NOPASSWD: NOSETENV`. Beide laufen mit isoliertem System-Python und festem Pfad. Die Rollen trennen Operationsarten. Der bestehende Betreiber hat beide Rechte. [sudoers-Argumentregeln](https://man7.org/linux/man-pages/man5/sudoers.5.html)
+3. Der [Bootstrap](../nas-admin/install/bootstrap.py) prüft DSM, Engine, aktive Include-Direktive, Elternverzeichnisse, ACLs und vorhandene Container. Er verweigert das Überschreiben einer bestehenden Installation. Die Werkzeuge liegen in einem root-eigenen Installationsverzeichnis, der private Zustand in einem root-privaten Zustandsverzeichnis. Das sudo-Drop-in erlaubt dem vorgesehenen Konto ausschließlich die argumentlosen Einstiegspunkte `read` und `write` mit `NOPASSWD: NOSETENV`. Beide laufen mit isoliertem System-Python und festem Pfad. Die Rollen trennen Operationsarten. Der Betreiber kann beide Rechte erhalten. [sudoers-Argumentregeln](https://man7.org/linux/man-pages/man5/sudoers.5.html)
 4. Der Installer prüft, soweit vorhanden, mit visudo. Ein separater Wächter zieht bei fehlendem Abschlussmarker nach 150 Sekunden das eigene Drop-in zurück. Der Installer prüft selbst mit abgesenkten Rechten, leerem sudo-Cache, echtem Status und einem absichtlich ungültigen Schreibaufruf. Bei erkanntem Fehler nimmt er die gerade angelegten Dateien zurück. Ein harter Abbruch kann Verzeichnisse hinterlassen. In diesem Fall den tatsächlichen Zustand prüfen.
 5. Der Agent verifiziert nach der Einrichtung Status, Diagnosen, Ablehnung von Zusatzargumenten, unzulässigen Rollen und veralteten Plänen. Im Status bezeichnet `qualified` die geprüfte Plattform und die Integrität der Verwaltung. Pro Dienst zusätzlich `managed`, `mounts_match` und `restriction` auswerten. Docker kann das primäre Netzwerk mit seiner ID angeben. Die Verwaltung ordnet diese dem bereits verbundenen Netz zu. Die Einstellung `shareable` bezeichnet einen eigenen IPC-Namensraum. Host-IPC und der Beitritt zu einem fremden Container bleiben gesperrt. [Docker zu IPC-Modi](https://docs.docker.com/reference/cli/docker/container/run/#ipc-settings---ipc)
 
 ## Ablauf bei Änderungen und Störungen
 
-Die Verwaltungsprogramme lesen die wirksame Konfiguration der registrierten Container. Sie starten keine im beschreibbaren Projektverzeichnis hinterlegten Skripte. Die qualifizierten Module `release.py` und `backup.py` aus der Fortsetzung c2/c3 werden bei der Paketierung per Hash geprüft. Verwendet werden die Laufzeit-, Health-, Image- und SQLite-Sicherungsfunktionen. Der historische Gesamtablauf enthält interaktive Zwischenstopps und einen automatischen Rückbau. Der neue Agentenablauf ersetzt diese Steuerung. Mitgelieferte Produktionsdetails der privaten Launcher bleiben außerhalb von Git.
+Die Verwaltungsprogramme lesen die wirksame Konfiguration der registrierten Container. Sie starten keine im beschreibbaren Projektverzeichnis hinterlegten Skripte. Die qualifizierten Laufzeit-, Health-, Image- und SQLite-Sicherungsfunktionen werden bei der Paketierung per Hash geprüft. Der historische Gesamtablauf enthält interaktive Zwischenstopps und einen automatischen Rückbau. Der Agentenablauf ersetzt diese Steuerung. Mitgelieferte Produktionsdetails der privaten Launcher bleiben außerhalb von Git.
 
 CK und Worker bilden eine Sicherungsgruppe. Für beide pausiert der Agent zuerst CK, dann Worker. Der bestehende Backup-Launcher prüft die Datenvolumes, SQLite-Integrität, OAuth-Signaturschlüssel und offene Worker-Aufträge. Anschließend startet Worker vor CK. Bei Deployments folgt der Wechsel des Zieldienstes mit eigener kurzer Unterbrechung. Zwischen Backup und Wechsel können neue Anwendungsdaten entstehen. Für einen koordinierten Release erst Worker, dann CK separat freigeben. Beim Rückbau CK vor Worker. Die fachliche Abnahme umfasst OAuth, Tool Discovery, die LAN-Sperre und den separat genehmigten Client-Test.
 
-OpenClaw sichert die gemounteten Konfigurations-, Workspace- und Authentifizierungsbereiche des Gateways, OpenPortfolio sein Datenvolume. Weitere Schreiber vor der Wartung ausschließen. Private Archive sind auf der NAS im Klartext und enthalten sensible Daten. Andere Host-Konfigurationen, zusätzliche Secret-Dateien und Offsite-Sicherung erfordern die bestehende separate Sicherungsstrategie. Bei Restore werden nur reguläre Dateien und Verzeichnisse rekonstruiert. Archive mit Links oder Spezialdateien benötigen eine manuelle Prüfung.
+OpenClaw sichert die gemounteten Konfigurations-, Workspace- und Authentifizierungsbereiche des Gateways. Weitere verwaltete Dienste sichern ihre jeweiligen Datenvolumes. Weitere Schreiber vor der Wartung ausschließen. Private Archive sind auf der NAS im Klartext und enthalten sensible Daten. Andere Host-Konfigurationen, zusätzliche Secret-Dateien und Offsite-Sicherung erfordern die bestehende separate Sicherungsstrategie. Bei Restore werden nur reguläre Dateien und Verzeichnisse rekonstruiert. Archive mit Links oder Spezialdateien benötigen eine manuelle Prüfung.
 
 Docker Compose validiert die begrenzten Konfigurationsänderungen. Die eigentliche Umschaltung nutzt die Engine-API v1.43 über den lokalen Unix-Socket, die bisherige Containerkonfiguration und die feste Image-ID. Das vermeidet die Auswertung fremder Compose-Eingaben mit Root-Rechten. Der vorherige Container bleibt gestoppt erhalten. Ein erster Rückbau auf einen Stand vor Installation setzt die früheren qualifizierten Rettungsunterlagen voraus. Ältere Vorgänger und Sicherungen beanspruchen Platz und werden bewusst nicht automatisch gelöscht. [Compose-Vertrauensmodell](https://docs.docker.com/compose/trust-model/), [Docker Engine API](https://docs.docker.com/reference/api/engine/version/v1.43/)
 
@@ -79,7 +79,7 @@ Nach SSH-Abbruch oder Timeout zuerst `status` abrufen und Vorgangs-ID mit `last`
 
 ## Updates, Erweiterung und Rücknahme
 
-Nach DSM- oder Container-Manager-Updates zuerst SSH, sudo-Drop-in, effektive Rechte, Mounts, Dienste und Diagnosen prüfen. Bei veränderter Plattformkennung sind reguläre Schreibzugriffe gesperrt. Innerhalb des geprüften DSM-7.4.1-/Engine-24.0-/Python-3.8-Rahmens kommt nach Review `requalify` infrage. Fehlende Regeln, geänderte vertrauenswürdige Programme oder neue Versionsfamilien benötigen administrative Prüfung. Die Lösung repariert keine privilegierten Regeln beim Booten.
+Nach DSM- oder Container-Manager-Updates zuerst SSH, sudo-Drop-in, effektive Rechte, Mounts, Dienste und Diagnosen prüfen. Bei veränderter Plattformkennung sind reguläre Schreibzugriffe gesperrt. Innerhalb des geprüften DSM-/Container-Manager-/Python-Rahmens kommt nach Review `requalify` infrage. Fehlende Regeln, geänderte vertrauenswürdige Programme oder neue Versionsfamilien benötigen administrative Prüfung. Die Lösung repariert keine privilegierten Regeln beim Booten.
 
 Neue zustandslose Dienste können bei der regulären Bereitstellung durch einen Docker-Administrator die Kennzeichnung `io.ck.nas-ops=managed` und einen Namen `nas-app-<name>` erhalten. Sie benötigen Healthcheck, nichtprivilegierten Benutzer, verworfene Capabilities, keine Datenmounts und die vorgesehenen Isolationseinstellungen. Nach `discover` und freigegebenem `enroll` stehen Diagnose und Lifecycle bereit. Für zustandsbehaftete Dienste zuerst Build-Kontext, Datengrenzen, Probe, Sicherungsgruppe und Rückweg im zentralen Code qualifizieren. Eine Änderung am privilegierten Programm oder an einem gepinnten Dockerfile erfordert einen kontrollierten administrativen Austausch. Dafür gibt es keinen selbstbeschreibbaren Skript- oder Pluginpfad.
 

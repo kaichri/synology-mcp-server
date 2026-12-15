@@ -1,3 +1,11 @@
+# Tracked Worker overlay: this file wires only worker_execute with the execution token
+# and the ck-worker-internal network. The optional Worker management tools (precheck and
+# admin reads/writes) require a separate private Compose overlay that mounts the
+# precheck/read/write token files and sets the matching WORKER_MCP_* variables
+# (WORKER_MCP_PRECHECK_TOKEN_FILE, WORKER_MCP_ADMIN_READ_TOKEN_FILE,
+# WORKER_MCP_ADMIN_WRITE_TOKEN_FILE, WORKER_MCP_ADMIN_READ_OPERATORS,
+# WORKER_MCP_ADMIN_WRITE_OPERATORS, WORKER_MCP_ADMIN_DEADLINE_SECONDS). Do not commit
+# admin tokens or operator allowlists.
 services:
   mcp-server:
     environment:

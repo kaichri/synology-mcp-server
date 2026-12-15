@@ -74,5 +74,3 @@ Desktop.ini
 nas-admin/local/
 
 !.env.example
-analysis-xeneon/
-panel-analysis.txt
