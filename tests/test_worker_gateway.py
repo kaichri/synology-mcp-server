@@ -235,6 +235,8 @@ def test_unreachable_worker_cools_down_without_retrying(upstream):
     first = dispatched()
     assert first["ok"] is False and first["error"]["code"] == "UNAVAILABLE"
     assert first["error"]["worker_dispatch"] == "possibly_sent"
+    assert "may have reached Worker MCP" in first["error"]["detail"]
+    assert "do not resend" in first["error"]["detail"].lower()
     assert 0 < first["error"]["retry_after_ms"] <= 30000
     second = dispatched()
     assert second["error"]["code"] == "UNAVAILABLE"
@@ -257,6 +259,37 @@ def test_timeout_never_retries_and_keeps_the_route_open(monkeypatch, tmp_path):
         worker_client.actor.reset(marker)
     assert result["error"]["code"] == "TIMEOUT"
     assert result["error"]["worker_dispatch"] == "possibly_sent"
+    assert len(fake.attempts) == 1
+    assert worker_client._blocked_until == 0.0
+
+
+def test_deadline_unwind_error_is_still_a_timeout(monkeypatch, tmp_path):
+    fake = Upstream()
+
+    async def broken_on_cancel(name, order):
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            raise RuntimeError("transport broke while unwinding") from None
+
+    fake.call_tool = broken_on_cancel
+    wire(monkeypatch, tmp_path, fake, deadline="5")
+    real_from_env = worker_client.from_env
+
+    def fast_env():
+        cfg = real_from_env()
+        return worker_client.Config(cfg.url, cfg.token, cfg.connect, cfg.cooldown,
+                                    worker_client.Limits(0.5, 60000, 4096, cfg.limits.reasoning_efforts))
+
+    monkeypatch.setattr(worker_client, "from_env", fast_env)
+    marker = worker_client.actor.set(ACTOR)
+    try:
+        result = dispatched()
+    finally:
+        worker_client.actor.reset(marker)
+    assert result["error"]["code"] == "TIMEOUT"
+    assert result["error"]["worker_dispatch"] == "possibly_sent"
+    assert "do not resend" in result["error"]["detail"].lower()
     assert len(fake.attempts) == 1
     assert worker_client._blocked_until == 0.0
 

@@ -266,8 +266,9 @@ async def execute(task, context, request_id, data_class, cloud_allowed, timeout_
     timeout = httpx2.Timeout(connect=config.connect, read=deadline, write=deadline, pool=config.connect)
     worker_dispatch = "not_sent"
     rejection = None
+    timeout_scope = asyncio.timeout(deadline)
     try:
-        async with asyncio.timeout(deadline):
+        async with timeout_scope:
             async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False,
                                           follow_redirects=False) as client:
                 transport = streamable_http_client(config.url, http_client=client)
@@ -315,6 +316,11 @@ async def execute(task, context, request_id, data_class, cloud_allowed, timeout_
         # An order that ran out of time stays unresolved upstream; only Worker MCP settles it.
         raise Fault("TIMEOUT", worker_dispatch) from None
     except Exception as exc:
+        if timeout_scope.expired():
+            # The SDK can surface a transport error while it unwinds the
+            # deadline cancellation. The deadline still expired, so classify
+            # the call as a timeout with the same dispatch uncertainty.
+            raise Fault("TIMEOUT", worker_dispatch) from None
         _blocked_until = time.monotonic() + config.cooldown
         # Only the exception class: connection errors can carry the endpoint and never the token.
         fault = Fault("UNAVAILABLE", worker_dispatch)
@@ -366,7 +372,12 @@ async def dispatch(operation, *args):
             error["retry_after_ms"] = int(max(0.0, _blocked_until - time.monotonic()) * 1000)
             if getattr(fault, "cause", None):
                 error["cause"] = fault.cause
-            error["detail"] = "Worker MCP is unavailable; the internal route is cooling down."
+            if fault.worker_dispatch == "possibly_sent":
+                error["detail"] = ("Worker MCP is unavailable after the order was started; the internal route is "
+                                   "cooling down. The order may have reached Worker MCP, so do not resend it "
+                                   "automatically.")
+            else:
+                error["detail"] = "Worker MCP is unavailable; the internal route is cooling down."
         elif fault.code == "NOT_CONFIGURED":
             error["detail"] = "Set WORKER_MCP_URL and WORKER_MCP_TOKEN_FILE to enable worker delegation."
         elif fault.worker_dispatch == "not_sent":

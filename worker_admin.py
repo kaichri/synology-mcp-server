@@ -201,8 +201,9 @@ async def admin_call(tool, arguments):
     timeout = httpx2.Timeout(connect=config.connect, read=config.deadline, write=config.deadline,
                              pool=config.connect)
     worker_dispatch = "not_sent"
+    timeout_scope = asyncio.timeout(config.deadline)
     try:
-        async with asyncio.timeout(config.deadline):
+        async with timeout_scope:
             async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False,
                                           follow_redirects=False) as client:
                 transport = streamable_http_client(config.url, http_client=client)
@@ -214,6 +215,10 @@ async def admin_call(tool, arguments):
     except TimeoutError:
         raise Fault("TIMEOUT", worker_dispatch) from None
     except Exception as exc:
+        if timeout_scope.expired():
+            # A transport error while unwinding the deadline cancellation is
+            # still a timeout: Worker MCP may have received the request.
+            raise Fault("TIMEOUT", worker_dispatch) from None
         _admin_blocked_until = time.monotonic() + config.cooldown
         fault = Fault("UNAVAILABLE", worker_dispatch)
         fault.cause = cause_of(exc)

@@ -505,3 +505,26 @@ def test_timeout_reports_possibly_sent(admin_upstream, monkeypatch, tmp_path):
     assert "do not resend" in detail.lower()
     assert len(fake.attempts) == 1
     assert worker_admin._admin_blocked_until == 0.0
+
+
+def test_admin_deadline_unwind_error_is_still_a_timeout(admin_upstream, monkeypatch):
+    async def broken_on_cancel(name, order):
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            raise RuntimeError("transport broke while unwinding") from None
+
+    admin_upstream.call_tool = broken_on_cancel
+    real_from_env = worker_admin.from_env
+
+    def fast_env(kind):
+        cfg = real_from_env(kind)
+        return worker_admin.AdminConfig(cfg.url, cfg.token, cfg.connect, cfg.cooldown, 0.5) if cfg else None
+
+    monkeypatch.setattr(worker_admin, "from_env", fast_env)
+    result = dispatched("worker_status")
+    assert result["error"]["code"] == "TIMEOUT"
+    assert result["error"]["worker_dispatch"] == "possibly_sent"
+    assert "do not resend" in result["error"]["detail"].lower()
+    assert len(admin_upstream.attempts) == 1
+    assert worker_admin._admin_blocked_until == 0.0
