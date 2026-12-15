@@ -2,10 +2,6 @@
 
 Concise project-specific engineering conventions for coding agents working in this repository.
 
-## Delegation Strategy
-
-For substantial development tasks, delegate at least one suitable subtask through `worker_execute` whenever meaningful delegation is possible. Choose the subtask yourself; prefer test drafts, independent code reviews and error analyses. Verify and integrate the results yourself; if no meaningful delegation is possible, state the concrete reason. Failed orders must not be retried. For currently qualified clients use synthetic data only, `cloud_allowed=false`, `max_output_tokens<=2000` and `timeout_ms<=30000`, explicitly set. Do not create artificial calls for trivial tasks, delegate recursively, or make additional paid calls without approval. Practical tests with Worker MCP v0.0.5 (A/B without a call, C–E successful) are qualitative acceptance evidence, not proof of token or credit savings.
-
 ## Architecture & Integration Principles
 
 - **Prefer native existing interfaces over custom implementations:** Before building a custom client or sidecar, check what the target service already ships in the deployed version.
