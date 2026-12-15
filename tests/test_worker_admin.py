@@ -295,10 +295,27 @@ def test_leaking_answer_is_rejected(admin_upstream, monkeypatch, tmp_path):
 def test_unreachable_route_cools_down(admin_upstream):
     admin_upstream.error = ConnectionRefusedError("refused")
     first = dispatched("worker_status")
-    assert first["error"]["code"] == "UNAVAILABLE" and first["error"]["worker_dispatch"] == "not_sent"
+    assert first["ok"] is False and first["error"]["code"] == "UNAVAILABLE"
+    assert first["error"]["worker_dispatch"] == "possibly_sent"
+    assert first["error"]["retry_after_ms"] > 0
     second = dispatched("worker_status")
     assert second["error"]["code"] == "UNAVAILABLE" and second["error"]["worker_dispatch"] == "not_sent"
     assert len(admin_upstream.attempts) == 1
+
+
+def test_generic_failure_after_call_start_is_possibly_sent(admin_upstream):
+    admin_upstream.error = RuntimeError("boom")
+    result = dispatched("worker_status")
+    assert result["ok"] is False
+    assert result["error"]["code"] == "UNAVAILABLE"
+    assert result["error"]["worker_dispatch"] == "possibly_sent"
+    assert result["error"]["cause"] == "RuntimeError"
+    detail = result["error"]["detail"]
+    assert "refused before it reached Worker MCP" not in detail
+    assert "may have reached Worker MCP" in detail
+    assert "do not resend it automatically" in detail
+    assert len(admin_upstream.attempts) == 1
+    assert [name for name, _ in admin_upstream.calls] == ["worker_status"]
 
 
 def test_timeout_reports_possibly_sent(admin_upstream, monkeypatch, tmp_path):
@@ -317,4 +334,9 @@ def test_timeout_reports_possibly_sent(admin_upstream, monkeypatch, tmp_path):
         worker_admin.actor.reset(marker)
     assert result["error"]["code"] == "TIMEOUT"
     assert result["error"]["worker_dispatch"] == "possibly_sent"
+    detail = result["error"]["detail"]
+    assert "Worker MCP replied" not in detail
+    assert "may have received the request" in detail
+    assert "do not resend" in detail.lower()
+    assert len(fake.attempts) == 1
     assert worker_admin._admin_blocked_until == 0.0

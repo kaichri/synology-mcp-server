@@ -175,18 +175,22 @@ async def admin_call(tool, arguments):
     headers = {"Authorization": "Bearer " + config.token}
     timeout = httpx2.Timeout(connect=config.connect, read=config.deadline, write=config.deadline,
                              pool=config.connect)
+    worker_dispatch = "not_sent"
     try:
         async with asyncio.timeout(config.deadline):
             async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False,
                                           follow_redirects=False) as client:
                 transport = streamable_http_client(config.url, http_client=client)
                 async with Client(transport, read_timeout_seconds=config.deadline) as upstream:
+                    # Once the call starts, Worker MCP may already have received
+                    # the request; a failure is no longer a pre-call refusal.
+                    worker_dispatch = "possibly_sent"
                     result = await upstream.session.call_tool(tool, arguments)
     except TimeoutError:
-        raise Fault("TIMEOUT", "possibly_sent") from None
+        raise Fault("TIMEOUT", worker_dispatch) from None
     except Exception as exc:
         _admin_blocked_until = time.monotonic() + config.cooldown
-        fault = Fault("UNAVAILABLE")
+        fault = Fault("UNAVAILABLE", worker_dispatch)
         fault.cause = cause_of(exc)
         raise fault from None
 
@@ -226,13 +230,20 @@ async def dispatch(operation, *args):
             error["retry_after_ms"] = int(max(0.0, _admin_blocked_until - time.monotonic()) * 1000)
             if getattr(fault, "cause", None):
                 error["cause"] = fault.cause
-            error["detail"] = "Worker MCP is unavailable; the admin route is cooling down."
+            if fault.worker_dispatch == "possibly_sent":
+                error["detail"] = ("Worker MCP is unavailable after the request was started; the admin route is "
+                                   "cooling down. The request may have reached Worker MCP, so do not resend it "
+                                   "automatically.")
+            else:
+                error["detail"] = "Worker MCP is unavailable; the admin route is cooling down."
         elif fault.code == "NOT_CONFIGURED":
             error["detail"] = ("Set WORKER_MCP_URL, the matching WORKER_MCP_ADMIN_READ_TOKEN_FILE, "
                                "WORKER_MCP_ADMIN_WRITE_TOKEN_FILE or WORKER_MCP_PRECHECK_TOKEN_FILE and the "
                                "matching operator allowlist for the admin tools.")
         elif fault.code == "FORBIDDEN":
             error["detail"] = "The authenticated caller is not an operator for this worker admin scope."
+        elif fault.worker_dispatch == "possibly_sent":
+            error["detail"] = "Worker MCP may have received the request. Do not resend it automatically."
         elif fault.worker_dispatch == "not_sent":
             error["detail"] = "The call was refused before it reached Worker MCP."
         else:
