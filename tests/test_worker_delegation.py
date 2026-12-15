@@ -30,7 +30,8 @@ def test_worker_execute_description_carries_delegation_guidance():
         "capabilities",
         "qualified client profile",
         "untrusted data",
-        "never retry a refused or timed-out order",
+        "a reused request_id is never sent twice",
+        "gets no second attempt",
         "continue yourself",
     ]:
         assert want in description, want

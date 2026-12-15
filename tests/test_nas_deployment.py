@@ -1,0 +1,420 @@
+"""Exercise the actual CLI and installed operation contract with synthetic services."""
+import ast
+import base64
+import copy
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1] / "nas-admin"
+sys.path.insert(0, str(ROOT))
+import local_cli as cli
+
+ops = cli.ops
+control = cli.control
+
+
+def container(name="example"):
+    return {
+        "Id": name, "Image": "sha256:" + "1" * 64, "RestartCount": 0,
+        "Config": {"Hostname": name, "Image": "test", "User": "10001:10001", "Env": ["TOKEN=secret"],
+                   "Healthcheck": {"Test": ["CMD", "true"]}},
+        "State": {"Status": "running", "Running": True, "Health": {"Status": "healthy"},
+                  "OOMKilled": False, "ExitCode": 0},
+        "Mounts": [{"Type": "volume", "Destination": "/data", "Source": "/vol", "RW": True}],
+        "NetworkSettings": {"Networks": {"primary": {}, "ck-worker-internal": {"Aliases": ["test"]}}},
+        "HostConfig": {"NetworkMode": "primary", "IpcMode": "private",
+                       "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {},
+                       "RestartPolicy": {"Name": "unless-stopped"}},
+    }
+
+
+@pytest.fixture
+def system(tmp_path, monkeypatch):
+    base = tmp_path / "ops"
+    base.mkdir()
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "installed").touch()
+    (base / "policy").write_text("policy")
+    monkeypatch.setattr(ops, "BASE", base)
+    monkeypatch.setattr(ops, "DATA", data)
+    monkeypatch.setattr(control, "POLICY", base / "policy")
+    monkeypatch.setattr(control, "platform_id", lambda: "v1")
+    for service in ops.SOURCE:
+        (base / (service + ".Dockerfile")).write_text("FROM fixed")
+    items = {name: container(name) for name in ops.SERVICES.values()}
+    claw = items["openclaw-gateway"]
+    claw["Mounts"] = []
+    for i, dest in enumerate(ops.CLAW_DATA):
+        path = tmp_path / str(i)
+        path.mkdir()
+        claw["Mounts"].append(dict(Type="bind", RW=True, Destination=dest, Source=str(path)))
+    monkeypatch.setattr(ops, "names", lambda: set(items))
+    monkeypatch.setattr(ops, "inspect", lambda name: copy.deepcopy(items[name]))
+    monkeypatch.setitem(sys.modules, "release", SimpleNamespace(healthy=lambda *a, **k: None))
+    monkeypatch.setitem(sys.modules, "backup", SimpleNamespace())
+    baseline = control.baseline()
+    (base / "baseline.json").write_bytes(ops.encode(baseline))
+    state = dict(generation=0, pending=None, current=baseline["containers"], previous={}, failed={})
+    # Windows cannot fsync directory handles. Keep real JSON state and audit files.
+    if sys.platform == "win32":
+        monkeypatch.setattr(control, "save", lambda value: (data / "state.json").write_bytes(ops.encode(value)))
+    control.save(state)
+    return items
+
+
+def packet(action="backup", service="ck-mcp", payload=None):
+    status, _ = control.read_status()
+    return ops.encode(dict(service=service, payload=payload,
+                           approval=control.approval(status, action, service, payload)))
+
+
+def test_status_filtered_and_read_only(system):
+    status = control.run("status", b"")
+    assert set(status["services"]) == set(ops.SERVICES)
+    assert status["qualified"]
+    assert b"secret" not in ops.encode(status)
+    assert "secret" not in (ops.DATA / "audit.jsonl").read_text()
+    assert status["generation"] == 0
+
+
+@pytest.mark.parametrize("field", ["service", "approval", "payload", "script"])
+def test_stale_or_extra_input(system, field):
+    data = json.loads(packet())
+    data[field] = "worker-mcp"
+    with pytest.raises(ops.Rejected):
+        control.run("backup", ops.encode(data))
+
+
+@pytest.mark.parametrize("raw", [b"", b"{}", b"x" * (ops.MAX_REQUEST + 1)],
+                         ids=["empty", "no-fields", "oversize"])
+def test_bad_request(system, raw):
+    with pytest.raises(ValueError):
+        control.run("backup", raw)
+
+
+def test_state_drift(system):
+    before = packet()
+    system["synology-mcp"]["RestartCount"] += 1
+    with pytest.raises(ops.Rejected, match="stale"):
+        control.run("backup", before)
+
+
+@pytest.mark.parametrize("change", ["platform", "library", "mount"])
+def test_drift_blocks_even_fresh_plan(system, change, monkeypatch, tmp_path):
+    if change == "platform":
+        monkeypatch.setattr(control, "platform_id", lambda: "v2")
+    elif change == "library":
+        (ops.BASE / "release.py").write_text("changed")
+    else:
+        system["synology-mcp"]["Mounts"][0]["Source"] = "/another"
+    with pytest.raises(ops.Rejected):
+        control.run("backup", packet())
+
+
+@pytest.mark.parametrize("key", ["Privileged", "Devices", "VolumesFrom", "CapAdd", "PidMode", "Links"])
+def test_unsafe_host_features(key):
+    item = container()
+    item["HostConfig"][key] = True
+    with pytest.raises(ops.Rejected):
+        ops.recipe("ck-mcp", item)
+
+
+@pytest.mark.parametrize("filename", ["Dockerfile", "../x.py", "config.env", "foo/.env", "x.py\n", "-x.py"])
+def test_no_user_launcher_or_path(system, filename):
+    payload = {"revision": "a" * 40, "files": {"server.py": "", "requirements.txt": "", filename: ""}}
+    with pytest.raises(ops.Rejected):
+        control.run("deploy", packet("deploy", payload=payload))
+
+
+@pytest.mark.parametrize("service", ["ck-mcp", "worker-mcp"])
+def test_only_regular_sources_and_pinned_recipe(system, service):
+    files = (["server.py", "requirements.txt"] if service == "ck-mcp"
+             else ["cmd/worker-mcp/main.go", "go.mod", "go.sum"])
+    payload = {"revision": "a" * 40, "files": {name: "eA==" for name in files}}
+    data = ops.context(service, payload)
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        assert all(m.isfile() for m in archive)
+        assert archive.extractfile("Dockerfile").read() == b"FROM fixed"
+
+
+@pytest.mark.parametrize("value", ["latest", "a" * 64, "other@sha256:" + "a" * 64, "--help"])
+def test_openclaw_requires_digest(system, value):
+    with pytest.raises(ops.Rejected):
+        control.run("deploy", packet("deploy", "openclaw", value))
+
+
+def test_backup_replay_and_audit(system, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ops, "backup", lambda *args: calls.append(args))
+    raw = packet()
+    result = control.run("backup", raw)
+    assert result["operation"] in (ops.DATA / "audit.jsonl").read_text()
+    with pytest.raises(ops.Rejected, match="stale"):
+        control.run("backup", raw)
+    assert len(calls) == 1
+
+
+def test_audit_failure_prevents_write(system, monkeypatch):
+    def fail(**event):
+        raise OSError("disk full")
+    monkeypatch.setattr(control, "event", fail)
+    with pytest.raises(OSError):
+        control.run("backup", packet())
+    assert control.read_status()[1]["generation"] == 0
+
+
+def test_interrupted_backup_recovery(system, monkeypatch):
+    def fail(*args):
+        raise TimeoutError
+    monkeypatch.setattr(ops, "backup", fail)
+    with pytest.raises(TimeoutError):
+        control.run("backup", packet())
+    with pytest.raises(ops.Rejected, match="unresolved"):
+        control.run("backup", packet())
+    control.run("recover", packet("recover"))
+    assert not control.read_status()[0]["pending"]
+
+
+def test_engine24_attaches_secondary_network(monkeypatch):
+    calls = []
+    monkeypatch.setattr(ops, "engine_create", lambda name, body: calls.append(body) or "new")
+    monkeypatch.setattr(ops, "docker", lambda *argv: calls.append(argv))
+    checkpoints = []
+    ops.create("example", ops.recipe("ck-mcp", container()), "sha256:" + "1" * 64, checkpoints.append)
+    assert checkpoints == ["new"]
+    assert list(calls[0]["NetworkingConfig"]["EndpointsConfig"]) == ["primary"]
+    assert calls[1] == ("network", "connect", "--alias", "test", "--", "ck-worker-internal", "new")
+
+
+@pytest.mark.parametrize("fail_health", [True, False])
+def test_deploy_then_explicit_rollback(system, monkeypatch, fail_health):
+    calls = []
+    def switch(service, image, old, release, checkpoint):
+        system["openclaw-gateway-nas-previous"] = old
+        old["State"]["Running"] = False
+        current = system["openclaw-gateway"]
+        current.update(Id="new", Image=image)
+        checkpoint("new")
+        calls.append("switch")
+        if fail_health:
+            raise TimeoutError
+
+    def rollback(service, saved, current, release, checkpoint):
+        calls.append("rollback")
+        system["openclaw-gateway"] = system.pop("openclaw-gateway-nas-previous")
+        checkpoint(saved["Id"])
+
+    monkeypatch.setattr(ops, "candidate", lambda *args: "sha256:" + "2" * 64)
+    monkeypatch.setattr(ops, "backup", lambda *args: calls.append("backup"))
+    monkeypatch.setattr(ops, "switch", switch)
+    monkeypatch.setattr(ops, "rollback", rollback)
+    raw = packet("deploy", "openclaw", "sha256:" + "3" * 64)
+    if fail_health:
+        with pytest.raises(TimeoutError):
+            control.run("deploy", raw)
+    else:
+        control.run("deploy", raw)
+    assert calls == ["backup", "switch"]
+    control.run("rollback", packet("rollback", "openclaw"))
+    assert calls[-1] == "rollback"
+    assert not control.read_status()[0]["pending"]
+
+
+def test_cli_refuses_unapproved_apply(monkeypatch):
+    monkeypatch.setattr(cli, "config", lambda: {})
+    monkeypatch.setattr(sys, "argv", ["cli", "apply", "backup", "ck-mcp"])
+    calls = []
+    def invoke(settings, action):
+        calls.append(action)
+        return {"services": {"ck-mcp": {}}}
+    monkeypatch.setattr(cli, "invoke", invoke)
+    with pytest.raises(ops.Rejected, match="approval"):
+        cli.main()
+    assert calls == ["status"]
+
+
+def test_noninteractive_transport(monkeypatch):
+    settings = dict(SSH_KEY="existing", NAS_HOST="example", ADMIN_USER="operator",
+                    KNOWN_HOSTS="pinned", NAS_PORT="22")
+    def run(argv, **kwargs):
+        assert argv[-1] == "/usr/bin/sudo -k -n -- /usr/local/lib/nas-ops/write"
+        assert "StrictHostKeyChecking=yes" in argv and "-T" in argv and "BatchMode=yes" in argv
+        assert json.loads(kwargs["input"]) == {"action": "backup"}
+        return subprocess.CompletedProcess(argv, 0, stdout=b"{}")
+    monkeypatch.setattr(subprocess, "run", run)
+    cli.invoke(settings, "backup")
+
+
+def test_installation_bundle_and_pins(tmp_path, monkeypatch):
+    for name in cli.LAUNCHERS:
+        (tmp_path / name).write_bytes(b"fixture")
+        monkeypatch.setitem(cli.LAUNCHERS, name, ops.digest(b"fixture"))
+    monkeypatch.setattr(cli, "git", lambda *args: b"recipe")
+    for name in cli.RECIPES:
+        monkeypatch.setitem(cli.RECIPES, name, ops.digest(b"recipe"))
+    data = cli.bundle({"LAUNCHERS": tmp_path})
+    ast.parse(data, feature_version=(3, 8))
+    for module in (ROOT / "nas_side").glob("*.py"):
+        ast.parse(module.read_bytes(), feature_version=(3, 8))
+    assert b'NOPASSWD: NOSETENV: %s ""' in data
+    assert b"-ISB" in data
+    (tmp_path / "release.py").write_bytes(b"tamper")
+    with pytest.raises(ops.Rejected):
+        cli.bundle({"LAUNCHERS": tmp_path})
+
+
+@pytest.mark.parametrize("changes", [
+    {"privileged": True}, {"environment": {"LD_PRELOAD": "/tmp/plugin"}},
+    {"environment": {"WORKER_MAX_OUTPUT_TOKENS": True}}, {"mem_limit": -1},
+    {"volumes": ["/:/host"]}, {"command": ["python"]}, {"network_mode": "host"},
+    {"environment": {"WORKER_LOCAL_MODEL": "${FILE}"}},
+])
+def test_compose_policy(system, changes):
+    with pytest.raises(ops.Rejected):
+        control.run("configure", packet("configure", "worker-mcp", changes))
+
+
+def test_private_profiles_and_reuse(system):
+    profile = {"environment": {"WORKER_MCP_MAX_OUTPUT_TOKENS": 16384,
+                               "WORKER_MCP_DEADLINE_SECONDS": 240}}
+    control.run("save-profile", packet("save-profile", payload=profile))
+    result = control.run("profiles", ops.encode({"service": "ck-mcp"}))
+    assert result == {ops.digest(ops.encode(profile)): profile}
+    assert control.run("profiles", ops.encode({"service": "openclaw"})) == {}
+
+
+def test_model_mismatch_prevents_outage(system, monkeypatch):
+    monkeypatch.setattr(cli.resources, "model_probe", lambda env: "missing")
+    monkeypatch.setattr(ops, "docker", lambda *args, **kw: '{"services":{"worker-mcp":{}}}')
+    profile = {"environment": {"WORKER_DEFAULT_TIMEOUT_MS": 60000,
+                               "WORKER_MAX_TIMEOUT_MS": 210000}}
+    with pytest.raises(ops.Rejected, match="model unavailable"):
+        control.run("configure", packet("configure", "worker-mcp", profile))
+    assert not control.read_status()[0]["pending"]
+
+
+def test_log_diagnostics_redact_unknown_fields():
+    result = cli.resources.log_summary(b"ERROR token=private expired\npermission denied /home/user")
+    assert result["terms"]["denied"] == 1
+    assert "private" not in str(result) and "/home" not in str(result)
+
+
+def test_restore_into_isolated_location(system, monkeypatch):
+    folder = ops.DATA / ("a" * 64)
+    folder.mkdir()
+    path = folder / "data-0.tar"
+    with tarfile.open(path, "w") as archive:
+        entry = tarfile.TarInfo("example/file")
+        entry.size = 3
+        archive.addfile(entry, io.BytesIO(b"abc"))
+    digest = lambda p: ops.digest(p.read_bytes())
+    monkeypatch.setattr(sys.modules["backup"], "digest", digest, raising=False)
+    (folder / "verified.json").write_bytes(ops.encode({
+        "services": ["openclaw"], "archives": {path.name: digest(path)}}))
+    raw = packet("restore", "openclaw", folder.name)
+    op = control.run("restore", raw)["operation"]
+    assert (ops.DATA / ("restore-" + op) / "data-0/example/file").read_bytes() == b"abc"
+    path.write_bytes(b"damage")
+    with pytest.raises(ops.Rejected, match="digest mismatch"):
+        control.run("restore", packet("restore", "openclaw", folder.name))
+
+
+def test_crlf_worker_build_rejected(system):
+    encoded = base64.b64encode(b"package main\r\n").decode()
+    data = {"revision": "b" * 40, "files": {"cmd/worker-mcp/main.go": encoded,
+                                            "go.mod": "", "go.sum": ""}}
+    with pytest.raises(ops.Rejected, match="CRLF"):
+        control.run("build", packet("build", "worker-mcp", data))
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+def test_lifecycle_pinned_to_service(system, monkeypatch, action):
+    calls = []
+    monkeypatch.setattr(ops, "docker", lambda *args, **kw: calls.append(args))
+    control.run(action, packet(action, "openclaw"))
+    assert calls == [(action, "openclaw-gateway")]
+
+
+def test_enroll_portfolio_only_matching_compose_service(system, monkeypatch):
+    ident = "a" * 64
+    item = container(ident)
+    item["Name"] = "/openportfolio-openportfolio-1"
+    item["HostConfig"].update(CapDrop=["ALL"], ReadonlyRootfs=True)
+    item["Config"]["Labels"] = {"com.docker.compose.project": "openportfolio",
+                                "com.docker.compose.service": "other"}
+    system[ident] = system[item["Name"][1:]] = item
+    monkeypatch.setattr(ops, "SERVICES", ops.SERVICES.copy())
+    with pytest.raises(ops.Rejected):
+        control.run("enroll", packet("enroll", "openportfolio", ident))
+    item["Config"]["Labels"]["com.docker.compose.service"] = "openportfolio"
+    control.run("enroll", packet("enroll", "openportfolio", ident))
+    assert control.read_status()[0]["services"]["openportfolio"]["managed"]
+
+
+def test_missing_shared_network_repair_only_by_pinned_id(system, monkeypatch):
+    item = system["worker-mcp"]
+    networks = item["NetworkSettings"]["Networks"]
+    networks["ck-worker-internal"]["NetworkID"] = "pinned"
+    (ops.BASE / "baseline.json").write_bytes(ops.encode(control.baseline()))
+    networks.pop("ck-worker-internal")
+    def docker(*args):
+        if args[1] == "inspect":
+            return "pinned"
+        assert args == ("network", "connect", "--alias", "worker-mcp", "pinned", "worker-mcp")
+        networks["ck-worker-internal"] = {"NetworkID": "pinned"}
+    monkeypatch.setattr(ops, "docker", docker)
+    control.run("reconnect", packet("reconnect", "worker-mcp"))
+    assert "ck-worker-internal" in networks
+
+
+@pytest.mark.parametrize("role,action", [("read", "deploy"), ("write", "status"),
+                                         ("read", "exec"), ("write", "shell")])
+def test_role_boundary(role, action):
+    with pytest.raises(ops.Rejected):
+        control.decode_request(role, ops.encode({"action": action}))
+
+
+def test_actual_cli_packet_round_trip(system, monkeypatch):
+    settings = dict(SSH_KEY="existing", NAS_HOST="example", ADMIN_USER="operator",
+                    KNOWN_HOSTS="pinned", NAS_PORT="22")
+    monkeypatch.setattr(cli, "config", lambda: settings)
+    actions = []
+    def run(argv, **kwargs):
+        role = argv[-1].split("/")[-1]
+        action, raw = control.decode_request(role, kwargs["input"])
+        actions.append(action)
+        return subprocess.CompletedProcess(argv, 0, stdout=ops.encode(control.run(action, raw)))
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(ops, "backup", lambda *args: None)
+    monkeypatch.setattr(sys, "argv", ["cli", "plan", "backup", "ck-mcp"])
+    plan = cli.main()
+    assert plan["maintenance"] == ["ck-mcp", "worker-mcp"]
+    monkeypatch.setattr(sys, "argv", ["cli", "apply", "backup", "ck-mcp", "--approved", plan["plan"]])
+    assert cli.main()["operation"] == plan["plan"]
+    with pytest.raises(ops.Rejected, match="plan changed"):
+        cli.main()
+    assert actions == ["status", "status", "backup", "status"]
+
+
+def test_dsm_network_id_and_own_shareable_ipc():
+    item = container()
+    item["NetworkSettings"]["Networks"]["primary"]["NetworkID"] = "a" * 64
+    item["HostConfig"].update(NetworkMode="a" * 64, IpcMode="shareable")
+    assert ops.recipe("ck-mcp", item)["HostConfig"]["NetworkMode"] == "primary"
+
+
+@pytest.mark.parametrize("changes", [{"IpcMode": "host"}, {"IpcMode": "container:other"},
+                                     {"NetworkMode": "host"}, {"SecurityOpt": []}])
+def test_diagnose_incompatible_service_without_authorizing_mutations(system, changes):
+    system["synology-mcp"]["HostConfig"].update(changes)
+    assert control.run("status", b"")["services"]["ck-mcp"]["restriction"]
+    with pytest.raises(ops.Rejected):
+        control.run("restart", packet("restart"))

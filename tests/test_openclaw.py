@@ -178,6 +178,9 @@ def test_schedule_policy_validation(schedule):
     {"kind": "command", "argv": ["sh", "-c", "id"]},
     {"kind": "script", "script": "console.log(1)"},
     {"kind": "agentTurn", "message": "hi", "allowUnsafeExternalContent": True},
+    {"kind": "agentTurn", "message": "hi", "toolsAllow": []},
+    {"kind": "agentTurn", "message": "hi", "toolsAllow": ["*"]},
+    {"kind": "agentTurn", "message": "hi", "toolsAllow": ["unapproved"]},
     {"kind": "agentTurn", "message": "hi", "toolsAllow": ["exec"]},
     {"kind": "agentTurn", "message": "hi", "toolsAllow": ["gateway"]},
 ])
@@ -200,6 +203,7 @@ def test_delivery_allowlist_and_default_none():
     run(no_tg_client.cron_add(name="SilentJob", schedule={"kind": "cron", "expr": "0 9 * * *", "tz": "Europe/Vienna"},
                               payload={"kind": "agentTurn", "message": "check"}))
     assert sent[-1]["params"]["delivery"] == {"mode": "none"}
+    assert sent[-1]["params"]["payload"]["toolsAllow"] == ["session_status"]
     assert sent[-1]["params"]["declarationKey"].startswith("ck-mcp:")
 
     # Empty telegram allowlist refuses ANY external announce delivery.

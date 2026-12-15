@@ -242,6 +242,7 @@ class OpenClawConfig:
     allowed_agents: frozenset[str] = frozenset()
     timeout_seconds: float = 20.0
     telegram_topics: TelegramTopicsRegistry = field(default_factory=TelegramTopicsRegistry)
+    cron_tools: frozenset[str] = frozenset({"session_status"})
 
     @classmethod
     def from_env(cls) -> "OpenClawConfig":
@@ -269,6 +270,7 @@ class OpenClawConfig:
                 item.removeprefix("telegram:") for item in _csv_env("OPENCLAW_ALLOWED_TELEGRAM_CHAT_IDS")
             ),
             allowed_agents=_csv_env("OPENCLAW_ALLOWED_AGENTS"),
+            cron_tools=_csv_env("OPENCLAW_ALLOWED_CRON_TOOLS") | {"session_status"},
             timeout_seconds=timeout,
             telegram_topics=TelegramTopicsRegistry.from_file(topics_file),
         )
@@ -972,8 +974,10 @@ class OpenClawClient:
             raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", "enabled must be a boolean.")
         clean_schedule = _validate_schedule(schedule)
         clean_payload = _validate_payload(payload)
-        if "*" in clean_payload.get("toolsAllow",[]):
-            raise OpenClawError("OPENCLAW_POLICY_DENIED","Cannot grant wildcard tools.")
+        if "toolsAllow" in clean_payload:
+            requested = set(clean_payload["toolsAllow"])
+            if not requested or "*" in requested or not requested <= self.config.cron_tools:
+                raise OpenClawError("OPENCLAW_POLICY_DENIED", "Explicit cron tools must be allowed by the operator.")
         from openclaw_models import cron_guard
         await cron_guard(self, clean_payload, agent_id)
         clean_session_target = _validate_session_target(session_target)
@@ -987,6 +991,9 @@ class OpenClawClient:
                 raise OpenClawError("OPENCLAW_INVALID_ARGUMENT", "declaration_key must not start with whitespace.")
         else:
             clean_key = _default_declaration_key(clean_name, clean_agent_id, clean_schedule, clean_payload)
+        # Preserve existing declaration keys while preventing implicit wildcard grants.
+        if "toolsAllow" not in clean_payload:
+            clean_payload["toolsAllow"] = ["session_status"]
         params: dict[str, Any] = {
             "name": clean_name,
             "declarationKey": clean_key,
@@ -1077,7 +1084,9 @@ class OpenClawClient:
             if "toolsAllow" in delta:
                 requested=set(_validate_tools_allow(delta["toolsAllow"]))
                 allowed=set(prior.get("toolsAllow") or [])
-                if "*" in requested or ("*" not in allowed and not requested <= allowed):
+                if not requested or "*" in requested or not requested <= self.config.cron_tools or (
+                    "*" not in allowed and not requested <= allowed
+                ):
                     raise OpenClawError("OPENCLAW_POLICY_DENIED","Tool grants may only narrow.")
         if "schedule" in patch and isinstance(patch["schedule"],dict):
             old=existing["schedule"]

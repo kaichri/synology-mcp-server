@@ -31,6 +31,34 @@ Synology MCP Server is a self-hosted integration gateway for NAS operators and h
 
 Contributions are welcome: [contribution guidelines](CONTRIBUTING.md), [security policy](SECURITY.md), [license](LICENSE), and [public release checklist](docs/public-release-checklist.md).
 
+## Local quick start
+
+Use a fresh directory, Python 3.13, Git, Docker Engine and Compose v2 or later.
+These commands use a POSIX shell and bind both published ports to loopback.
+Run them only on a development machine with ports 8000 and 8001 available.
+
+~~~bash
+git clone https://github.com/kaichri/synology-mcp-server.git
+cd synology-mcp-server
+python3.13 -m venv .venv
+. .venv/bin/activate
+python -m pip install --require-hashes -r requirements-dev.txt
+python -m pytest -q
+cp .env.example .env
+cp config.env.example config.env
+mkdir -p secrets
+python oauth_admin.py hash-password --output secrets/oauth-password-hash.txt
+docker compose config --quiet
+docker compose up -d --build --wait
+docker compose exec -T mcp-server python healthcheck.py
+python -m pytest -q tests/test_oauth.py::test_full_oauth_flow_identical_tools_and_call
+docker compose down
+~~~
+
+Choose a disposable test password. On Linux, grant UID 10001 read access to the hash file before startup using the permissions below. The healthcheck verifies the local database and the external authentication challenge. The focused offline test initializes MCP, lists schemas and calls `current_time` on both test listeners. This workflow needs no provider accounts. For a public installation set your HTTPS origin and review the firewall and LAN binding before startup.
+
+**Upgrade with Worker MCP** � use the [Worker Compose overlay](#worker-mcp-delegation-internal-network) on every Compose invocation. Existing deployments need to opt into this overlay to keep the shared network and token mount.
+
 ## Setup and venv
 
 Use Python 3.13. A virtual environment isolates local dependencies and is never committed.
@@ -38,7 +66,7 @@ Use Python 3.13. A virtual environment isolates local dependencies and is never 
 Windows PowerShell:
 
 ```powershell
-py -3.13 -m venv .venv
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements-dev.txt
 ```
@@ -51,19 +79,19 @@ source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 ```
 
-`requirements.txt` is sufficient for runtime use; `requirements-dev.txt` adds pytest. Run `deactivate` to leave the environment. Recreate it and install dependencies on another computer. Direct dependencies are pinned to tested versions; pip resolves transitive dependencies.
+`requirements.txt` is sufficient for runtime use; `requirements-dev.txt` adds pytest. Run `deactivate` to leave the environment. Recreate it and install dependencies on another computer. The two requirements files pin transitive packages and hashes. Edit the corresponding .in files and regenerate both locks with the uv commands in their headers.
 
 ## Configure OAuth
 
-**Keep** your existing `.env` and `MCP_AUTH_TOKEN`. Keep MCP/OAuth deployment settings in `.env`; Exa settings now use the separate ignored `config.env` described below. All addresses below are placeholders: replace the public origin and `<NAS_LAN_IP>` with your actual deployment values in the ignored local `.env` only.
+New installations use the quick-start files above and a 30-day refresh lifetime. After expiry the user signs in again. During migration keep your existing `.env` and `MCP_AUTH_TOKEN`. Keep MCP/OAuth deployment settings in `.env`; Exa settings now use the separate ignored `config.env` described below. All addresses below are placeholders: replace the public origin and `<NAS_LAN_IP>` with your actual deployment values in the ignored local `.env` only.
 
 ```dotenv
 MCP_PUBLIC_BASE_URL=https://mcp.example.com
 MCP_LAN_BIND_IP=<NAS_LAN_IP>
 MCP_OAUTH_USERNAME=owner
-MCP_ALLOW_LEGACY_TOKEN=true
+MCP_ALLOW_LEGACY_TOKEN=false
 MCP_ACCESS_TOKEN_SECONDS=3600
-MCP_REFRESH_TOKEN_SECONDS=63072000
+MCP_REFRESH_TOKEN_SECONDS=2592000
 MCP_AUTH_CODE_SECONDS=120
 ```
 
@@ -133,7 +161,7 @@ Also provide `MCP_AUTH_TOKEN` in the process environment for existing Internet c
 
 ## Docker
 
-Use the shared [NAS administration CLI](nas-admin/local_cli.py) for Synology operations. Its passwordless read and write paths passed [device acceptance](docs/nas-qualification.md) on 14 December 2026. Follow the [runbook](docs/nas-deployment-management.md) for per-plan approval and recovery. Direct Compose examples below cover local development and separately authorized emergency recovery.
+Use the shared [NAS administration CLI](nas-admin/local_cli.py) for Synology operations. Review [device acceptance criteria](docs/nas-qualification.md) for your environment. Follow the [runbook](docs/nas-deployment-management.md) for per-plan approval and recovery. Direct Compose examples below cover local development and separately authorized emergency recovery.
 
 ```bash
 docker compose config --quiet
@@ -164,7 +192,9 @@ docker compose exec mcp-server python healthcheck.py
 
 The feature is optional. An empty `WORKER_MCP_URL` keeps every other tool unchanged and answers the worker call with `NOT_CONFIGURED`; an unreachable worker costs only the deadline of that one call.
 
-One-time prerequisites, before any Compose command in either project:
+The base Compose file supports standalone operation. With Worker enabled use `docker compose -f docker-compose.yml -f compose.worker.yml` for every command, including config, up and down. Supply the worker URL in config.env and mount the execution secret using the overlay. To enable the seven optional management tools, mount separate read and write secrets through a private overlay and set `WORKER_MCP_ADMIN_READ_TOKEN_FILE` and `WORKER_MCP_ADMIN_WRITE_TOKEN_FILE` to their respective container paths. Grant only the corresponding `worker:admin:read` or `worker:admin:write` upstream scope.
+
+Create the external network once for the Worker integration.
 
 ```bash
 docker network ls --format '{{.Name}}' | grep -x ck-worker-internal \
@@ -200,7 +230,7 @@ For rollback from Worker MCP v0.0.5, restore the pinned CK predecessor Compose f
 
 An implicit replay keeps its pre-upgrade order identity. If its negotiated budget or timeout has changed, Worker MCP rejects the mismatch without inference. Repeat the original explicit values with the original caller identity and request ID to replay the booked order. Use a new request ID only for a new authorized order.
 
-**Production record, 13.12.2026.** The joint switch ran as `v005-20261213-184006-c3`: this server moved from `12543c426842` to `55fccc74ed4a` (image `sha256:f03c96e5d00b3e56f35c1e40141e9793ebf96c1e6e6e919fadc77b126932ba56`) and Worker MCP from `e26a2e43d42a` to `07063f38059f` (image `sha256:5b4127650ffa2b3f4ea014e2ef0c01b93e2fc47cabae0b151a269a9c704af2d5`). The operator reports both containers `healthy` afterwards, with the productive backups, the restore rehearsals and the ChatGPT and Codex acceptance passing. The retained predecessor images are `sha256:e7c2b2f533163acffdaacd3c45f35772cded06c51c69b2c144a13c3099a32778` (this server, `mcp-server-mcp-server:12543c426842`) and `sha256:682279990e9179375594012f271ec49a40a289ac60c6f77716718718aba8a902` (`worker-mcp:0.0.4`); both were `running` and `healthy` with zero restarts before the switch. Rollback order stays this server first, then the worker.
+The earlier joint upgrade passed health checks, restore rehearsals and client acceptance. Keep the exact image IDs, backup references and rollback order in private operator records.
 
 Set budgets explicitly for managed clients — 2000 output tokens and a 30-second order timeout is the current conservative operating profile — instead of omitting them. Omitted values follow worker discovery (8192 by default), and an implicit replay that meets a changed effective budget is rejected before inference. Explicit values keep order identity, cost ceiling and legacy replay identity predictable. Launchers, build evidence and the rollback runbook live in the operator's private deployment archive outside both repositories and outside any temporary working directory; its location is recorded in the Worker MCP operations documentation (`DEPLOYMENT.md`).
 
@@ -320,7 +350,7 @@ Failures use `{"ok":false,"error":{"code":"...","message":"..."}}`, with `UNSUPP
 
 Anonymous X pages often require JavaScript or a login; such posts can be unreadable even when visible in a logged-in browser. Captchas, protected posts and access restrictions are reported rather than bypassed. Search engines can also rate-limit or block anonymous discovery. HTML changes may require parser maintenance. No browser fallback is currently installed: Playwright is optional in the requested design, and this version avoids browser execution, downloads and added runtime dependencies. A future browser provider must retain sandboxing and the same outbound destination policy.
 
-Run the full offline suite with `python -m pytest -q`. `tests/test_x_public.py` covers synthetic HTML/JSON fixtures, URL parsing, public DNS and redirect restrictions, response bounds, error handling, discovery, author/date filters, cache/refresh and thread relationships. `tests/test_openclaw.py` verifies OpenClaw `admin-http-rpc` allowlists, `mcp:write` enforcement, `OPENCLAW_ALLOW_WRITE`, schedule/payload/Telegram delivery policies, `declarationKey` idempotency, and `expectedConfigRevision` checks. Authentication tests check identical LAN/external tool registries, per-tool OAuth metadata, and schema snapshots on all 21 tools. No live X or OpenClaw access is required by the normal test suite.
+Run the full offline suite with `python -m pytest -q`. `tests/test_x_public.py` covers synthetic HTML/JSON fixtures, URL parsing, public DNS and redirect restrictions, response bounds, error handling, discovery, author/date filters, cache/refresh and thread relationships. `tests/test_openclaw.py` verifies OpenClaw `admin-http-rpc` allowlists, `mcp:write` enforcement, `OPENCLAW_ALLOW_WRITE`, schedule/payload/Telegram delivery policies, `declarationKey` idempotency, and `expectedConfigRevision` checks. Tests cover 39 OAuth tools and 29 LAN discovery entries. LAN discovery preserves older schemas for compatibility. All writes require OAuth with mcp:read and mcp:write, even when the integration is enabled. Worker and forum tools require OAuth for reads too. Refresh client discovery after upgrading. No live X or OpenClaw access is required by the normal test suite.
 
 Implementation validation on 2026-10-02: **172 tests passed**, including the original 106 and 66 new offline checks. Actual MCP tool calls were exercised on both listeners using a mocked public provider; live X availability and search-engine coverage were not verified by this result. No NAS deployment, commit or push was performed for this integration.
 
@@ -438,10 +468,10 @@ This does not change the static `MCP_AUTH_TOKEN`. Disable it with `MCP_ALLOW_LEG
 MCP_PUBLIC_BASE_URL=https://mcp.example.com
 MCP_LAN_BIND_IP=<NAS_LAN_IP>
 MCP_OAUTH_USERNAME=owner
-MCP_ALLOW_LEGACY_TOKEN=true
+MCP_ALLOW_LEGACY_TOKEN=false
 ```
 
-Initially retain the existing `MCP_AUTH_TOKEN`. Then run from the NAS project directory:
+Enable legacy authentication only for existing clients during migration. Use the approved NAS workflow for NAS changes. For local testing run the following commands in the project directory.
 
 ```bash
 docker compose config --quiet

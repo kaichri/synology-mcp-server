@@ -10,9 +10,11 @@ refusal is passed through as data.
 """
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
+import re
 import time
 
 import httpx2
@@ -29,7 +31,9 @@ READ_TOOLS = frozenset({
     "worker_usage_get", "worker_history",
 })
 WRITE_TOOLS = frozenset({"worker_provider_update", "worker_config_update"})
-TOOLS = READ_TOOLS | WRITE_TOOLS
+PRECHECK_TOOLS = frozenset({"worker_precheck"})
+TOOLS = READ_TOOLS | WRITE_TOOLS | PRECHECK_TOOLS
+_OWNER = re.compile(r"[0-9a-f]{64}")
 MAX_RELEASE_CHARS = 512
 MAX_PATCH_KEYS = 64
 MAX_PATCH_VALUE_CHARS = 4096
@@ -40,8 +44,30 @@ _ERROR_KEYS = frozenset({"code", "detail", "fields", "gated"})
 
 
 def _token_file(kind):
-    name = "WORKER_MCP_ADMIN_READ_TOKEN_FILE" if kind == "read" else "WORKER_MCP_ADMIN_WRITE_TOKEN_FILE"
+    name = {
+        "read": "WORKER_MCP_ADMIN_READ_TOKEN_FILE",
+        "write": "WORKER_MCP_ADMIN_WRITE_TOKEN_FILE",
+        "precheck": "WORKER_MCP_PRECHECK_TOKEN_FILE",
+    }[kind]
     return os.environ.get(name, "").strip()
+
+
+def _operators(kind):
+    """Operator allowlist of the admin scope as sha256 ck_owner digests. Empty
+    or malformed disables the admin scope instead of granting every OAuth
+    caller access to the privileged worker admin tokens."""
+    name = "WORKER_MCP_ADMIN_READ_OPERATORS" if kind == "read" else "WORKER_MCP_ADMIN_WRITE_OPERATORS"
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return set()
+    entries = [item.strip().lower() for item in raw.split(",") if item.strip()]
+    if not entries or any(not _OWNER.fullmatch(item) for item in entries):
+        raise Fault("CONFIG")
+    return set(entries)
+
+
+def _operator_allowed(kind, owner):
+    return any(hmac.compare_digest(owner, item) for item in _operators(kind))
 
 
 class AdminConfig:
@@ -103,15 +129,15 @@ def _validate(tool, arguments):
             value = arguments.get(field)
             check(value is None or (isinstance(value, str) and 0 < len(value) <= 40), "WINDOW",
                   field=field, maximum_chars=40)
-    elif tool == "worker_status":
+    elif tool in ("worker_status", "worker_precheck"):
         order = arguments.get("order")
         check(order is None or isinstance(order, dict), "ARGUMENT", field="order")
 
 
 def _configured_tokens():
-    """Both provisioned admin tokens, for the redaction check of every answer."""
+    """Every provisioned worker token, for the redaction check of every answer."""
     tokens = []
-    for kind in ("read", "write"):
+    for kind in ("read", "write", "precheck"):
         if _token_file(kind):
             path = _token_file(kind)
             try:
@@ -129,7 +155,12 @@ async def admin_call(tool, arguments):
     check(isinstance(arguments, dict), "ARGUMENT")
     owner = actor.get()
     check(owner, "OAUTH")
-    kind = "write" if tool in WRITE_TOOLS else "read"
+    kind = "write" if tool in WRITE_TOOLS else "precheck" if tool in PRECHECK_TOOLS else "read"
+    if kind in ("read", "write"):
+        if not _operators(kind):
+            raise Fault("NOT_CONFIGURED")
+        if not _operator_allowed(kind, owner):
+            raise Fault("FORBIDDEN")
     config = from_env(kind)
     check(config, "NOT_CONFIGURED")
     _validate(tool, arguments)
@@ -197,8 +228,11 @@ async def dispatch(operation, *args):
                 error["cause"] = fault.cause
             error["detail"] = "Worker MCP is unavailable; the admin route is cooling down."
         elif fault.code == "NOT_CONFIGURED":
-            error["detail"] = ("Set WORKER_MCP_URL and the matching WORKER_MCP_ADMIN_READ_TOKEN_FILE or "
-                               "WORKER_MCP_ADMIN_WRITE_TOKEN_FILE to enable the worker admin tools.")
+            error["detail"] = ("Set WORKER_MCP_URL, the matching WORKER_MCP_ADMIN_READ_TOKEN_FILE, "
+                               "WORKER_MCP_ADMIN_WRITE_TOKEN_FILE or WORKER_MCP_PRECHECK_TOKEN_FILE and the "
+                               "matching operator allowlist for the admin tools.")
+        elif fault.code == "FORBIDDEN":
+            error["detail"] = "The authenticated caller is not an operator for this worker admin scope."
         elif fault.worker_dispatch == "not_sent":
             error["detail"] = "The call was refused before it reached Worker MCP."
         else:

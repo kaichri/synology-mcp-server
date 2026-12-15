@@ -241,7 +241,9 @@ def test_wire_scopes_and_lan(forum, apps):
 
     assert request(lan, None, "openclaw_topics_get", {})["isError"]
     assert request(public, "test-only-legacy-token", "openclaw_topics_update", CREATE)["isError"]
-    result = request(public, "test-only-legacy-token", "openclaw_topics_get", {})
+    assert request(public, "test-only-legacy-token", "openclaw_topics_get", {})["isError"]
+    read = tokens(public, scope="mcp:read")["access_token"]
+    result = request(public, read, "openclaw_topics_get", {})
     assert json.loads(result["content"][0]["text"])["ok"]
     token = tokens(public, scope="mcp:read mcp:write offline_access")["access_token"]
     assert request(public, token, "openclaw_topics_update", dict(CREATE, chat_id="other"))["isError"]

@@ -301,11 +301,42 @@ def switch(service, image, old, release, checkpoint):
     require(release.runtime(profile) == bindings, "runtime bindings changed")
 
 
+def downgrade_worker_ledger(current):
+    """Convert a v0.0.6 schema 3 ledger back to schema 2 before the old image
+    starts. Older images without the contract label never wrote schema 3 and
+    need no conversion. Failure stops the rollback before the old container is
+    renamed or started."""
+    labels = current["Config"].get("Labels") or {}
+    support = labels.get("worker-mcp.ledger-downgrade")
+    if support is None:
+        return None
+    require(support == "3-to-2", "unsupported ledger downgrade contract")
+    data = next((m for m in current["Mounts"]
+                 if m["Destination"] == "/data" and m["Type"] == "volume"), None)
+    require(data and data.get("Source"), "worker data volume missing")
+    env = dict(entry.split("=", 1) for entry in current["Config"].get("Env") or []
+               if "=" in entry)
+    database = env.get("WORKER_DB_PATH", "/data/worker.sqlite3")
+    require(database == "/data/worker.sqlite3" or
+            (database.startswith("/data/") and ".." not in Path(database).parts),
+            "unsupported worker database path")
+    user = current["Config"].get("User", "")
+    require(user and user.split(":")[0] not in ("", "root", "0"),
+            "worker container must run unprivileged")
+    return docker("run", "--rm", "--network", "none", "--read-only",
+                  "--security-opt", "no-new-privileges", "--user", user,
+                  "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m",
+                  "--volume", data["Source"] + ":/data",
+                  current["Image"], "downgrade", database, timeout=300)
+
+
 def rollback(service, previous, current, release, checkpoint):
     name = SERVICES[service]
     if current:
         require(current["Id"] != previous["Id"], "invalid predecessor")
         docker("stop", "--time", "30", current["Id"], timeout=90)
+        if service == "worker-mcp":
+            downgrade_worker_ledger(current)
         docker("rename", current["Id"], name + "-nas-failed")
     docker("rename", previous["Id"], name)
     checkpoint(previous["Id"])

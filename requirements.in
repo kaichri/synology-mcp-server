@@ -1,0 +1,9 @@
+mcp==2.2.0
+yt-dlp==2026.8.19
+youtube-transcript-api==1.2.4
+uvicorn==0.54.0
+Authlib==1.9.11
+argon2-cffi==25.1.0
+PyJWT[crypto]==2.15.1
+httpx==0.28.1
+requests==2.34.2

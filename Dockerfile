@@ -1,6 +1,7 @@
-FROM python:3.13-slim
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 RUN apt-get update && \
+    apt-get -y upgrade && \
     apt-get install -y --no-install-recommends \
         ca-certificates && \
     rm -rf /var/lib/apt/lists/*
@@ -9,7 +10,10 @@ WORKDIR /app
 
 COPY requirements.txt .
 
-RUN pip install --no-cache-dir -r requirements.txt
+RUN python -m pip install --require-hashes --no-cache-dir -r requirements.txt && \
+    python -m pip check && \
+    python -m pip uninstall -y pip && \
+    rm -rf /usr/local/lib/python3.13/ensurepip
 
 COPY server.py .
 COPY listeners.py oauth_config.py oauth_server.py oauth_store.py oauth_admin.py ./
@@ -18,7 +22,7 @@ COPY x_public.py ./
 COPY exa_provider.py ./
 COPY openclaw_client.py openclaw_models.py openrouter.py ./
 COPY openclaw_resources.py ./
-COPY worker_client.py ./
+COPY worker_client.py worker_admin.py ./
 
 RUN groupadd --gid 10001 mcp && useradd --uid 10001 --gid mcp --no-create-home mcp && \
     mkdir -p /data && chown mcp:mcp /data

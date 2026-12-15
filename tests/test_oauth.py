@@ -800,3 +800,25 @@ def test_token_endpoint_triggers_periodic_cleanup(apps, monkeypatch):
     oauth._last_cleanup = None
     public.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": CLIENT, "refresh_token": "none"})
     assert oauth.store.one("SELECT * FROM tokens WHERE jti='expired-jti'") is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unprivileged_calls_stop_before_tool_dispatch(apps, legacy):
+    lan, public, _ = apps
+    client = public if legacy else lan
+    tools, headers = tools_list(client, "test-only-legacy-token" if legacy else None)
+    assert not OAUTH_ONLY.intersection(tool["name"] for tool in tools)
+    for name in sorted(WRITE_TOOLS | OAUTH_ONLY):
+        response = client.post("/mcp", headers=headers, json={
+            "jsonrpc": "2.0", "id": 17, "method": "tools/call",
+            "params": {"name": name, "arguments": {}},
+        })
+        result = rpc_response(response)["result"]
+        assert result["isError"], name
+        message = result["content"][0]["text"]
+        assert "authenticated OAuth listener" in message or "mcp:write scope" in message, name
+    response = client.post("/mcp", headers=headers, json={
+        "jsonrpc": "2.0", "id": 18, "method": "tools/call",
+        "params": {"name": "openclaw_resource_get", "arguments": {"resource_id": "telegram-topics.config"}},
+    })
+    assert "OAUTH_REQUIRED" in rpc_response(response)["result"]["content"][0]["text"]

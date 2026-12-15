@@ -1,0 +1,18 @@
+services:
+  mcp-server:
+    environment:
+      WORKER_MCP_TOKEN_FILE: /run/secrets/worker_mcp_token
+    networks:
+      - default
+      - ck-worker-internal
+    secrets:
+      - worker_mcp_token
+
+networks:
+  default:
+  ck-worker-internal:
+    external: true
+
+secrets:
+  worker_mcp_token:
+    file: ./secrets/worker-mcp-token.txt

@@ -72,3 +72,7 @@ Desktop.ini
 
 # nas-admin local operator state (hosts, keys, plans, tickets)
 nas-admin/local/
+
+!.env.example
+analysis-xeneon/
+panel-analysis.txt
