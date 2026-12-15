@@ -32,10 +32,22 @@ WRITE_TOOLS = frozenset({
     "openclaw_resource_update",
     "openclaw_topics_update",
     "worker_execute",
+    "worker_provider_update",
+    "worker_config_update",
 })
 
-# Worker MCP is a paid inference upstream: its tools never appear on the unauthenticated LAN listener.
-WORKER_TOOLS = frozenset({"worker_execute"})
+# Worker MCP is a paid inference upstream and the worker admin surface is
+# operator territory: neither ever appears on the unauthenticated LAN listener.
+WORKER_TOOLS = frozenset({
+    "worker_execute",
+    "worker_status",
+    "worker_providers_list",
+    "worker_config_get",
+    "worker_usage_get",
+    "worker_history",
+    "worker_provider_update",
+    "worker_config_update",
+})
 OAUTH_ONLY = WORKER_TOOLS | {"openclaw_topics_get", "openclaw_topics_update"}
 
 
@@ -94,7 +106,7 @@ class ToolSecurityMetadata:
                     schemes = [{"type": "oauth2", "scopes": [req_scope]}]
                 else:
                     schemes = [{"type": "noauth"}]
-                if tool.get("name") in WORKER_TOOLS and "inputSchema" in tool:
+                if tool.get("name") == "worker_execute" and "inputSchema" in tool:
                     from worker_client import advertised_schema, discover_properties
                     properties = await discover_properties()
                     tool = {**tool, "inputSchema": advertised_schema(tool["inputSchema"], properties)}

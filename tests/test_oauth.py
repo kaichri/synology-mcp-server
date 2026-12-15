@@ -153,6 +153,13 @@ def test_all_exposed_tools_have_explicit_boolean_annotations(apps, listener):
         assert hints["openWorldHint"] is (tool["name"] not in {
             "current_time",
             "worker_execute",
+            "worker_status",
+            "worker_providers_list",
+            "worker_config_get",
+            "worker_usage_get",
+            "worker_history",
+            "worker_provider_update",
+            "worker_config_update",
             "openclaw_resources_list",
             "openclaw_resource_get",
             "openclaw_resource_update",

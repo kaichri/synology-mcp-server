@@ -326,7 +326,12 @@ def test_worker_tool_is_hidden_on_lan_and_write_scoped_outside(apps):
     assert "worker_execute" in names and "worker_execute" not in [tool["name"] for tool in lan_tools]
     worker = [tool for tool in public_tools if tool["name"] == "worker_execute"][0]
     assert worker["securitySchemes"] == [{"type": "oauth2", "scopes": ["mcp:write"]}]
-    assert set(listeners.WORKER_TOOLS) <= listeners.WRITE_TOOLS
+    for name, scope in [("worker_status", "mcp:read"), ("worker_provider_update", "mcp:write"),
+                        ("worker_config_update", "mcp:write"), ("worker_history", "mcp:read")]:
+        assert name in names and name not in [tool["name"] for tool in lan_tools]
+        tool = [tool for tool in public_tools if tool["name"] == name][0]
+        assert tool["securitySchemes"] == [{"type": "oauth2", "scopes": [scope]}]
+    assert {"worker_execute", "worker_provider_update", "worker_config_update"} <= listeners.WRITE_TOOLS
 
 
 def test_lan_call_is_refused_server_side(apps):

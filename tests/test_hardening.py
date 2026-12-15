@@ -28,8 +28,10 @@ def test_security_metadata_is_request_local(apps):
         lan_tools, _ = lan_future.result()
         public_tools, _ = public_future.result()
     assert not {t["name"] for t in lan_tools} & listeners.OAUTH_ONLY
-    assert len(public_tools) == 32 and len(lan_tools) == 29
-    assert [t["name"] for t in public_tools if t["name"] in listeners.WORKER_TOOLS] == ["worker_execute"]
+    assert len(public_tools) == 39 and len(lan_tools) == 29
+    assert [t["name"] for t in public_tools if t["name"] in listeners.WORKER_TOOLS] == [
+        "worker_execute", "worker_status", "worker_providers_list", "worker_config_get",
+        "worker_usage_get", "worker_history", "worker_provider_update", "worker_config_update"]
     assert not [t["name"] for t in lan_tools if t["name"] in listeners.WORKER_TOOLS]
     for tool in public_tools:
         expected_scope = "mcp:write" if tool["name"] in listeners.WRITE_TOOLS else "mcp:read"

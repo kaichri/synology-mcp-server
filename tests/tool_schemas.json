@@ -19,458 +19,6 @@
       "type": "object"
     }
   },
-  "web_search": {
-    "inputSchema": {
-      "properties": {
-        "query": {
-          "title": "Query",
-          "type": "string"
-        },
-        "num_results": {
-          "default": 5,
-          "title": "Num Results",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "query"
-      ],
-      "title": "web_searchArguments",
-      "type": "object"
-    },
-    "outputSchema": {
-      "properties": {
-        "result": {
-          "title": "Result",
-          "type": "string"
-        }
-      },
-      "required": [
-        "result"
-      ],
-      "title": "web_searchOutput",
-      "type": "object"
-    }
-  },
-  "web_fetch": {
-    "inputSchema": {
-      "properties": {
-        "url": {
-          "title": "Url",
-          "type": "string"
-        }
-      },
-      "required": [
-        "url"
-      ],
-      "title": "web_fetchArguments",
-      "type": "object"
-    },
-    "outputSchema": {
-      "properties": {
-        "result": {
-          "title": "Result",
-          "type": "string"
-        }
-      },
-      "required": [
-        "result"
-      ],
-      "title": "web_fetchOutput",
-      "type": "object"
-    }
-  },
-  "web_deep_search": {
-    "inputSchema": {
-      "properties": {
-        "query": {
-          "title": "Query",
-          "type": "string"
-        }
-      },
-      "required": [
-        "query"
-      ],
-      "title": "web_deep_searchArguments",
-      "type": "object"
-    },
-    "outputSchema": {
-      "properties": {
-        "result": {
-          "title": "Result",
-          "type": "string"
-        }
-      },
-      "required": [
-        "result"
-      ],
-      "title": "web_deep_searchOutput",
-      "type": "object"
-    }
-  },
-  "web_search_and_fetch": {
-    "inputSchema": {
-      "properties": {
-        "query": {
-          "title": "Query",
-          "type": "string"
-        },
-        "num_results": {
-          "default": 10,
-          "title": "Num Results",
-          "type": "integer"
-        },
-        "fetch_top": {
-          "default": 5,
-          "title": "Fetch Top",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "query"
-      ],
-      "title": "web_search_and_fetchArguments",
-      "type": "object"
-    },
-    "outputSchema": {
-      "properties": {
-        "result": {
-          "title": "Result",
-          "type": "string"
-        }
-      },
-      "required": [
-        "result"
-      ],
-      "title": "web_search_and_fetchOutput",
-      "type": "object"
-    }
-  },
-  "youtube_metadata": {
-    "inputSchema": {
-      "properties": {
-        "url": {
-          "title": "Url",
-          "type": "string"
-        }
-      },
-      "required": [
-        "url"
-      ],
-      "title": "youtube_metadataArguments",
-      "type": "object"
-    },
-    "outputSchema": {
-      "properties": {
-        "result": {
-          "title": "Result",
-          "type": "string"
-        }
-      },
-      "required": [
-        "result"
-      ],
-      "title": "youtube_metadataOutput",
-      "type": "object"
-    }
-  },
-  "youtube_transcript": {
-    "inputSchema": {
-      "properties": {
-        "url": {
-          "title": "Url",
-          "type": "string"
-        },
-        "languages": {
-          "default": "de,en",
-          "title": "Languages",
-          "type": "string"
-        }
-      },
-      "required": [
-        "url"
-      ],
-      "title": "youtube_transcriptArguments",
-      "type": "object"
-    },
-    "outputSchema": {
-      "properties": {
-        "result": {
-          "title": "Result",
-          "type": "string"
-        }
-      },
-      "required": [
-        "result"
-      ],
-      "title": "youtube_transcriptOutput",
-      "type": "object"
-    }
-  },
-  "youtube_comments": {
-    "inputSchema": {
-      "properties": {
-        "url": {
-          "title": "Url",
-          "type": "string"
-        },
-        "limit": {
-          "default": 20,
-          "title": "Limit",
-          "type": "integer"
-        },
-        "sort": {
-          "default": "top",
-          "title": "Sort",
-          "type": "string"
-        }
-      },
-      "required": [
-        "url"
-      ],
-      "title": "youtube_commentsArguments",
-      "type": "object"
-    },
-    "outputSchema": {
-      "properties": {
-        "result": {
-          "title": "Result",
-          "type": "string"
-        }
-      },
-      "required": [
-        "result"
-      ],
-      "title": "youtube_commentsOutput",
-      "type": "object"
-    }
-  },
-  "x_read_post": {
-    "inputSchema": {
-      "properties": {
-        "url": {
-          "title": "Url",
-          "type": "string"
-        },
-        "refresh": {
-          "default": false,
-          "title": "Refresh",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "url"
-      ],
-      "title": "x_read_postArguments",
-      "type": "object"
-    },
-    "outputSchema": null
-  },
-  "x_read_thread": {
-    "inputSchema": {
-      "properties": {
-        "url": {
-          "title": "Url",
-          "type": "string"
-        },
-        "max_posts": {
-          "default": 20,
-          "title": "Max Posts",
-          "type": "integer"
-        },
-        "include_replies": {
-          "default": false,
-          "title": "Include Replies",
-          "type": "boolean"
-        },
-        "refresh": {
-          "default": false,
-          "title": "Refresh",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "url"
-      ],
-      "title": "x_read_threadArguments",
-      "type": "object"
-    },
-    "outputSchema": null
-  },
-  "x_search": {
-    "inputSchema": {
-      "properties": {
-        "query": {
-          "title": "Query",
-          "type": "string"
-        },
-        "limit": {
-          "default": 20,
-          "title": "Limit",
-          "type": "integer"
-        },
-        "since": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Since"
-        },
-        "until": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Until"
-        },
-        "from_user": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "From User"
-        },
-        "refresh": {
-          "default": false,
-          "title": "Refresh",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "query"
-      ],
-      "title": "x_searchArguments",
-      "type": "object"
-    },
-    "outputSchema": null
-  },
-  "x_search_user": {
-    "inputSchema": {
-      "properties": {
-        "username": {
-          "title": "Username",
-          "type": "string"
-        },
-        "query": {
-          "title": "Query",
-          "type": "string"
-        },
-        "limit": {
-          "default": 20,
-          "title": "Limit",
-          "type": "integer"
-        },
-        "refresh": {
-          "default": false,
-          "title": "Refresh",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "username",
-        "query"
-      ],
-      "title": "x_search_userArguments",
-      "type": "object"
-    },
-    "outputSchema": null
-  },
-  "worker_execute": {
-    "inputSchema": {
-      "properties": {
-        "task": {
-          "title": "Task",
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 8000,
-          "description": "UTF-8 byte limit also applies."
-        },
-        "context": {
-          "default": "",
-          "title": "Context",
-          "type": "string",
-          "maxLength": 16000,
-          "description": "UTF-8 byte limit also applies."
-        },
-        "request_id": {
-          "default": "",
-          "title": "Request Id",
-          "type": "string"
-        },
-        "data_class": {
-          "default": "synthetic",
-          "title": "Data Class",
-          "type": "string",
-          "enum": [
-            "approved",
-            "synthetic"
-          ]
-        },
-        "cloud_allowed": {
-          "default": false,
-          "title": "Cloud Allowed",
-          "type": "boolean"
-        },
-        "timeout_ms": {
-          "default": 60000,
-          "title": "Timeout Ms",
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 210000
-        },
-        "max_output_tokens": {
-          "default": 2000,
-          "title": "Max Output Tokens",
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 16384
-        },
-        "format": {
-          "default": "text",
-          "title": "Format",
-          "type": "string",
-          "enum": [
-            "json",
-            "text"
-          ]
-        },
-        "fresh": {
-          "default": false,
-          "title": "Fresh",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "task"
-      ],
-      "title": "worker_executeArguments",
-      "type": "object"
-    },
-    "outputSchema": null
-  },
-  "openclaw_status": {
-    "inputSchema": {
-      "properties": {},
-      "title": "openclaw_statusArguments",
-      "type": "object"
-    },
-    "outputSchema": null
-  },
   "openclaw_agents_list": {
     "inputSchema": {
       "properties": {},
@@ -479,157 +27,9 @@
     },
     "outputSchema": null
   },
-  "openclaw_cron_list": {
-    "inputSchema": {
-      "properties": {
-        "include_disabled": {
-          "default": true,
-          "title": "Include Disabled",
-          "type": "boolean"
-        },
-        "agent_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Agent Id"
-        },
-        "query": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Query"
-        },
-        "enabled": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Enabled"
-        },
-        "limit": {
-          "default": 50,
-          "title": "Limit",
-          "type": "integer"
-        },
-        "offset": {
-          "default": 0,
-          "title": "Offset",
-          "type": "integer"
-        }
-      },
-      "title": "openclaw_cron_listArguments",
-      "type": "object"
-    },
-    "outputSchema": null
-  },
-  "openclaw_cron_get": {
-    "inputSchema": {
-      "properties": {
-        "job_id": {
-          "title": "Job Id",
-          "type": "string"
-        }
-      },
-      "required": [
-        "job_id"
-      ],
-      "title": "openclaw_cron_getArguments",
-      "type": "object"
-    },
-    "outputSchema": null
-  },
-  "openclaw_cron_runs": {
-    "inputSchema": {
-      "properties": {
-        "job_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Job Id"
-        },
-        "limit": {
-          "default": 20,
-          "title": "Limit",
-          "type": "integer"
-        },
-        "offset": {
-          "default": 0,
-          "title": "Offset",
-          "type": "integer"
-        },
-        "status": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Status"
-        }
-      },
-      "title": "openclaw_cron_runsArguments",
-      "type": "object"
-    },
-    "outputSchema": null
-  },
   "openclaw_cron_add": {
     "inputSchema": {
       "properties": {
-        "name": {
-          "title": "Name",
-          "type": "string"
-        },
-        "schedule": {
-          "additionalProperties": true,
-          "title": "Schedule",
-          "type": "object"
-        },
-        "payload": {
-          "additionalProperties": true,
-          "title": "Payload",
-          "type": "object"
-        },
-        "enabled": {
-          "default": true,
-          "title": "Enabled",
-          "type": "boolean"
-        },
-        "session_target": {
-          "default": "isolated",
-          "title": "Session Target",
-          "type": "string"
-        },
-        "wake_mode": {
-          "default": "now",
-          "title": "Wake Mode",
-          "type": "string"
-        },
         "agent_id": {
           "anyOf": [
             {
@@ -641,6 +41,30 @@
           ],
           "default": null,
           "title": "Agent Id"
+        },
+        "declaration_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Declaration Key"
+        },
+        "delete_after_run": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delete After Run"
         },
         "delivery": {
           "anyOf": [
@@ -667,29 +91,10 @@
           "default": null,
           "title": "Description"
         },
-        "delete_after_run": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Delete After Run"
-        },
-        "declaration_key": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Declaration Key"
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
         },
         "failure_alert": {
           "anyOf": [
@@ -706,6 +111,30 @@
           ],
           "default": null,
           "title": "Failure Alert"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "payload": {
+          "additionalProperties": true,
+          "title": "Payload",
+          "type": "object"
+        },
+        "schedule": {
+          "additionalProperties": true,
+          "title": "Schedule",
+          "type": "object"
+        },
+        "session_target": {
+          "default": "isolated",
+          "title": "Session Target",
+          "type": "string"
+        },
+        "wake_mode": {
+          "default": "now",
+          "title": "Wake Mode",
+          "type": "string"
         }
       },
       "required": [
@@ -718,19 +147,26 @@
     },
     "outputSchema": null
   },
-  "openclaw_cron_update": {
+  "openclaw_cron_get": {
     "inputSchema": {
       "properties": {
         "job_id": {
           "title": "Job Id",
           "type": "string"
-        },
-        "patch": {
-          "additionalProperties": true,
-          "title": "Patch",
-          "type": "object"
-        },
-        "expected_config_revision": {
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "title": "openclaw_cron_getArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_cron_list": {
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
           "anyOf": [
             {
               "type": "string"
@@ -740,19 +176,49 @@
             }
           ],
           "default": null,
-          "title": "Expected Config Revision"
+          "title": "Agent Id"
         },
-        "dry_run": {
-          "default": false,
-          "title": "Dry Run",
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enabled"
+        },
+        "include_disabled": {
+          "default": true,
+          "title": "Include Disabled",
           "type": "boolean"
+        },
+        "limit": {
+          "default": 50,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "query": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Query"
         }
       },
-      "required": [
-        "job_id",
-        "patch"
-      ],
-      "title": "openclaw_cron_updateArguments",
+      "title": "openclaw_cron_listArguments",
       "type": "object"
     },
     "outputSchema": null
@@ -806,10 +272,10 @@
     },
     "outputSchema": null
   },
-  "openclaw_resources_list": {
+  "openclaw_cron_runs": {
     "inputSchema": {
       "properties": {
-        "kind": {
+        "job_id": {
           "anyOf": [
             {
               "type": "string"
@@ -819,9 +285,19 @@
             }
           ],
           "default": null,
-          "title": "Kind"
+          "title": "Job Id"
         },
-        "job": {
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "status": {
           "anyOf": [
             {
               "type": "string"
@@ -831,76 +307,92 @@
             }
           ],
           "default": null,
-          "title": "Job"
+          "title": "Status"
         }
       },
-      "title": "openclaw_resources_listArguments",
+      "title": "openclaw_cron_runsArguments",
       "type": "object"
     },
     "outputSchema": null
   },
-  "openclaw_resource_get": {
+  "openclaw_cron_update": {
     "inputSchema": {
       "properties": {
-        "resource_id": {
-          "title": "Resource Id",
-          "type": "string"
-        },
-        "metadata_only": {
-          "default": false,
-          "title": "Metadata Only",
-          "type": "boolean"
-        },
-        "include_schema": {
-          "default": false,
-          "title": "Include Schema",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "resource_id"
-      ],
-      "title": "openclaw_resource_getArguments",
-      "type": "object"
-    },
-    "outputSchema": null
-  },
-  "openclaw_resource_update": {
-    "inputSchema": {
-      "properties": {
-        "resource_id": {
-          "title": "Resource Id",
-          "type": "string"
-        },
-        "expected_revision": {
-          "title": "Expected Revision",
-          "type": "string"
-        },
-        "content": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "items": {},
-              "type": "array"
-            }
-          ],
-          "title": "Content"
-        },
         "dry_run": {
           "default": false,
           "title": "Dry Run",
           "type": "boolean"
+        },
+        "expected_config_revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Config Revision"
+        },
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "patch": {
+          "additionalProperties": true,
+          "title": "Patch",
+          "type": "object"
         }
       },
       "required": [
-        "resource_id",
-        "expected_revision",
-        "content"
+        "job_id",
+        "patch"
       ],
-      "title": "openclaw_resource_updateArguments",
+      "title": "openclaw_cron_updateArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_model_test": {
+    "inputSchema": {
+      "properties": {
+        "confirm_cost": {
+          "default": false,
+          "title": "Confirm Cost",
+          "type": "boolean"
+        },
+        "inference": {
+          "default": false,
+          "title": "Inference",
+          "type": "boolean"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "plan_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Id"
+        },
+        "thinking": {
+          "default": "medium",
+          "title": "Thinking",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "title": "openclaw_model_testArguments",
       "type": "object"
     },
     "outputSchema": null
@@ -1026,143 +518,76 @@
     },
     "outputSchema": null
   },
-  "openclaw_model_test": {
+  "openclaw_resource_get": {
     "inputSchema": {
       "properties": {
-        "model": {
-          "title": "Model",
-          "type": "string"
-        },
-        "thinking": {
-          "default": "medium",
-          "title": "Thinking",
-          "type": "string"
-        },
-        "inference": {
+        "include_schema": {
           "default": false,
-          "title": "Inference",
+          "title": "Include Schema",
           "type": "boolean"
         },
-        "confirm_cost": {
+        "metadata_only": {
           "default": false,
-          "title": "Confirm Cost",
+          "title": "Metadata Only",
           "type": "boolean"
         },
-        "plan_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Plan Id"
+        "resource_id": {
+          "title": "Resource Id",
+          "type": "string"
         }
       },
       "required": [
-        "model"
+        "resource_id"
       ],
-      "title": "openclaw_model_testArguments",
+      "title": "openclaw_resource_getArguments",
       "type": "object"
     },
     "outputSchema": null
   },
-  "openrouter_get": {
+  "openclaw_resource_update": {
     "inputSchema": {
       "properties": {
-        "view": {
-          "default": "status",
-          "title": "View",
-          "type": "string"
-        },
-        "preset": {
-          "default": "",
-          "title": "Preset",
-          "type": "string"
-        },
-        "model": {
-          "default": "",
-          "title": "Model",
-          "type": "string"
-        },
-        "version": {
-          "default": 0,
-          "title": "Version",
-          "type": "integer"
-        },
-        "offset": {
-          "default": 0,
-          "title": "Offset",
-          "type": "integer"
-        },
-        "limit": {
-          "default": 20,
-          "title": "Limit",
-          "type": "integer"
-        },
-        "filters": {
+        "content": {
           "anyOf": [
             {
               "additionalProperties": true,
               "type": "object"
             },
             {
-              "type": "null"
+              "items": {},
+              "type": "array"
             }
           ],
-          "default": null,
-          "title": "Filters"
+          "title": "Content"
         },
-        "date_from": {
-          "default": "",
-          "title": "Date From",
-          "type": "string"
-        },
-        "date_to": {
-          "default": "",
-          "title": "Date To",
-          "type": "string"
-        },
-        "generation": {
-          "default": "",
-          "title": "Generation",
-          "type": "string"
-        },
-        "provider": {
-          "default": "",
-          "title": "Provider",
-          "type": "string"
-        }
-      },
-      "title": "openrouter_getArguments",
-      "type": "object"
-    },
-    "outputSchema": null
-  },
-  "openrouter_update": {
-    "inputSchema": {
-      "properties": {
-        "target": {
-          "title": "Target",
-          "type": "string"
-        },
-        "changes": {
-          "additionalProperties": true,
-          "title": "Changes",
-          "type": "object"
+        "dry_run": {
+          "default": false,
+          "title": "Dry Run",
+          "type": "boolean"
         },
         "expected_revision": {
           "title": "Expected Revision",
           "type": "string"
         },
-        "dry_run": {
-          "default": true,
-          "title": "Dry Run",
-          "type": "boolean"
-        },
-        "plan_id": {
+        "resource_id": {
+          "title": "Resource Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "resource_id",
+        "expected_revision",
+        "content"
+      ],
+      "title": "openclaw_resource_updateArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_resources_list": {
+    "inputSchema": {
+      "properties": {
+        "job": {
           "anyOf": [
             {
               "type": "string"
@@ -1172,15 +597,30 @@
             }
           ],
           "default": null,
-          "title": "Plan Id"
+          "title": "Job"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
         }
       },
-      "required": [
-        "target",
-        "changes",
-        "expected_revision"
-      ],
-      "title": "openrouter_updateArguments",
+      "title": "openclaw_resources_listArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openclaw_status": {
+    "inputSchema": {
+      "properties": {},
+      "title": "openclaw_statusArguments",
       "type": "object"
     },
     "outputSchema": null
@@ -1337,5 +777,700 @@
       "type": "object"
     },
     "outputSchema": null
+  },
+  "openrouter_get": {
+    "inputSchema": {
+      "properties": {
+        "date_from": {
+          "default": "",
+          "title": "Date From",
+          "type": "string"
+        },
+        "date_to": {
+          "default": "",
+          "title": "Date To",
+          "type": "string"
+        },
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filters"
+        },
+        "generation": {
+          "default": "",
+          "title": "Generation",
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "preset": {
+          "default": "",
+          "title": "Preset",
+          "type": "string"
+        },
+        "provider": {
+          "default": "",
+          "title": "Provider",
+          "type": "string"
+        },
+        "version": {
+          "default": 0,
+          "title": "Version",
+          "type": "integer"
+        },
+        "view": {
+          "default": "status",
+          "title": "View",
+          "type": "string"
+        }
+      },
+      "title": "openrouter_getArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "openrouter_update": {
+    "inputSchema": {
+      "properties": {
+        "changes": {
+          "additionalProperties": true,
+          "title": "Changes",
+          "type": "object"
+        },
+        "dry_run": {
+          "default": true,
+          "title": "Dry Run",
+          "type": "boolean"
+        },
+        "expected_revision": {
+          "title": "Expected Revision",
+          "type": "string"
+        },
+        "plan_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Id"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "changes",
+        "expected_revision"
+      ],
+      "title": "openrouter_updateArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "web_deep_search": {
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "title": "Query",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "web_deep_searchArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "web_deep_searchOutput",
+      "type": "object"
+    }
+  },
+  "web_fetch": {
+    "inputSchema": {
+      "properties": {
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "web_fetchArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "web_fetchOutput",
+      "type": "object"
+    }
+  },
+  "web_search": {
+    "inputSchema": {
+      "properties": {
+        "num_results": {
+          "default": 5,
+          "title": "Num Results",
+          "type": "integer"
+        },
+        "query": {
+          "title": "Query",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "web_searchArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "web_searchOutput",
+      "type": "object"
+    }
+  },
+  "web_search_and_fetch": {
+    "inputSchema": {
+      "properties": {
+        "fetch_top": {
+          "default": 5,
+          "title": "Fetch Top",
+          "type": "integer"
+        },
+        "num_results": {
+          "default": 10,
+          "title": "Num Results",
+          "type": "integer"
+        },
+        "query": {
+          "title": "Query",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "web_search_and_fetchArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "web_search_and_fetchOutput",
+      "type": "object"
+    }
+  },
+  "worker_config_get": {
+    "inputSchema": {
+      "properties": {},
+      "title": "worker_config_getArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "worker_config_update": {
+    "inputSchema": {
+      "properties": {
+        "operator_release": {
+          "default": "",
+          "title": "Operator Release",
+          "type": "string"
+        },
+        "patch": {
+          "additionalProperties": true,
+          "title": "Patch",
+          "type": "object"
+        }
+      },
+      "required": [
+        "patch"
+      ],
+      "title": "worker_config_updateArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "worker_execute": {
+    "inputSchema": {
+      "properties": {
+        "cloud_allowed": {
+          "default": false,
+          "title": "Cloud Allowed",
+          "type": "boolean"
+        },
+        "context": {
+          "default": "",
+          "description": "UTF-8 byte limit also applies.",
+          "maxLength": 16000,
+          "title": "Context",
+          "type": "string"
+        },
+        "data_class": {
+          "default": "synthetic",
+          "enum": [
+            "approved",
+            "synthetic"
+          ],
+          "title": "Data Class",
+          "type": "string"
+        },
+        "format": {
+          "default": "text",
+          "enum": [
+            "json",
+            "text"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "fresh": {
+          "default": false,
+          "title": "Fresh",
+          "type": "boolean"
+        },
+        "max_output_tokens": {
+          "default": 2000,
+          "maximum": 16384,
+          "minimum": 1,
+          "title": "Max Output Tokens",
+          "type": "integer"
+        },
+        "request_id": {
+          "default": "",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "task": {
+          "description": "UTF-8 byte limit also applies.",
+          "maxLength": 8000,
+          "minLength": 1,
+          "title": "Task",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "default": 60000,
+          "maximum": 210000,
+          "minimum": 1,
+          "title": "Timeout Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "worker_executeArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "worker_history": {
+    "inputSchema": {
+      "properties": {
+        "client": {
+          "default": "",
+          "title": "Client",
+          "type": "string"
+        },
+        "include_result": {
+          "default": false,
+          "title": "Include Result",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "request_id": {
+          "default": "",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "status": {
+          "default": "",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "title": "worker_historyArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "worker_provider_update": {
+    "inputSchema": {
+      "properties": {
+        "operator_release": {
+          "default": "",
+          "title": "Operator Release",
+          "type": "string"
+        },
+        "patch": {
+          "additionalProperties": true,
+          "title": "Patch",
+          "type": "object"
+        }
+      },
+      "required": [
+        "patch"
+      ],
+      "title": "worker_provider_updateArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "worker_providers_list": {
+    "inputSchema": {
+      "properties": {},
+      "title": "worker_providers_listArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "worker_status": {
+    "inputSchema": {
+      "properties": {
+        "order": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Order"
+        }
+      },
+      "title": "worker_statusArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "worker_usage_get": {
+    "inputSchema": {
+      "properties": {
+        "date_from": {
+          "default": "",
+          "title": "Date From",
+          "type": "string"
+        },
+        "date_to": {
+          "default": "",
+          "title": "Date To",
+          "type": "string"
+        }
+      },
+      "title": "worker_usage_getArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "x_read_post": {
+    "inputSchema": {
+      "properties": {
+        "refresh": {
+          "default": false,
+          "title": "Refresh",
+          "type": "boolean"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "x_read_postArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "x_read_thread": {
+    "inputSchema": {
+      "properties": {
+        "include_replies": {
+          "default": false,
+          "title": "Include Replies",
+          "type": "boolean"
+        },
+        "max_posts": {
+          "default": 20,
+          "title": "Max Posts",
+          "type": "integer"
+        },
+        "refresh": {
+          "default": false,
+          "title": "Refresh",
+          "type": "boolean"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "x_read_threadArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "x_search": {
+    "inputSchema": {
+      "properties": {
+        "from_user": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From User"
+        },
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "query": {
+          "title": "Query",
+          "type": "string"
+        },
+        "refresh": {
+          "default": false,
+          "title": "Refresh",
+          "type": "boolean"
+        },
+        "since": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Since"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Until"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "x_searchArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "x_search_user": {
+    "inputSchema": {
+      "properties": {
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "query": {
+          "title": "Query",
+          "type": "string"
+        },
+        "refresh": {
+          "default": false,
+          "title": "Refresh",
+          "type": "boolean"
+        },
+        "username": {
+          "title": "Username",
+          "type": "string"
+        }
+      },
+      "required": [
+        "username",
+        "query"
+      ],
+      "title": "x_search_userArguments",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  "youtube_comments": {
+    "inputSchema": {
+      "properties": {
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "sort": {
+          "default": "top",
+          "title": "Sort",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "youtube_commentsArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "youtube_commentsOutput",
+      "type": "object"
+    }
+  },
+  "youtube_metadata": {
+    "inputSchema": {
+      "properties": {
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "youtube_metadataArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "youtube_metadataOutput",
+      "type": "object"
+    }
+  },
+  "youtube_transcript": {
+    "inputSchema": {
+      "properties": {
+        "languages": {
+          "default": "de,en",
+          "title": "Languages",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "youtube_transcriptArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "youtube_transcriptOutput",
+      "type": "object"
+    }
   }
 }
