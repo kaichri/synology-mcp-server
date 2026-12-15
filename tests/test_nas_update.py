@@ -22,11 +22,12 @@ def digest(value):
 
 
 def status(artifacts=None):
+    ids = {"ck-mcp": "a" * 64, "worker-mcp": "b" * 64, "openclaw": "c" * 64}
     return {
         "qualified": True, "integrity": True, "pending": None, "installation": "installation",
         "services": {
             name: {"managed": True, "mounts_match": True,
-                   "current": {"id": "id-" + name, "status": "running"}}
+                   "current": {"id": ids[name], "status": "running"}}
             for name in ("ck-mcp", "worker-mcp", "openclaw")
         },
         **({"artifacts": artifacts} if artifacts is not None else {}),
@@ -49,8 +50,9 @@ def environment(tmp_path, monkeypatch):
         'operator ALL=(root) NOPASSWD: NOSETENV: %s ""\n' % (base / "write"))
     baseline = {
         "platform": "platform", "installation": "installation",
-        "containers": {"ck-mcp": "id-ck-mcp", "worker-mcp": "id-worker-mcp",
-                       "openclaw": "id-openclaw"},
+        # Install-time IDs; a later deploy legitimately moves state.current.
+        "containers": {"ck-mcp": "old-ck-mcp", "worker-mcp": "old-worker-mcp",
+                       "openclaw": "old-openclaw"},
         "mounts": {}, "files": {name: digest(value) for name, value in old.items()},
     }
     (base / "baseline.json").write_bytes(update.encode(baseline))
@@ -98,6 +100,16 @@ def test_update_refuses_unexpected_old_files_before_writing(environment, monkeyp
     for name, value in environment.old.items():
         assert (environment.base / name).read_bytes() == value
     assert not list(environment.data.glob("admin-update-*"))
+
+
+def test_update_accepts_deployed_state_but_refuses_unmanaged_service(environment, monkeypatch):
+    current = status()
+    monkeypatch.setattr(update, "read_status", lambda user: current)
+    update.verify_status(current, environment.baseline)
+    current = status()
+    current["services"]["ck-mcp"]["managed"] = False
+    with pytest.raises(RuntimeError, match="managed service changed"):
+        update.verify_status(current, environment.baseline)
 
 
 def test_update_restores_old_state_when_verification_fails(environment, monkeypatch, capsys):

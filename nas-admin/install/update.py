@@ -116,11 +116,16 @@ def verify_status(status, baseline):
     check(status.get("qualified") and status.get("integrity"), "administration is not qualified")
     check(status.get("pending") is None, "open operation blocks the update")
     check(status.get("installation") == baseline["installation"], "installation changed")
-    for service, container in baseline["containers"].items():
+    for service in baseline["containers"]:
         info = status["services"].get(service) or {}
         current = info.get("current") or {}
+        # baseline["containers"] records the install-time IDs. A deploy or
+        # rollback legitimately replaces a container and moves state.current;
+        # "managed" is the authoritative comparison against state.current.
         check(info.get("managed") and info.get("mounts_match") and
-              current.get("id") == container and current.get("status") == "running",
+              current.get("status") == "running" and
+              isinstance(current.get("id"), str) and
+              re.fullmatch("[0-9a-f]{64}", current["id"]),
               "managed service changed: " + service)
 
 
