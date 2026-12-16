@@ -5,6 +5,7 @@ import copy
 import io
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -282,6 +283,209 @@ def test_installation_bundle_and_pins(tmp_path, monkeypatch):
 def test_compose_policy(system, changes):
     with pytest.raises(ops.Rejected):
         control.run("configure", packet("configure", "worker-mcp", changes))
+
+
+def worker_route_environment():
+    return {
+        "WORKER_ROUTES": "qwen,glm,openrouter",
+        "WORKER_CONFIG_FILE": "/data/worker-overrides.json",
+        "WORKER_REQUEST_LIMIT_USD": "0.05",
+        "WORKER_MONTH_LIMIT_USD": "10",
+        "WORKER_ROUTE_QWEN_KIND": "local",
+        "WORKER_ROUTE_QWEN_ENABLED": "true",
+        "WORKER_ROUTE_QWEN_POOL": "true",
+        "WORKER_ROUTE_QWEN_PRIORITY": "10",
+        "WORKER_ROUTE_QWEN_BASE_URL": "http://192.168.10.10:18080/v1",
+        "WORKER_ROUTE_QWEN_MODEL": "Qwen3.8-Flash-Next NVIDIA-NVFP4",
+        "WORKER_ROUTE_QWEN_CONTEXT_TOKENS": "262144",
+        "WORKER_ROUTE_QWEN_STOP_SEMANTICS": "ambiguous",
+        "WORKER_ROUTE_GLM_KIND": "local",
+        "WORKER_ROUTE_GLM_ENABLED": "true",
+        "WORKER_ROUTE_GLM_POOL": "true",
+        "WORKER_ROUTE_GLM_PRIORITY": "10",
+        "WORKER_ROUTE_GLM_BASE_URL": "http://192.168.10.10:18080/v1",
+        "WORKER_ROUTE_GLM_MODEL": "glm-5.3-flash",
+        "WORKER_ROUTE_GLM_CONTEXT_TOKENS": "132096",
+        "WORKER_ROUTE_OPENROUTER_KIND": "openrouter",
+        "WORKER_ROUTE_OPENROUTER_ENABLED": "true",
+        "WORKER_ROUTE_OPENROUTER_POOL": "true",
+        "WORKER_ROUTE_OPENROUTER_PRIORITY": "20",
+        "WORKER_ROUTE_OPENROUTER_OR_BASE_URL": "https://openrouter.ai/api/v1",
+        "WORKER_ROUTE_OPENROUTER_OR_API_KEY_FILE": "/run/secrets/openrouter_api_key",
+        "WORKER_ROUTE_OPENROUTER_OR_MODEL": "@preset/worker-cloud",
+        "WORKER_ROUTE_OPENROUTER_OR_SUBPROVIDER": "deepinfra",
+        "WORKER_ROUTE_OPENROUTER_OR_PRICE_INPUT_NANO_PER_MTOK": "300000000",
+        "WORKER_ROUTE_OPENROUTER_OR_PRICE_OUTPUT_NANO_PER_MTOK": "1200000000",
+        "WORKER_ROUTE_OPENROUTER_OR_INPUT_OVERHEAD_TOKENS": "64",
+        "WORKER_ROUTE_OPENROUTER_OR_MAX_OUTPUT_TOKENS": "2000",
+        "WORKER_ROUTE_OPENROUTER_OR_CALL_TIMEOUT_MS": "30000",
+        "WORKER_ROUTE_OPENROUTER_OR_VERIFY_SUBPROVIDER": "true",
+        "WORKER_ROUTE_OPENROUTER_OR_ALLOW_INSECURE": "false",
+    }
+
+
+def test_worker_route_policy_accepts_mvp_configuration():
+    env = worker_route_environment()
+    env["WORKER_PROFILE_QUALITY"] = ""
+    cli.resources.validate_overlay("worker-mcp", {"environment": env})
+
+
+@pytest.mark.parametrize("change", [
+    {"WORKER_ROUTES": "qwen,qoder"},
+    {"WORKER_ROUTE_QWEN_KIND": "openrouter"},
+    {"WORKER_ROUTE_OPENROUTER_OR_API_KEY": "sk-not-allowed"},
+    {"WORKER_ROUTE_OPENROUTER_OR_API_KEY_FILE": "/etc/passwd"},
+    {"WORKER_ROUTE_QWEN_BASE_URL": "http://8.8.8.8:18080/v1"},
+    {"WORKER_ROUTE_OPENROUTER_OR_ALLOW_INSECURE": "true"},
+    {"WORKER_ROUTE_OPENROUTER_OR_MODEL": "deepseek/\ninvalid"},
+    {"WORKER_ROUTE_QWEN_PRIORITY": "-1"},
+    {"WORKER_CONFIG_FILE": "/data/../etc/passwd"},
+    {"WORKER_MONTH_LIMIT_USD": "0"},
+    {"WORKER_PROFILE_QUALITY": "standard"},
+])
+def test_worker_route_policy_rejects_unsafe_values(change):
+    env = worker_route_environment()
+    env.update(change)
+    with pytest.raises(ops.Rejected):
+        cli.resources.validate_overlay("worker-mcp", {"environment": env})
+
+
+def test_worker_route_policy_does_not_apply_to_ck():
+    with pytest.raises(ops.Rejected):
+        cli.resources.validate_overlay("ck-mcp", {"environment": {"WORKER_ROUTES": "qwen"}})
+
+
+def test_model_probe_routes_and_legacy(monkeypatch):
+    import resources
+
+    catalogs = {
+        ("192.168.10.10", 18080): ["Qwen3.8-Flash-Next NVIDIA-NVFP4"],
+    }
+
+    class Response:
+        def __init__(self, status, body):
+            self.status = status
+            self.body = body
+
+        def read(self, _limit):
+            return self.body
+
+    class Connection:
+        def __init__(self, host, port, timeout=5):
+            self.host, self.port = host, port
+
+        def request(self, method, path):
+            assert method == "GET" and path == "/v1/models"
+
+        def getresponse(self):
+            models = catalogs.get((self.host, self.port))
+            if models is None:
+                return Response(503, b"")
+            return Response(200, json.dumps({"data": [{"id": model} for model in models]}).encode())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(resources.http.client, "HTTPConnection", Connection)
+    env = worker_route_environment()
+    assert resources.model_probe(env) == "available"
+    assert resources.model_statuses(env) == {"qwen": "available", "glm": "missing"}
+
+    catalogs[("192.168.10.10", 18080)] = ["glm-5.3-flash"]
+    assert resources.model_probe(env) == "available"
+    assert resources.model_statuses(env) == {"qwen": "missing", "glm": "available"}
+
+    catalogs.clear()
+    assert resources.model_probe(env) == "unavailable"
+    legacy = {"WORKER_LOCAL_BASE_URL": "http://192.168.10.10:18080/v1",
+              "WORKER_LOCAL_MODEL": "Qwen3.8-Flash-Next NVIDIA-NVFP4"}
+    assert resources.model_probe(legacy) == "unavailable"
+    catalogs[("192.168.10.10", 18080)] = ["Qwen3.8-Flash-Next NVIDIA-NVFP4"]
+    assert resources.model_probe(legacy) == "available"
+
+
+def test_worker_ledger_reports_aggregate_open_states(tmp_path):
+    import resources
+
+    database = tmp_path / "worker.sqlite3"
+    with sqlite3.connect(str(database)) as db:
+        db.executescript("""
+            CREATE TABLE schema_version(version INTEGER, applied_at TEXT);
+            INSERT INTO schema_version VALUES (3, 'now');
+            CREATE TABLE requests(id INTEGER PRIMARY KEY, status TEXT);
+            INSERT INTO requests VALUES (1, 'completed'), (2, 'unresolved'), (3, 'in_progress');
+            CREATE TABLE attempts(id INTEGER PRIMARY KEY, state TEXT);
+            INSERT INTO attempts VALUES (1, 'booked'), (2, 'held'), (3, 'reserved');
+            CREATE TABLE reservations(id INTEGER PRIMARY KEY, state TEXT);
+            INSERT INTO reservations VALUES (1, 'booked'), (2, 'held');
+            CREATE TABLE route_blocks(id INTEGER PRIMARY KEY, active INTEGER);
+            INSERT INTO route_blocks VALUES (1, 1), (2, 0);
+            CREATE TABLE events(id INTEGER PRIMARY KEY, kind TEXT);
+            INSERT INTO events VALUES (1, 'rejection'), (2, 'rejection'), (3, 'duplicate');
+        """)
+    item = {"Mounts": [{"Type": "volume", "Destination": "/data", "Source": str(tmp_path)}]}
+    result = resources.worker_ledger(item, {"WORKER_DB_PATH": "/data/worker.sqlite3"})
+    assert result["available"] is True and result["schema"] == 3
+    assert result["requests"] == {"completed": 1, "unresolved": 1, "in_progress": 1}
+    assert result["attempts"] == {"booked": 1, "held": 1, "reserved": 1}
+    assert result["reservations"] == {"booked": 1, "held": 1}
+    assert result["active_blocks"] == 1
+    assert result["events"] == {"rejection": 2, "duplicate": 1}
+
+
+def test_worker_secret_status_reports_metadata_without_content(tmp_path):
+    import resources
+
+    key = tmp_path / "openrouter_api_key"
+    key.write_text("not-a-real-secret")
+    item = {"Mounts": [{"Type": "bind", "Destination": "/run/secrets", "Source": str(tmp_path)}]}
+    env = {"WORKER_ROUTE_OPENROUTER_OR_API_KEY_FILE": "/run/secrets/openrouter_api_key"}
+    result = resources.secret_status(env, item)
+    assert result["present"] is True and result["regular"] is True
+    assert result["mode"].startswith("0o")
+    assert "not-a-real-secret" not in json.dumps(result)
+
+
+def test_export_image_returns_prepared_archive_and_labels(monkeypatch):
+    import resources
+
+    archive = b"docker-save-archive"
+    image_id = "sha256:" + "a" * 64
+
+    class Completed:
+        stdout = archive
+
+    monkeypatch.setattr(resources.subprocess, "run", lambda *args, **kwargs: Completed())
+    monkeypatch.setattr(ops, "docker", lambda *args, **kwargs: json.dumps([{
+        "Id": image_id, "Created": "2026-12-16T00:00:00Z", "Architecture": "amd64",
+        "Os": "linux", "Size": 1234,
+        "Config": {"Labels": {
+            "org.opencontainers.image.revision": "919caec",
+            "org.opencontainers.image.version": "git-919caec2b692",
+            "worker-mcp.ledger-downgrade": "3-to-2",
+            "com.docker.compose.project": "not-exposed",
+        }},
+    }]))
+    result = resources.image_export("worker-mcp", {
+        "builds": {"worker-mcp": image_id}, "services": {}})
+    assert result["image"] == image_id and result["source"] == "prepared"
+    assert base64.b64decode(result["archive_base64"]) == archive
+    assert result["archive_sha256"] == ops.digest(archive)
+    assert result["metadata"]["labels"] == {
+        "org.opencontainers.image.revision": "919caec",
+        "org.opencontainers.image.version": "git-919caec2b692",
+        "worker-mcp.ledger-downgrade": "3-to-2",
+    }
+    with pytest.raises(ops.Rejected):
+        resources.image_export("openclaw", {"builds": {}, "services": {}})
+
+
+def test_export_image_is_a_read_action_for_managed_services(system, monkeypatch):
+    monkeypatch.setattr(cli.resources, "image_export", lambda service, status: {"service": service})
+    assert control.run("export-image", ops.encode({"service": "worker-mcp"})) == {"service": "worker-mcp"}
+    with pytest.raises(ops.Rejected):
+        control.run("export-image", ops.encode({"service": "openclaw"}))
+    assert control.decode_request("read", ops.encode({"action": "export-image", "service": "worker-mcp"}))
 
 
 def test_private_profiles_and_reuse(system):

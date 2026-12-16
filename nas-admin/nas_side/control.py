@@ -184,6 +184,10 @@ def run(action, raw):
         result = status
         if action == "discover":
             result = resources.discover()
+        elif action == "export-image":
+            service = json.loads(raw)["service"]
+            ops.require(service in ("worker-mcp", "ck-mcp"), "unknown service")
+            result = resources.image_export(service, status)
         elif action != "status":
             service = json.loads(raw)["service"]
             ops.require(service in ops.SERVICES, "unknown service")

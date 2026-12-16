@@ -23,6 +23,7 @@ In der Tabelle bezeichnet `nas` den Aufruf `python <CK-Checkout>/nas-admin/local
 | `nas install --approved <Paket-Hash>` | Einmaliger privilegierter Bootstrap. Erfordert eigene ausdrückliche Freigabe. |
 | `nas status` | Dienst- und Image-IDs, Health, letzte Probe-Exitcodes, Restarts, OOM, Vorgänger, offene Operation, vorbereitete Images, letzte erfolgreiche Aktion und Plattformprüfung. |
 | `nas diagnose <Dienst>` | Rechte und Mount-Ziele, Netzwerke, Portexposition, Ressourcen, Compose-Version, Logmuster, CK-OAuth- oder Worker-Modellprüfung. |
+| `nas export-image <Dienst> --target <Pfad>` | Exportiert das vorbereitete (sonst das laufende) Image eines verwalteten Dienstes als Docker-Archiv auf den lokalen Aufruferpfad; liefert Image-ID, OCI-/Downgrade-Labels und SHA-256. Für ungefilterten Scan/SBOM und Label-Nachweis; keine Änderung am NAS-Zustand. |
 | `nas backups <Dienst>`, `nas profiles <Dienst>`, `nas discover` | Verifizierte Sicherungen, versionierte Verwaltungskonfigurationen oder aufnahmefähige Container. |
 | `nas plan <Aktion> <Dienst> [--target <Ziel>]` | Erzeugt den Vorschlag aus dem aktuellen Zustand. Der Plan kann fachlich noch an späteren Vorbedingungen scheitern. |
 | `nas apply <Aktion> <Dienst> [--target <Ziel>] --approved <Plan-Hash>` | Wiederholt die lesende Prüfung und sendet den ausdrücklich genehmigten Auftrag einmal. |
@@ -61,7 +62,11 @@ Beispiel für ein CK-Profil:
 }
 ```
 
-Der Dienstbereich umfasst die im [Ressourcenmodul](../nas-admin/nas_side/resources.py) definierten Werte, CPU-Gewicht und RAM-Limit in Bytes. Für Worker ist zusätzlich die lokale Modell-ID zulässig. Vor dem Wechsel gleicht der Agent das Modell mit dem konfigurierten LAN-Katalog ab. Die Prüfung löst keine Inferenz aus. Freie Shell-Kommandos, Interpreter, Docker-Argumente, vollständige Compose-Dateien, zusätzliche Ports, Host-Mounts, Secret-Inhalte, fremde Pfade und Rechteänderungen an Anwendungsdateien sind ausgeschlossen. Profilversionen liegen root-privat. Eine spätere Neuerstellung über die DSM-Oberfläche oder die alten Compose-Dateien kann die Änderungen verlieren und erfordert einen erneuten Abgleich.
+Der Dienstbereich umfasst die im [Ressourcenmodul](../nas-admin/nas_side/resources.py) definierten Werte, CPU-Gewicht und RAM-Limit in Bytes. Für Worker ist zusätzlich die lokale Modell-ID und die Route-Konfiguration des MVP zulässig: `WORKER_ROUTES` (nur `qwen`, `glm`, `openrouter`), die zugehörigen `WORKER_ROUTE_<NAME>_*`-Werte, `WORKER_REQUEST_LIMIT_USD`, `WORKER_MONTH_LIMIT_USD`, `WORKER_CONFIG_FILE` und das Leeren von `WORKER_PROFILE_QUALITY` für den Routenmodus. `WORKER_ROUTE_*_OR_API_KEY_FILE` akzeptiert nur Pfade unter `/run/secrets` oder `/run/secrets.shared`; Secret-Inhalte werden nie als Umgebungsvariable angenommen. Vor dem Wechsel gleicht der Agent die enabled lokalen Routen mit dem konfigurierten LAN-Katalog ab. Die Prüfung löst keine Inferenz aus. Freie Shell-Kommandos, Interpreter, Docker-Argumente, vollständige Compose-Dateien, zusätzliche Ports, Host-Mounts, Secret-Inhalte, fremde Pfade und Rechteänderungen an Anwendungsdateien sind ausgeschlossen. Profilversionen liegen root-privat. Eine spätere Neuerstellung über die DSM-Oberfläche oder die alten Compose-Dateien kann die Änderungen verlieren und erfordert einen erneuten Abgleich.
+
+`nas diagnose worker-mcp` meldet im Routenmodus die nicht-geheime Routenzusammenfassung (`configuration`), den Metadatenstatus der OpenRouter-Key-Datei (`openrouter_key`, ohne Inhalt) und die aggregierten Ledger-Zustände (`ledger`: Schema, Requests/Attempts/Reservierungen nach Status, aktive Route-Blocks und Event-Zähler). Damit lassen sich offene `held`/`unresolved`-Zustände vor und nach einem Wechsel prüfen, ohne die SQLite-Datei zu verändern.
+
+`nas export-image` ist auf `worker-mcp` und `ck-mcp` begrenzt, bevorzugt das in `status.builds` vorbereitete Image und prüft die Archivintegrität lokal. Das Archiv wird nur temporär für den Scan/SBOM benötigt und danach gelöscht; es enthält keine Secrets, aber den vollständigen Anwendungs-Image-Inhalt.
 
 ## Einmalige Installation und Abnahme
 

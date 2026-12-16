@@ -75,8 +75,9 @@ def invoke(settings, action, data=b""):
     command = "/usr/bin/sudo -k -n -- /usr/local/lib/nas-ops/" + role
     data = ops.encode(dict(json.loads(data or b"{}"), action=action))
     ops.require(len(data) <= ops.MAX_REQUEST, "oversize request")
+    timeout = 900 if action == "export-image" else (150 if role == "read" else 7200)
     result = subprocess.run(ssh(settings, command), input=data, stdout=subprocess.PIPE,
-                            timeout=150 if role == "read" else 7200)
+                            timeout=timeout)
     if result.returncode:
         raise RuntimeError("NAS call failed. Check status before any further action. " +
                            (json.loads(result.stdout).get("error", "") if result.stdout else ""))
@@ -299,6 +300,18 @@ def main():
             return update_manifest(settings, data)
         ops.require(args.approved == ops.digest(data), "review and approve update digest first")
         return update(settings, data)
+    if args.command == "export-image":
+        ops.require(args.action and not args.service and args.target,
+                    "provide service and local target")
+        ops.require(args.action in ("worker-mcp", "ck-mcp"), "unsupported service")
+        result = invoke(settings, "export-image", ops.encode({"service": args.action}))
+        archive = base64.b64decode(result.pop("archive_base64"), validate=True)
+        ops.require(ops.digest(archive) == result.get("archive_sha256") and
+                    len(archive) == result.get("archive_bytes"), "image archive integrity")
+        target = Path(args.target)
+        target.write_bytes(archive)
+        result["archive_path"] = str(target)
+        return result
     if args.command in ("status", "discover"):
         return invoke(settings, args.command)
     if args.command in resources.READS:

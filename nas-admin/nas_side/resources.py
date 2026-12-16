@@ -1,4 +1,5 @@
 """Resource policies shared by the read and change entry points."""
+import base64
 from collections import Counter
 import hashlib
 import http.client
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import tarfile
@@ -22,7 +24,26 @@ LIMITS = {
                    "WORKER_DEFAULT_TIMEOUT_MS": 210000, "WORKER_MAX_TIMEOUT_MS": 210000,
                    "WORKER_LOCAL_CALL_TIMEOUT_MS": 210000},
 }
-READS = ("status", "diagnose", "backups", "profiles", "discover")
+# Worker route configuration for the approved MVP providers. Every accepted
+# value is bound by the plan hash; no secret value is accepted here.
+WORKER_ROUTE_NAMES = ("qwen", "glm", "openrouter")
+WORKER_ROUTE_KINDS = {"qwen": "local", "glm": "local", "openrouter": "openrouter"}
+WORKER_ROUTE_COMMON = {"KIND", "ENABLED", "POOL", "PRIORITY", "COST_RANK", "QUALITY"}
+WORKER_LOCAL_KEYS = WORKER_ROUTE_COMMON | {
+    "BASE_URL", "MODEL", "CONTEXT_TOKENS", "MAX_OUTPUT_TOKENS", "CALL_TIMEOUT_MS",
+    "DIAL_TIMEOUT_MS", "STOP_SEMANTICS", "REASONING_EFFORT", "ALLOWED_REASONING_EFFORTS",
+}
+WORKER_OPENROUTER_KEYS = WORKER_ROUTE_COMMON | {
+    "OR_BASE_URL", "OR_API_KEY_FILE", "OR_MODEL", "OR_SUBPROVIDER",
+    "OR_PRICE_INPUT_NANO_PER_MTOK", "OR_PRICE_OUTPUT_NANO_PER_MTOK", "OR_PRICE_REQUEST_NANO",
+    "OR_INPUT_OVERHEAD_TOKENS", "OR_CONTEXT_TOKENS", "OR_MAX_OUTPUT_TOKENS",
+    "OR_CALL_TIMEOUT_MS", "OR_VERIFY_SUBPROVIDER", "OR_ALLOW_INSECURE",
+}
+MODEL_ID = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?")
+USD_LIMIT = re.compile(r"(?:0|[1-9][0-9]{0,6})(?:\.[0-9]{1,12})?")
+SECRET_PATH = re.compile(r"/run/secrets(?:\.shared)?/[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+CONFIG_FILE_PATH = re.compile(r"/data/[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+READS = ("status", "diagnose", "backups", "profiles", "discover", "export-image")
 CHANGES = ("build", "deploy", "promote", "configure", "start", "stop", "restart",
            "backup", "restore", "rollback", "recover", "requalify", "enroll",
            "save-profile", "repair-permissions", "reconnect")
@@ -87,10 +108,12 @@ def environment(item):
     return dict(value.split("=", 1) for value in item["Config"]["Env"] if "=" in value)
 
 
-def model_probe(env):
-    """Query only the configured LAN model catalog. No redirect, credentials or inference."""
+def _catalog_probe(base_url, model):
+    """Query one configured LAN model catalog without redirect, credentials or inference."""
     try:
-        url = urlsplit(env["WORKER_LOCAL_BASE_URL"])
+        url = urlsplit(base_url)
+        if url.username or url.password or url.query or url.fragment:
+            return "unsupported"
         address = ipaddress.IPv4Address(url.hostname)
         if not (url.scheme == "http" and url.path.rstrip("/") == "/v1" and
                 any(address in ipaddress.ip_network(cidr) for cidr in
@@ -106,10 +129,297 @@ def model_probe(env):
         finally:
             conn.close()
         models = catalog.get("data") or catalog.get("models") or []
-        return "available" if any(m.get("id") == env["WORKER_LOCAL_MODEL"]
+        return "available" if any(m.get("id") == model
                                   for m in models) else "missing"
     except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
         return "unavailable"
+
+
+def _route_names(env):
+    raw = env.get("WORKER_ROUTES", "").strip()
+    return [part.strip().lower() for part in raw.split(",") if part.strip()] if raw else []
+
+
+def _enabled(value, default=True):
+    raw = str(value).strip().lower()
+    if raw == "":
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+def model_statuses(env):
+    """Probe all enabled local routes of a worker in routes mode."""
+    names = _route_names(env)
+    if not names:
+        return None
+    statuses = {}
+    for name in names:
+        prefix = "WORKER_ROUTE_" + name.upper().replace("-", "_").replace(".", "_") + "_"
+        if env.get(prefix + "KIND", "local").strip().lower() != "local":
+            continue
+        if not _enabled(env.get(prefix + "ENABLED", "true")):
+            continue
+        statuses[name] = _catalog_probe(env.get(prefix + "BASE_URL", ""),
+                                        env.get(prefix + "MODEL", ""))
+    return statuses
+
+
+def model_probe(env):
+    """Query only the configured LAN model catalogs. No redirect, credentials or inference."""
+    statuses = model_statuses(env)
+    if statuses is not None:
+        if any(result == "available" for result in statuses.values()):
+            return "available"
+        return next(iter(statuses.values()), "unavailable")
+    return _catalog_probe(env.get("WORKER_LOCAL_BASE_URL", ""),
+                          env.get("WORKER_LOCAL_MODEL", ""))
+
+
+def _validate_worker_setting(key, value):
+    """Accept only the bounded route settings required by the MVP deployment."""
+    def bad():
+        raise ops.Rejected("unsupported setting")
+    if type(value) is not str:
+        bad()
+    if key == "WORKER_ROUTES":
+        names = [part.strip().lower() for part in value.split(",") if part.strip()]
+        if not names or len(set(names)) != len(names) or any(n not in WORKER_ROUTE_NAMES for n in names):
+            bad()
+        return
+    if key == "WORKER_CONFIG_FILE":
+        if not CONFIG_FILE_PATH.fullmatch(value):
+            bad()
+        return
+    if key == "WORKER_PROFILE_QUALITY":
+        # Route mode rejects a non-empty profile quality; clearing it is the
+        # only value accepted here.
+        if value != "":
+            bad()
+        return
+    if key in ("WORKER_REQUEST_LIMIT_USD", "WORKER_MONTH_LIMIT_USD"):
+        if not USD_LIMIT.fullmatch(value) or not 0 < float(value) <= 1000:
+            bad()
+        return
+    match = re.fullmatch(r"WORKER_ROUTE_(QWEN|GLM|OPENROUTER)_(.+)", key)
+    if not match:
+        bad()
+    name, setting = match.groups()
+    route = name.lower()
+    allowed = WORKER_OPENROUTER_KEYS if route == "openrouter" else WORKER_LOCAL_KEYS
+    if setting not in allowed:
+        bad()
+    if setting == "KIND":
+        if value != WORKER_ROUTE_KINDS[route]:
+            bad()
+        return
+    if setting in ("ENABLED", "POOL", "OR_VERIFY_SUBPROVIDER"):
+        if value not in ("true", "false"):
+            bad()
+        return
+    if setting in ("PRIORITY", "COST_RANK"):
+        if not re.fullmatch(r"(?:0|[1-9][0-9]{0,3})", value) or int(value) > 1000:
+            bad()
+        return
+    if setting == "QUALITY":
+        if value not in ("low", "standard", "high"):
+            bad()
+        return
+    if setting in ("MODEL", "OR_MODEL"):
+        if not MODEL_ID.fullmatch(value):
+            bad()
+        return
+    if setting == "OR_ALLOW_INSECURE":
+        if value != "false":
+            bad()
+        return
+    if setting == "OR_SUBPROVIDER":
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}", value):
+            bad()
+        return
+    if setting == "OR_API_KEY_FILE":
+        if not SECRET_PATH.fullmatch(value):
+            bad()
+        return
+    if setting == "OR_BASE_URL":
+        if value != "https://openrouter.ai/api/v1":
+            bad()
+        return
+    if setting == "BASE_URL":
+        try:
+            url = urlsplit(value)
+            address = ipaddress.IPv4Address(url.hostname)
+            if (url.scheme != "http" or url.username or url.password or url.query or
+                    url.fragment or url.path.rstrip("/") != "/v1" or
+                    not any(address in ipaddress.ip_network(cidr) for cidr in
+                            ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))):
+                bad()
+        except (ValueError, TypeError, AttributeError):
+            bad()
+        return
+    if setting in ("CONTEXT_TOKENS", "OR_CONTEXT_TOKENS"):
+        if not re.fullmatch(r"[1-9][0-9]{0,6}", value) or not 1 <= int(value) <= 2000000:
+            bad()
+        return
+    if setting in ("MAX_OUTPUT_TOKENS", "OR_MAX_OUTPUT_TOKENS"):
+        if not re.fullmatch(r"[1-9][0-9]{0,5}", value) or not 1 <= int(value) <= 16384:
+            bad()
+        return
+    if setting in ("CALL_TIMEOUT_MS", "DIAL_TIMEOUT_MS", "OR_CALL_TIMEOUT_MS"):
+        if not re.fullmatch(r"[1-9][0-9]{0,5}", value) or not 1 <= int(value) <= 210000:
+            bad()
+        return
+    if setting == "STOP_SEMANTICS":
+        if value not in ("distinct", "ambiguous"):
+            bad()
+        return
+    if setting == "REASONING_EFFORT":
+        if value not in ("none", "minimal", "low", "medium", "high", "max"):
+            bad()
+        return
+    if setting == "ALLOWED_REASONING_EFFORTS":
+        if not value or any(level.strip() not in ("none", "minimal", "low", "medium", "high", "max")
+                            for level in value.split(",")):
+            bad()
+        return
+    if setting in ("OR_PRICE_INPUT_NANO_PER_MTOK", "OR_PRICE_OUTPUT_NANO_PER_MTOK"):
+        if not re.fullmatch(r"[1-9][0-9]{0,11}", value) or not 1 <= int(value) <= 100000000000:
+            bad()
+        return
+    if setting == "OR_PRICE_REQUEST_NANO":
+        if not re.fullmatch(r"(?:0|[1-9][0-9]{0,11})", value) or int(value) > 100000000000:
+            bad()
+        return
+    if setting == "OR_INPUT_OVERHEAD_TOKENS":
+        if not re.fullmatch(r"[1-9][0-9]{0,3}", value) or not 64 <= int(value) <= 4096:
+            bad()
+        return
+    bad()
+
+
+def worker_configuration(env):
+    """Return a non-secret summary of the configured worker routes and budgets."""
+    routes = []
+    for name in _route_names(env):
+        prefix = "WORKER_ROUTE_" + name.upper() + "_"
+        routes.append({
+            "name": name,
+            "kind": env.get(prefix + "KIND", "local"),
+            "enabled": _enabled(env.get(prefix + "ENABLED", "true")),
+            "pool": _enabled(env.get(prefix + "POOL", "true")),
+            "priority": env.get(prefix + "PRIORITY"),
+            "model": env.get(prefix + "MODEL") or env.get(prefix + "OR_MODEL"),
+        })
+    budgets = {key: env.get(key) for key in ("WORKER_REQUEST_LIMIT_USD", "WORKER_MONTH_LIMIT_USD")
+               if env.get(key)}
+    legacy_local = {key: env.get("WORKER_LOCAL_" + key) for key in (
+        "BASE_URL", "MODEL", "CONTEXT_TOKENS", "MAX_OUTPUT_TOKENS", "CALL_TIMEOUT_MS",
+        "DIAL_TIMEOUT_MS", "STOP_SEMANTICS", "REASONING_EFFORT", "ALLOWED_REASONING_EFFORTS",
+        "ALLOWED_NETS") if env.get("WORKER_LOCAL_" + key)}
+    return {"mode": "routes" if routes else "single", "routes": routes, "budgets": budgets,
+            "config_file": env.get("WORKER_CONFIG_FILE") or None,
+            "profile_quality": env.get("WORKER_PROFILE_QUALITY") or None,
+            "legacy_provider": env.get("WORKER_PROVIDER") or None,
+            "legacy_local": legacy_local}
+
+
+def secret_status(env, item):
+    """Report metadata of the OpenRouter key file without reading its content."""
+    path = env.get("WORKER_ROUTE_OPENROUTER_OR_API_KEY_FILE") or env.get("WORKER_OR_API_KEY_FILE")
+    if not path:
+        return None
+    result = {"file": path, "present": False}
+    if not SECRET_PATH.fullmatch(path):
+        return result
+    mount = next((m for m in item.get("Mounts") or []
+                  if m.get("Destination") and path.startswith(m["Destination"].rstrip("/") + "/")), None)
+    if not mount or not mount.get("Source"):
+        return result
+    relative = path[len(mount["Destination"].rstrip("/")) + 1:]
+    target = Path(mount["Source"]) / relative
+    try:
+        info = target.lstat()
+    except OSError:
+        return result
+    result.update(present=True, regular=stat.S_ISREG(info.st_mode),
+                  uid=info.st_uid, gid=info.st_gid, mode=oct(stat.S_IMODE(info.st_mode)))
+    return result
+
+
+def worker_ledger(item, env):
+    """Return only aggregate ledger state for preflight and rollback checks."""
+    try:
+        raw = env.get("WORKER_DB_PATH", "/data/worker.sqlite3").strip()
+        if not raw.startswith("/data/"):
+            return {"available": False}
+        relative = raw[len("/data/"):]
+        if not relative or ".." in Path(relative).parts:
+            return {"available": False}
+        mount = next((m for m in item.get("Mounts") or []
+                      if m.get("Destination") == "/data" and m.get("Source")), None)
+        if not mount:
+            return {"available": False}
+        target = Path(mount["Source"]) / relative
+        if target.is_symlink() or not target.is_file():
+            return {"available": False}
+        conn = sqlite3.connect("file:" + target.as_posix() + "?mode=ro", uri=True, timeout=2)
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if not {"requests", "attempts", "reservations"} <= tables:
+                return {"available": False}
+            result = {"available": True}
+            if "schema_version" in tables:
+                result["schema"] = conn.execute(
+                    "SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()[0]
+            for table, column, label in (("requests", "status", "requests"),
+                                         ("attempts", "state", "attempts"),
+                                         ("reservations", "state", "reservations")):
+                result[label] = {str(state): int(count) for state, count in conn.execute(
+                    "SELECT %s, COUNT(*) FROM %s GROUP BY %s" % (column, table, column))}
+            if "route_blocks" in tables:
+                result["active_blocks"] = int(conn.execute(
+                    "SELECT COUNT(*) FROM route_blocks WHERE active = 1").fetchone()[0])
+            if "events" in tables:
+                result["events"] = {str(kind): int(count) for kind, count in conn.execute(
+                    "SELECT kind, COUNT(*) FROM events GROUP BY kind")}
+            return result
+        finally:
+            conn.close()
+    except (OSError, ValueError, sqlite3.Error):
+        return {"available": False}
+
+
+def image_export(service, status):
+    """Export the prepared (or current) managed image for local scan/SBOM and label proof."""
+    ops.require(service in ("worker-mcp", "ck-mcp"), "unsupported service")
+    prepared = (status.get("builds") or {}).get(service)
+    current = ((status.get("services") or {}).get(service) or {}).get("current") or {}
+    image = prepared or current.get("image")
+    ops.require(isinstance(image, str) and ops.DIGEST.fullmatch(image), "no prepared image")
+    archive = subprocess.run([ops.DOCKER, "save", image], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, check=True, timeout=600).stdout
+    ops.require(archive, "empty image archive")
+    metadata = json.loads(ops.docker("image", "inspect", image))[0]
+    labels = metadata.get("Config", {}).get("Labels") or {}
+    return {
+        "service": service,
+        "image": image,
+        "source": "prepared" if prepared else "current",
+        "archive_sha256": ops.digest(archive),
+        "archive_bytes": len(archive),
+        "metadata": {
+            "id": metadata.get("Id"),
+            "created": metadata.get("Created"),
+            "architecture": metadata.get("Architecture"),
+            "os": metadata.get("Os"),
+            "size": metadata.get("Size"),
+            "labels": {key: value for key, value in labels.items()
+                       if key.startswith("org.opencontainers.image.") or
+                       key == "worker-mcp.ledger-downgrade"},
+        },
+        "archive_base64": base64.b64encode(archive).decode(),
+    }
 
 
 def ck_probe():
@@ -171,7 +481,16 @@ def diagnose(service, item):
         "logs": log_summary(logs.stdout) if not logs.returncode else "unavailable",
     }
     if service == "worker-mcp":
-        details["model"] = model_probe(env)
+        statuses = model_statuses(env)
+        if statuses is None:
+            details["model"] = model_probe(env)
+        else:
+            details["local_models"] = statuses
+            details["model"] = ("available" if any(result == "available" for result in statuses.values())
+                                else next(iter(statuses.values()), "unavailable"))
+        details["configuration"] = worker_configuration(env)
+        details["openrouter_key"] = secret_status(env, item)
+        details["ledger"] = worker_ledger(item, env)
     if service == "ck-mcp":
         details["oauth_status"] = ck_probe()
     return details
@@ -183,6 +502,14 @@ def validate_overlay(service, changes):
     patch = changes.get("environment", {})
     ops.require(isinstance(patch, dict), "invalid environment")
     for key, value in patch.items():
+        if service == "worker-mcp" and key.startswith(("WORKER_ROUTE_", "WORKER_ROUTES")):
+            _validate_worker_setting(key, value)
+            continue
+        if service == "worker-mcp" and key in (
+                "WORKER_REQUEST_LIMIT_USD", "WORKER_MONTH_LIMIT_USD", "WORKER_CONFIG_FILE",
+                "WORKER_PROFILE_QUALITY"):
+            _validate_worker_setting(key, value)
+            continue
         if service == "worker-mcp" and key == "WORKER_LOCAL_MODEL":
             ops.require(isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,126}", value),
                         "invalid model identifier")
