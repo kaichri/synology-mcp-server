@@ -240,11 +240,11 @@ python -m pytest -q tests/test_worker_gateway.py -k lan
 
 The listener boundary is covered by that file: hidden on the LAN listener, refused there on a direct call, visible externally with the `mcp:write` scheme, and refused for a read-only token. On a running deployment the same checks are acceptance rows of the Worker MCP deployment runbook.
 
-For rollback from Worker MCP v0.0.5, restore the pinned CK predecessor Compose file and start its retained image. The installed CK predecessor already uses `ck-worker-internal` and its dedicated Worker token. Keep the network, OAuth volume and externally managed configuration in place.
+For rollback from Worker MCP v0.0.6, restore the pinned CK predecessor Compose file and start its retained image. The installed CK predecessor already uses `ck-worker-internal` and its dedicated Worker token. Keep the network, OAuth volume and externally managed configuration in place.
 
 An implicit replay keeps its pre-upgrade order identity. If its negotiated budget or timeout has changed, Worker MCP rejects the mismatch without inference. Repeat the original explicit values with the original caller identity and request ID to replay the booked order. Use a new request ID only for a new authorized order.
 
-The earlier joint upgrade passed health checks, restore rehearsals and client acceptance. Keep the exact image IDs, backup references and rollback order in private operator records.
+The v0.0.6 joint deployment (16.12.2026) runs CK `d455e6d` and Worker MCP `919caec`; OpenRouter is active with a fixed model pin, while Qoder and administrative ChatGPT control remain disabled. The NAS administration update `b08c5579…` adds Worker route configuration, diagnostics and a read-only image export for scanning. Keep the exact image IDs, backup references and rollback order in private operator records.
 
 Set budgets explicitly for managed clients — 2000 output tokens and a 30-second order timeout is the current conservative operating profile — instead of omitting them. Omitted values follow worker discovery (8192 by default), and an implicit replay that meets a changed effective budget is rejected before inference. Explicit values keep order identity, cost ceiling and legacy replay identity predictable. Launchers, build evidence and the rollback runbook live in the operator's private deployment archive outside both repositories and outside any temporary working directory; its location is recorded in the Worker MCP operations documentation (`DEPLOYMENT.md`).
 
