@@ -706,8 +706,9 @@ def test_existing_family_deadline_is_not_extended(apps):
     ("mcp:read mcp:write", True, "mcp:read mcp:write offline_access"),
     ("mcp:read mcp:write offline_access", False, "mcp:read mcp:write"),
 ])
-def test_offline_checkbox_final_scope_and_binding(apps, requested, checked, expected):
+def test_offline_checkbox_final_scope_and_binding(apps, monkeypatch, requested, checked, expected):
     _, public, oauth = apps
+    advance_oauth_clock(monkeypatch, 1800000000)
     response = public.get("/oauth/authorize", params=auth_params(scope=requested))
     assert response.status_code == 200
     assert 'type="checkbox" name="offline_access" value="1" checked' in response.text

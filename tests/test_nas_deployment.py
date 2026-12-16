@@ -678,9 +678,12 @@ def test_role_boundary(role, action):
         control.decode_request(role, ops.encode({"action": action}))
 
 
-def test_actual_cli_packet_round_trip(system, monkeypatch):
+def test_actual_cli_packet_round_trip(system, monkeypatch, tmp_path):
+    for name in cli.LAUNCHERS:
+        (tmp_path / name).write_bytes(b"synthetic launcher")
+        monkeypatch.setitem(cli.LAUNCHERS, name, ops.digest(b"synthetic launcher"))
     settings = dict(SSH_KEY="existing", NAS_HOST="example", ADMIN_USER="operator",
-                    KNOWN_HOSTS="pinned", NAS_PORT="22")
+                    KNOWN_HOSTS="pinned", NAS_PORT="22", LAUNCHERS=str(tmp_path))
     monkeypatch.setattr(cli, "config", lambda: settings)
     actions = []
     def run(argv, **kwargs):

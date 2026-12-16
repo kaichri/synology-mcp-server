@@ -3,6 +3,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -65,6 +66,15 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "write_selftest", lambda user: None)
     monkeypatch.setattr(update, "prepare_environment", lambda: None)
     monkeypatch.setenv("SUDO_USER", "operator")
+    real_lstat = Path.lstat
+    def root_owned_lstat(path):
+        info = real_lstat(path)
+        if path.parent == base:
+            fields = list(info)
+            fields[4] = 0
+            return os.stat_result(fields)
+        return info
+    monkeypatch.setattr(Path, "lstat", root_owned_lstat)
     new_hashes = {name: digest(value) for name, value in new.items()}
     payload = {
         "files": {name: base64.b64encode(value).decode() for name, value in new.items()},
