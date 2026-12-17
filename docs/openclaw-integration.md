@@ -155,11 +155,17 @@ additional token-gated endpoint on the existing LAN listener at `/openclaw/mcp`
 OpenClaw search client token and restricts tools server-side to `web_search` and
 `web_fetch`; `/mcp` and all existing OAuth/legacy behavior remain unchanged.
 `web_search` keeps its text default and adds an optional `structured: true`
-mode used by the adapter. The adapter reads the auto-provisioned
+mode used by the adapter, plus optional Direct-Exa-only `freshness`,
+`date_after`/`date_before` and `domain_filter` arguments. Filtered requests
+never fall back to Remote Exa and never silently ignore filters. The adapter reads the auto-provisioned
 `.openclaw-search-token` from the existing job-configs mount, so no new mount,
 Compose service or WAN port is required. The one-time plugin installation uses
 the official Gateway `plugins.install` path with a temporary, subsequently
 removed device pairing; normal operation requires no paired device.
+The token file is `0644` inside the `0700` workspace because CK MCP runs as
+`10001:10001` and OpenClaw as `1000:1000`; `0600` would break the plugin.
+See the provider document for the UID/GID analysis and the prepared (not yet
+executed) Docker-secret migration.
 
 ### Remaining Optional Improvements (Not Yet Implemented)
 

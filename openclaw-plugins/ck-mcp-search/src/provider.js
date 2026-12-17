@@ -63,12 +63,72 @@ const SEARCH_PARAMETERS = {
       maximum: 10,
       description: "Number of sources to return (1-10, default 5).",
     },
+    freshness: {
+      type: "string",
+      enum: ["day", "week", "month", "year"],
+      description: "Optional recency filter; applied only when Direct Exa is available.",
+    },
+    date_after: {
+      type: "string",
+      description: "Optional YYYY-MM-DD lower publication-date bound.",
+    },
+    date_before: {
+      type: "string",
+      description: "Optional YYYY-MM-DD upper publication-date bound.",
+    },
+    domain_filter: {
+      type: "array",
+      items: { type: "string" },
+      maxItems: 20,
+      description: "Optional include-domains filter (hostnames, paths or *.wildcards).",
+    },
   },
   required: ["query"],
   additionalProperties: false,
 };
 
-const SUPPORTED_ARGS = new Set(["query", "count"]);
+const SUPPORTED_ARGS = new Set([
+  "query",
+  "count",
+  "freshness",
+  "date_after",
+  "date_before",
+  "domain_filter",
+]);
+
+function resolveFilters(args) {
+  const filters = {};
+  for (const key of ["freshness", "date_after", "date_before"]) {
+    const value = args?.[key];
+    if (value === undefined || value === null || value === "") {
+      continue;
+    }
+    if (typeof value !== "string") {
+      throw new CkMcpError("invalid_filters", `${key} must be a string.`);
+    }
+    const trimmed = value.trim();
+    if (trimmed) {
+      filters[key] = trimmed;
+    }
+  }
+  const rawDomains = args?.domain_filter;
+  if (rawDomains !== undefined && rawDomains !== null) {
+    if (!Array.isArray(rawDomains) || rawDomains.some((value) => typeof value !== "string")) {
+      throw new CkMcpError("invalid_filters", "domain_filter must be an array of strings.");
+    }
+    const domains = rawDomains.map((value) => value.trim()).filter(Boolean);
+    if (domains.length !== rawDomains.length) {
+      throw new CkMcpError("invalid_filters", "domain_filter entries must not be empty.");
+    }
+    if (domains.length > 20) {
+      throw new CkMcpError("invalid_filters", "domain_filter supports at most 20 entries.");
+    }
+    if (domains.length > 0) {
+      filters.domain_filter = domains;
+    }
+  }
+  return filters;
+}
 
 function unsupportedArgs(args) {
   return Object.entries(args ?? {})
@@ -128,12 +188,13 @@ export function createCkMcpSearchProvider() {
         try {
           const query = resolveQuery(args);
           const count = resolveCount(args, ctx?.searchConfig);
+          const filters = resolveFilters(args);
           const unsupported = unsupportedArgs(args);
           if (unsupported.length > 0) {
             return {
               error: "unsupported_filters",
               message:
-                "CK MCP web_search currently supports only query and count. " +
+                "CK MCP web_search supports query, count, freshness, date_after, date_before and domain_filter. " +
                 `Retry without: ${unsupported.join(", ")}.`,
             };
           }
@@ -152,11 +213,12 @@ export function createCkMcpSearchProvider() {
             token,
             query,
             count,
+            filters,
             callerSignal: signal,
             timeoutMs,
             assertCurrent: executionContext?.assertCurrent,
           });
-          return mapSearchResults(payload, query, Date.now() - started);
+          return mapSearchResults(payload, query, Date.now() - started, filters);
         } catch (error) {
           if (signal?.aborted) {
             throw signal.reason instanceof Error ? signal.reason : new Error("Aborted");

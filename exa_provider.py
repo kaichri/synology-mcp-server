@@ -164,6 +164,9 @@ class SearchRequest:
     query: str
     num_results: int = 5
     objective: str = OBJECTIVE
+    start_published_date: str | None = None
+    end_published_date: str | None = None
+    include_domains: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not isinstance(self.query, str) or not self.query.strip() or len(self.query) > 4096:
@@ -171,6 +174,20 @@ class SearchRequest:
         if not self.objective.strip() or len(self.objective) > 4096:
             raise ExaError("EXA_INVALID_REQUEST", reason="invalid_objective")
         object.__setattr__(self, "num_results", max(1, min(self.num_results, MAX_RESULTS)))
+        for name in ("start_published_date", "end_published_date"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > 64):
+                raise ExaError("EXA_INVALID_REQUEST", reason="invalid_date_filter")
+        if self.include_domains:
+            if (not isinstance(self.include_domains, (list, tuple))
+                    or not 1 <= len(self.include_domains) <= 20
+                    or any(not isinstance(domain, str) or not domain.strip() or len(domain) > 512
+                           for domain in self.include_domains)):
+                raise ExaError("EXA_INVALID_REQUEST", reason="invalid_domain_filter")
+
+    @property
+    def has_filters(self) -> bool:
+        return bool(self.start_published_date or self.end_published_date or self.include_domains)
 
 
 def checked_urls(urls):
@@ -296,6 +313,12 @@ class DirectExaApiProvider:
         payload = {"query": request.query, "objective": request.objective,
                    "numResults": request.num_results, "type": "deep" if deep else "auto",
                    "contents": {"highlights": {"maxCharacters": 1500}}}
+        if request.start_published_date:
+            payload["startPublishedDate"] = request.start_published_date
+        if request.end_published_date:
+            payload["endPublishedDate"] = request.end_published_date
+        if request.include_domains:
+            payload["includeDomains"] = list(request.include_domains)
         if deep:
             payload["outputSchema"] = {"type": "text", "description": "Concise evidence-based answer with source citations."}
         data = await self._post("search", payload, DEEP_SECONDS if deep else REQUEST_SECONDS)
@@ -406,6 +429,8 @@ class RemoteExaMcpProvider:
     async def search(self, request, *, deep=False):
         if deep:
             raise ExaError("EXA_UNAVAILABLE", reason="remote_deep_not_supported")
+        if request.has_filters:
+            raise ExaError("EXA_INVALID_REQUEST", reason="filters_require_direct")
         raw = await self._call("web_search_exa", {"query": request.query,
                                "numResults": request.num_results, "objective": request.objective})
         items, parsed = parse_remote(raw)
@@ -478,6 +503,7 @@ class ExaRouter:
 
     async def _run(self, method, argument, **kwargs):
         fallbacks = []
+        filtered = bool(getattr(argument, "has_filters", False))
         if self.config.mode != "remote_mcp" and (self.config.key or self.config.mode == "direct"):
             try:
                 self.circuit.check()
@@ -486,6 +512,11 @@ class ExaRouter:
             except Exception as failure:
                 error = exception_error(failure)
                 self.circuit.record(error, self.config)
+                if filtered:
+                    if self.config.mode == "auto":
+                        error.attempts = fallbacks + [{"provider": "exa_remote_mcp",
+                                                       "reason": "filters_require_direct"}]
+                    raise error from None
                 if self.config.mode == "direct" or error.code not in RETRYABLE or kwargs.get("deep"):
                     raise error from None
                 fallbacks.append({"provider": "exa_direct", **error.as_dict()})
@@ -512,6 +543,8 @@ class ExaRouter:
                 return result
         if method == "contents":
             return await self._remote_fetch(argument, fallbacks)
+        if filtered:
+            raise ExaError("EXA_INVALID_REQUEST", reason="filters_require_direct")
         try:
             result = await self.remote.search(argument, **kwargs)
         except ExaError as error:

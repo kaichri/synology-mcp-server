@@ -237,6 +237,7 @@ async function performSearch({
   token,
   query,
   count,
+  filters,
   callerSignal,
   timeoutMs,
   maxResponseBytes,
@@ -292,7 +293,7 @@ async function performSearch({
       params: {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: "openclaw-ck-mcp-search", version: "0.1.0" },
+        clientInfo: { name: "openclaw-ck-mcp-search", version: "0.2.0" },
       },
     });
     if (!initializeResponse.ok) {
@@ -341,7 +342,7 @@ async function performSearch({
         method: "tools/call",
         params: {
           name: "web_search",
-          arguments: { query, num_results: count, structured: true },
+          arguments: { query, num_results: count, structured: true, ...filters },
         },
       },
       sessionHeaders,
@@ -459,6 +460,7 @@ export async function searchViaCkMcp(options) {
     token,
     query,
     count,
+    filters = {},
     callerSignal,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     maxAttempts = DEFAULT_MAX_ATTEMPTS,
@@ -500,6 +502,7 @@ export async function searchViaCkMcp(options) {
             token,
             query,
             count,
+            filters,
             callerSignal,
             timeoutMs,
             maxResponseBytes,

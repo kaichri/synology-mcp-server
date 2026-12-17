@@ -70,6 +70,63 @@ def test_direct_search_schema_and_metadata():
     assert result["usage"] == {"estimated_cost_dollars": {"total": 0.005}, "billing_exact": False}
 
 
+def test_direct_search_sends_date_and_domain_filters():
+    calls = []
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"results": [{"url": URL, "title": "Primary", "text": "Evidence"}]})
+    request = exa.SearchRequest(
+        "filtered query",
+        3,
+        start_published_date="2026-12-10T00:00:00.000Z",
+        end_published_date="2026-12-17T00:00:00.000Z",
+        include_domains=("example.org", "*.example.com"),
+    )
+    result = run(direct_with(handler).search(request))
+    payload = json.loads(calls[0].content)
+    assert payload["startPublishedDate"] == "2026-12-10T00:00:00.000Z"
+    assert payload["endPublishedDate"] == "2026-12-17T00:00:00.000Z"
+    assert payload["includeDomains"] == ["example.org", "*.example.com"]
+    assert result["provider"] == "exa_direct"
+
+
+def test_remote_search_rejects_filters_without_calling_upstream():
+    async def call(tool, args):
+        pytest.fail("Remote search must not be called with filters")
+    with pytest.raises(exa.ExaError, match="EXA_INVALID_REQUEST") as caught:
+        run(exa.RemoteExaMcpProvider(call).search(
+            exa.SearchRequest("query", 3, include_domains=("example.org",))
+        ))
+    assert caught.value.reason == "filters_require_direct"
+
+
+def test_filtered_search_never_falls_back_to_remote():
+    remote = FakeProvider()
+    with pytest.raises(exa.ExaError, match="EXA_TIMEOUT") as caught:
+        run(router(FakeProvider(exa.ExaError("EXA_TIMEOUT")), remote).search(
+            exa.SearchRequest("query", 3, start_published_date="2026-12-10T00:00:00.000Z")
+        ))
+    assert remote.calls == []
+    assert caught.value.attempts[-1] == {"provider": "exa_remote_mcp", "reason": "filters_require_direct"}
+
+
+def test_filtered_remote_only_search_fails_explicitly():
+    remote = FakeProvider()
+    with pytest.raises(exa.ExaError, match="EXA_INVALID_REQUEST") as caught:
+        run(router(FakeProvider(), remote, key="").search(
+            exa.SearchRequest("query", 3, include_domains=("example.org",))
+        ))
+    assert caught.value.reason == "filters_require_direct"
+    assert remote.calls == []
+
+
+def test_search_request_rejects_invalid_filter_shapes():
+    with pytest.raises(exa.ExaError, match="EXA_INVALID_REQUEST"):
+        exa.SearchRequest("query", include_domains=tuple(f"d{i}.example.org" for i in range(21)))
+    with pytest.raises(exa.ExaError, match="EXA_INVALID_REQUEST"):
+        exa.SearchRequest("query", start_published_date="")
+
+
 @pytest.mark.parametrize("urls", [[URL], [URL, URL2]])
 def test_direct_contents_uses_urls_and_maps_reordered_results(urls):
     requests = []

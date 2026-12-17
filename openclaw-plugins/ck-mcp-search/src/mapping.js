@@ -94,12 +94,73 @@ export function payloadError(payload) {
   return null;
 }
 
-export function mapSearchResults(payload, query, tookMs) {
+/**
+ * Verifies that CK MCP acknowledged every requested filter. Older CK MCP
+ * servers silently ignore unknown tool arguments, so a missing echo must be
+ * treated as an error rather than a successful unfiltered search.
+ */
+export function filterEchoMissing(payload, filters) {
+  if (!filters || typeof filters !== "object" || Array.isArray(filters)) {
+    return false;
+  }
+  const requested = Boolean(
+    filters.freshness ||
+      filters.date_after ||
+      filters.date_before ||
+      (Array.isArray(filters.domain_filter) && filters.domain_filter.length > 0),
+  );
+  if (!requested) {
+    return false;
+  }
+  const echo =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? payload.filters
+      : undefined;
+  if (!echo || typeof echo !== "object" || Array.isArray(echo)) {
+    return true;
+  }
+  if (
+    filters.freshness &&
+    String(echo.freshness ?? "").toLowerCase() !== filters.freshness.toLowerCase()
+  ) {
+    return true;
+  }
+  if (filters.date_after && echo.date_after !== filters.date_after) {
+    return true;
+  }
+  if (filters.date_before && echo.date_before !== filters.date_before) {
+    return true;
+  }
+  if (Array.isArray(filters.domain_filter) && filters.domain_filter.length > 0) {
+    const expected = [...new Set(filters.domain_filter.map((value) => value.trim()))];
+    if (!Array.isArray(echo.domain_filter)) {
+      return true;
+    }
+    const echoed = echo.domain_filter
+      .filter((value) => typeof value === "string")
+      .map((value) => value.trim());
+    if (
+      echoed.length !== expected.length ||
+      !expected.every((value) => echoed.includes(value))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function mapSearchResults(payload, query, tookMs, filters = {}) {
   const error = payloadError(payload);
   if (error) {
     throw new CkMcpError(
       "provider_error",
       `CK MCP web_search provider error: ${error}`,
+    );
+  }
+  if (filterEchoMissing(payload, filters)) {
+    throw new CkMcpError(
+      "filters_not_applied",
+      "CK MCP did not confirm the requested search filters. Deploy CK MCP before the plugin; filters are never silently ignored.",
     );
   }
   const seen = new Set();

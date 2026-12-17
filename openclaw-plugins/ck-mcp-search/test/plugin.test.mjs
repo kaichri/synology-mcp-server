@@ -9,6 +9,7 @@ import {
   createCkMcpSearchProvider,
 } from "../src/provider.js";
 import {
+  filterEchoMissing,
   MAX_RESULTS,
   mapSearchResults,
   payloadError,
@@ -277,11 +278,101 @@ test("empty results and provider errors are never reported as a successful searc
   );
 });
 
+test("requested filters must be confirmed by CK MCP before results are accepted", () => {
+  const results = {
+    results: [{ title: "T", url: "https://example.org/a", text: "S" }],
+  };
+  assert.equal(
+    filterEchoMissing(
+      { ...results, filters: { freshness: "week", domain_filter: ["example.org"] } },
+      { freshness: "week", domain_filter: ["example.org"] },
+    ),
+    false,
+  );
+  assert.equal(filterEchoMissing(results, { freshness: "week" }), true);
+  assert.equal(
+    filterEchoMissing(
+      { ...results, filters: { freshness: "day" } },
+      { freshness: "week" },
+    ),
+    true,
+  );
+  assert.throws(
+    () => mapSearchResults(results, "q", 1, { freshness: "week" }),
+    (error) => error.code === "filters_not_applied",
+  );
+  const mapped = mapSearchResults(
+    { ...results, filters: { freshness: "week", domain_filter: ["example.org"] } },
+    "q",
+    1,
+    { freshness: "week", domain_filter: ["example.org"] },
+  );
+  assert.equal(mapped.kind, "results");
+});
+
 test("unsupported core filters are rejected instead of silently ignored", async () => {
   const tool = providerTool(contextFor("http://127.0.0.1:1/openclaw/mcp"));
-  const result = await tool.execute({ query: "fresh", freshness: "day" });
+  const result = await tool.execute({ query: "fresh", max_tokens: 3000 });
   assert.equal(result.error, "unsupported_filters");
-  assert.match(result.message, /freshness/);
+  assert.match(result.message, /max_tokens/);
+});
+
+test("supported filters are forwarded to CK MCP web_search", async () => {
+  const mock = await startMockMcp();
+  try {
+    const tool = providerTool(contextFor(mock.url));
+    const result = await tool.execute({
+      query: "filtered",
+      count: 3,
+      freshness: "week",
+      date_after: "2026-12-01",
+      date_before: "2026-12-17",
+      domain_filter: ["example.org", "*.example.com"],
+    });
+    assert.equal(result.kind, "results");
+    const call = mock.state.requests.find((entry) => entry.body?.method === "tools/call");
+    assert.deepEqual(call.body.params.arguments, {
+      query: "filtered",
+      num_results: 3,
+      structured: true,
+      freshness: "week",
+      date_after: "2026-12-01",
+      date_before: "2026-12-17",
+      domain_filter: ["example.org", "*.example.com"],
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test("an older CK MCP without filter echo cannot silently drop filters", async () => {
+  const mock = await startMockMcp({ echoFilters: false });
+  try {
+    const tool = providerTool(contextFor(mock.url));
+    const filtered = await tool.execute({ query: "old server", freshness: "week" });
+    assert.equal(filtered.error, "filters_not_applied");
+    assert.match(filtered.message, /never silently ignored/i);
+    // Unfiltered requests remain compatible with the older CK MCP.
+    const plain = await tool.execute({ query: "old server" });
+    assert.equal(plain.kind, "results");
+  } finally {
+    await mock.close();
+  }
+});
+
+test("invalid filter shapes fail before any upstream call", async () => {
+  const tool = providerTool(contextFor("http://127.0.0.1:1/openclaw/mcp"));
+  const badType = await tool.execute({ query: "bad", freshness: 7 });
+  assert.equal(badType.error, "invalid_filters");
+  const badDomains = await tool.execute({ query: "bad", domain_filter: "example.org" });
+  assert.equal(badDomains.error, "invalid_filters");
+  const emptyDomain = await tool.execute({ query: "bad", domain_filter: [""] });
+  assert.equal(emptyDomain.error, "invalid_filters");
+  const tooMany = await tool.execute({
+    query: "bad",
+    domain_filter: Array.from({ length: 21 }, (_, i) => `d${i}.example.org`),
+  });
+  assert.equal(tooMany.error, "invalid_filters");
 });
 
 test("provider performs the MCP initialize/tools/call flow and maps SSE results", async () => {
@@ -406,6 +497,13 @@ test("provider returns a clear auth error without leaking the token or retrying"
   } finally {
     await mock.close();
   }
+});
+
+test("a CK MCP outage is reported as network_error, not as an empty success", async () => {
+  const tool = providerTool(contextFor("http://127.0.0.1:1/openclaw/mcp"));
+  const result = await tool.execute({ query: "outage" });
+  assert.equal(result.error, "network_error");
+  assert.match(result.message, /unreachable/i);
 });
 
 test("provider exposes malformed output and upstream errors without raw bodies", async () => {

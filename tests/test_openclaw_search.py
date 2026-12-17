@@ -1,6 +1,8 @@
 """OpenClaw search-client endpoint: dedicated bearer token and tool isolation."""
 import json
 from dataclasses import replace
+import os
+import stat
 
 import pytest
 from argon2 import PasswordHasher
@@ -205,6 +207,9 @@ def test_auto_provisioned_token_file_is_created_once_and_reused(tmp_path, monkey
     first = resolve_openclaw_search_token()
     assert len(first) >= 32
     assert token_path.is_file()
+    if os.name == "posix":
+        # OpenClaw reads this file as a different UID; 0600 would break it.
+        assert stat.S_IMODE(token_path.stat().st_mode) == 0o644
     assert token_path.read_text(encoding="utf-8").strip() == first
     assert resolve_openclaw_search_token() == first
 
@@ -237,3 +242,22 @@ def test_explicit_search_token_wins_over_auto_provisioning(tmp_path, monkeypatch
     monkeypatch.setenv("OPENCLAW_SEARCH_TOKEN_PATH", str(token_path))
     assert resolve_openclaw_search_token() == "explicit-" + "z" * 40
     assert not token_path.exists()
+
+
+def test_explicit_token_file_is_supported_for_docker_secret_migration(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCLAW_SEARCH_CLIENT_TOKEN", raising=False)
+    token_file = tmp_path / "openclaw_search_token"
+    token_file.write_text("file-secret-" + "q" * 40 + "\n", encoding="utf-8")
+    monkeypatch.setenv("OPENCLAW_SEARCH_CLIENT_TOKEN_FILE", str(token_file))
+    assert resolve_openclaw_search_token() == "file-secret-" + "q" * 40
+
+
+@pytest.mark.parametrize("name", [
+    "MCP_AUTH_TOKEN", "OPENCLAW_GATEWAY_TOKEN", "EXA_API_KEY",
+    "MCP_REMOTE_TOKEN", "WORKER_MCP_TOKEN",
+])
+def test_search_token_must_not_reuse_existing_credentials(name, monkeypatch):
+    token = "shared-" + "s" * 40
+    monkeypatch.setenv(name, token)
+    with pytest.raises(ValueError, match=name):
+        oauth_config.validate_search_token_isolation(token)

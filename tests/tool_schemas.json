@@ -966,6 +966,36 @@
           "default": false,
           "title": "Structured",
           "type": "boolean"
+        },
+        "freshness": {
+          "default": "",
+          "title": "Freshness",
+          "type": "string"
+        },
+        "date_after": {
+          "default": "",
+          "title": "Date After",
+          "type": "string"
+        },
+        "date_before": {
+          "default": "",
+          "title": "Date Before",
+          "type": "string"
+        },
+        "domain_filter": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Domain Filter"
         }
       },
       "required": [

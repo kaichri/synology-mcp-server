@@ -33,6 +33,25 @@ const DEFAULT_SEARCH = {
   fallbacks: [],
 };
 
+function filtersEcho(args) {
+  const echo = {};
+  if (typeof args?.freshness === "string" && args.freshness.trim()) {
+    echo.freshness = args.freshness.trim().toLowerCase();
+  }
+  if (typeof args?.date_after === "string" && args.date_after.trim()) {
+    echo.date_after = args.date_after.trim();
+  }
+  if (typeof args?.date_before === "string" && args.date_before.trim()) {
+    echo.date_before = args.date_before.trim();
+  }
+  if (Array.isArray(args?.domain_filter) && args.domain_filter.length) {
+    echo.domain_filter = [
+      ...new Set(args.domain_filter.map((value) => String(value).trim())),
+    ];
+  }
+  return Object.keys(echo).length > 0 ? echo : null;
+}
+
 export async function startMockMcp(options = {}) {
   const state = {
     requests: [],
@@ -137,6 +156,9 @@ export async function startMockMcp(options = {}) {
           }
           return;
         }
+        const basePayload = options.searchPayload ?? DEFAULT_SEARCH;
+        const echoed = options.echoFilters === false ? null : filtersEcho(body?.params?.arguments);
+        const searchPayload = echoed ? { ...basePayload, filters: echoed } : basePayload;
         const payload = {
           jsonrpc: "2.0",
           id: 2,
@@ -144,7 +166,7 @@ export async function startMockMcp(options = {}) {
             content: [
               {
                 type: "text",
-                text: JSON.stringify(options.searchPayload ?? DEFAULT_SEARCH),
+                text: JSON.stringify(searchPayload),
               },
             ],
           },

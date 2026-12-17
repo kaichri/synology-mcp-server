@@ -18,10 +18,10 @@ The live Remote MCP `list_tools` was checked independently, without sending a ke
 
 | Operation | Verified request | Response |
 | --- | --- | --- |
-| Direct Search | `POST https://api.exa.ai/search`, `x-api-key`; required `query`, optional `objective`, `numResults`, `type`, `contents` | Ranked `results`, optional `requestId`, `costDollars`, synthesis `output` |
+| Direct Search | `POST https://api.exa.ai/search`, `x-api-key`; required `query`, optional `objective`, `numResults`, `type`, `contents`, `startPublishedDate`, `endPublishedDate`, `includeDomains` | Ranked `results`, optional `requestId`, `costDollars`, synthesis `output` |
 | Direct Contents | `POST https://api.exa.ai/contents`, `x-api-key`; either `urls` or `ids`, 1–100 entries; `text.maxCharacters` supported | `results` and optional per-URL `statuses`; a 200 response can contain failed URLs |
 | Direct Deep | Same `/search`, `type="deep"`; `outputSchema={"type":"text",...}` requests grounded synthesis | `results`, optional `output.content` and `output.grounding` |
-| Remote Search | `web_search_exa`, required `query` **and** `objective`; optional `numResults` | Text/Markdown or structured JSON represented as text |
+| Remote Search | `web_search_exa`, required `query` **and** `objective`; optional `numResults`; **no** date/domain filters (`additionalProperties: false`; rechecked live 2026-12-17) | Text/Markdown or structured JSON represented as text |
 | Remote Contents | `web_fetch_exa`, required `urls:string[]`; optional `maxCharacters` | Markdown title/URL blocks, one per page |
 
 `objective` expresses the task goal beyond the query. Our compatibility wrappers
@@ -50,6 +50,22 @@ A future SearXNG provider can implement that protocol; none is installed.
 Deep is Direct-only because no matching Remote capability was verified. It
 returns the actual Direct error, or `remote_deep_not_supported` without a usable
 Direct selection. It is never triggered by normal search or search-and-fetch.
+
+Date/domain-filtered search is also Direct-only. The Exa OpenAPI supports
+`startPublishedDate`, `endPublishedDate` and `includeDomains` (verified
+2026-12-17), while Remote `web_search_exa` supports only `query`, `objective`
+and `numResults`. `SearchRequest` carries normalized `start_published_date`,
+`end_published_date` and `include_domains`; the Direct adapter sends them and
+the Remote adapter rejects filtered requests explicitly. `ExaRouter` never
+falls back to Remote for a filtered request and returns
+`EXA_INVALID_REQUEST` with reason `filters_require_direct` if Direct is
+unavailable (or the original Direct error if a Direct attempt failed). Filters
+are never silently dropped. CK MCP maps OpenClaw `freshness`, `date_after`,
+`date_before` and `domain_filter` to these fields; `country`, `language`,
+`search_lang`, `ui_lang`, `max_tokens` and other core arguments remain
+explicitly unsupported. `domain_filter` is include-only (`includeDomains`);
+denylist entries (`-domain`) and wildcard-plus-path entries are rejected
+explicitly rather than approximated.
 
 Fetch fallback is Direct → Remote → an optional injected `HTTPReader`. No generic
 local HTTP implementation is enabled: the existing extractor is an experimental

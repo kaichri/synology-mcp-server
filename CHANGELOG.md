@@ -1,0 +1,87 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+Keep a Changelog and the project uses semantic versioning for public releases.
+
+## [0.3.0] - 2026-12-17 (Release Candidate, not published)
+
+Status: prepared for maintainer review; not tagged, pushed or published.
+
+### Added
+
+- Native OpenClaw `web_search` provider adapter (`ck-mcp-search`) backed by CK
+  MCP and the existing Exa Direct/Remote routing, with a dedicated token-gated
+  `/openclaw/mcp` listener path and server-side `web_search`/`web_fetch`
+  allowlist.
+- Plugin package version `0.2.0` for the filter-capable provider adapter.
+- Optional `structured=true` output for CK MCP `web_search`, keeping the
+  existing text response as the compatible default.
+- Direct-only search filters: `freshness` (`day`/`week`/`month`/`year`),
+  `date_after`/`date_before` (`YYYY-MM-DD`) and `domain_filter` (hostnames,
+  paths or wildcard subdomains). Filtered requests never fall back to Remote
+  Exa, which does not support these fields, and are never silently ignored.
+- Filter compatibility guard: a filter-capable plugin requires CK MCP's
+  `filters` confirmation echo and fails closed (`filters_not_applied`) against
+  an older CK MCP that would silently ignore unknown arguments; unfiltered
+  requests remain interoperable. CK MCP must be deployed before the plugin and
+  both should be rolled back as a pair.
+- Dedicated OpenClaw search-client token with automatic atomic provisioning in
+  the existing job-configs mount, `*_FILE` support and tested rotation.
+- Offline coverage for the provider adapter, token gate/tool isolation,
+  Exa filter mapping, Direct-only fallback rules, cron model validation and
+  regression cases.
+- CI now runs the plugin Node tests (`node --test`) in addition to the Python
+  suite.
+- Operational documentation for token UID/GID behaviour, the `0600` assessment
+  and a prepared (not yet executed) Docker-secret migration.
+
+### Changed
+
+- OpenClaw's search provider can be selected explicitly as `ck-mcp`; optional
+  filters are forwarded to CK MCP and validated there.
+- Cron model guard allows a job-level model override whose primary is the
+  inherited fallback, while updates without a model override still require a
+  non-empty fallback chain.
+- The affected OpenClaw research jobs can return to their original model after
+  the CK MCP search path was qualified end-to-end with GPT-6 Luna, GPT-6.1 Sol
+  and the OpenRouter preset.
+
+### Fixed
+
+- Managed `web_search` is no longer suppressed in isolated Codex cron runs when
+  the provider is selected explicitly.
+- Empty CK MCP search results and unsupported filters return explicit errors
+  instead of a successful empty result or silent filter loss.
+- Invalid/truncated auto-provisioned token files are regenerated atomically;
+  explicitly configured token paths fail closed.
+- A public test fixture no longer contains a real LAN address; local history
+  was sanitized to remove it from the public branch.
+
+### Security
+
+- Dedicated search token is accepted only at `/openclaw/mcp`; the path is not
+  routed by the OAuth listener and `/mcp`, OAuth and existing clients remain
+  unchanged.
+- CK MCP fails closed at startup if the dedicated search token equals a known
+  existing secret (`MCP_AUTH_TOKEN`, gateway token, Exa key, Worker tokens or
+  remote MCP token).
+- Token values are never logged or included in provider errors; plugin output
+  redaction covers token echoes.
+- Existing LAN `/mcp` remains trusted-LAN and unauthenticated by design; the
+  token is not a network segmentation boundary. This is documented as a
+  residual risk with the session-replay note.
+
+### Deployment notes
+
+- The CK MCP deployment requires a revision-checked plan/apply via the
+  documented NAS administration flow; the Worker MCP image is not changed and
+  is only briefly paused for the consistent backup.
+- OpenClaw plugin installation uses a temporary device pairing and a temporary
+  LAN Git server, both removed after installation.
+- No public release or push is part of this change set until explicit
+  maintainer approval.
+
+## [0.2.0] - 2026-12-15
+
+Previous public tag. See `docs/public-release-checklist.md` and repository
+history for earlier changes.

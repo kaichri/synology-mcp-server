@@ -1,7 +1,8 @@
 from typing import Literal
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import asyncio
+import calendar
 import json
 import logging
 import math
@@ -752,20 +753,147 @@ def _exa_router():
     return ExaRouter(config, RemoteExaMcpProvider(call_exa, config.key))
 
 
+_SEARCH_FRESHNESS = {"day", "week", "month", "year"}
+_SEARCH_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_SEARCH_DOMAIN_RE = re.compile(
+    r"^(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
+    r"(?:/[A-Za-z0-9._~%!$&'()*+,;=:@/-]*)?$"
+)
+_MAX_DOMAIN_FILTERS = 20
+
+
+def _parse_search_date(value, name):
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not _SEARCH_DATE_RE.fullmatch(value.strip()):
+        raise ExaError("EXA_INVALID_REQUEST", reason=f"invalid_{name}")
+    cleaned = value.strip()
+    try:
+        datetime.strptime(cleaned, "%Y-%m-%d")
+    except ValueError:
+        raise ExaError("EXA_INVALID_REQUEST", reason=f"invalid_{name}") from None
+    return cleaned
+
+
+def _freshness_start_date(freshness, now=None):
+    """Mirror OpenClaw's Exa freshness semantics in UTC."""
+    current = now or datetime.now(timezone.utc)
+    if freshness == "day":
+        target = current - timedelta(days=1)
+    elif freshness == "week":
+        target = current - timedelta(days=7)
+    elif freshness == "month":
+        year, month = current.year, current.month - 1
+        if month == 0:
+            year, month = year - 1, 12
+        day = min(current.day, calendar.monthrange(year, month)[1])
+        target = current.replace(year=year, month=month, day=day)
+    elif freshness == "year":
+        year = current.year - 1
+        try:
+            target = current.replace(year=year)
+        except ValueError:
+            # Match OpenClaw/JavaScript normalization: 29 Feb -> 1 Mar.
+            target = current.replace(year=year, month=3, day=1)
+    else:
+        raise ExaError("EXA_INVALID_REQUEST", reason="invalid_freshness")
+    return target.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _parse_search_filters(freshness="", date_after="", date_before="", domain_filter=None):
+    if freshness is None:
+        clean_freshness = ""
+    elif not isinstance(freshness, str):
+        raise ExaError("EXA_INVALID_REQUEST", reason="invalid_freshness")
+    else:
+        clean_freshness = freshness.strip().lower()
+    if len(clean_freshness) > 32:
+        raise ExaError("EXA_INVALID_REQUEST", reason="invalid_freshness")
+    if clean_freshness and clean_freshness not in _SEARCH_FRESHNESS:
+        raise ExaError("EXA_INVALID_REQUEST", reason="invalid_freshness")
+    after = _parse_search_date(date_after, "date_after")
+    before = _parse_search_date(date_before, "date_before")
+    if clean_freshness and (after or before):
+        raise ExaError("EXA_INVALID_REQUEST", reason="conflicting_time_filters")
+    if after and before and after > before:
+        raise ExaError("EXA_INVALID_REQUEST", reason="invalid_date_range")
+
+    domains = []
+    if domain_filter is not None:
+        if not isinstance(domain_filter, (list, tuple)):
+            raise ExaError("EXA_INVALID_REQUEST", reason="invalid_domain_filter")
+        if len(domain_filter) > _MAX_DOMAIN_FILTERS:
+            raise ExaError("EXA_INVALID_REQUEST", reason="invalid_domain_filter")
+        for raw in domain_filter:
+            if not isinstance(raw, str):
+                raise ExaError("EXA_INVALID_REQUEST", reason="invalid_domain_filter")
+            value = raw.strip()
+            if value.startswith("-"):
+                raise ExaError("EXA_INVALID_REQUEST", reason="unsupported_domain_denylist")
+            if value.startswith("*.") and "/" in value:
+                raise ExaError("EXA_INVALID_REQUEST", reason="invalid_domain_filter")
+            if (not value or len(value) > 512 or ".." in value.split("/")
+                    or not _SEARCH_DOMAIN_RE.fullmatch(value)):
+                raise ExaError("EXA_INVALID_REQUEST", reason="invalid_domain_filter")
+            if value not in domains:
+                domains.append(value)
+    if not domains:
+        domains = []
+
+    start = after
+    end = before
+    if clean_freshness:
+        start = _freshness_start_date(clean_freshness)
+    if start:
+        start = f"{start}T00:00:00.000Z" if _SEARCH_DATE_RE.fullmatch(start) else start
+    if end:
+        end = f"{end}T00:00:00.000Z"
+    echo = {
+        "freshness": clean_freshness or None,
+        "date_after": after,
+        "date_before": before,
+        "domain_filter": domains,
+        "start_published_date": start,
+        "end_published_date": end,
+    }
+    if not any((clean_freshness, after, before, domains)):
+        echo = None
+    return {"start_published_date": start, "end_published_date": end,
+            "include_domains": tuple(domains), "echo": echo}
+
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 async def web_search(
     query: str,
     num_results: int = 5,
-    structured: bool = False
+    structured: bool = False,
+    freshness: str = "",
+    date_after: str = "",
+    date_before: str = "",
+    domain_filter: list[str] | None = None,
 ) -> str:
 
     """Search ranked sources; automatically fall back from Direct Exa in auto mode.
 
     Set structured=true to return the bounded Exa result envelope as JSON for
-    integrations; the default remains the existing text rendering.
+    integrations; the default remains the existing text rendering. Optional
+    freshness (day/week/month/year), date_after/date_before (YYYY-MM-DD) and
+    domain_filter filters are applied only by the Direct Exa provider; filtered
+    requests never fall back to Remote Exa MCP, which does not support them.
     """
     try:
-        result = await _exa_router().search(SearchRequest(query, num_results))
+        filters = _parse_search_filters(freshness, date_after, date_before, domain_filter)
+        request = SearchRequest(
+            query,
+            num_results,
+            start_published_date=filters["start_published_date"],
+            end_published_date=filters["end_published_date"],
+            include_domains=filters["include_domains"],
+        )
+        result = await _exa_router().search(request)
+        if filters["echo"] is not None:
+            result["filters"] = filters["echo"]
         if structured:
             result.pop("raw_text", None)
             return json.dumps(result, ensure_ascii=False)

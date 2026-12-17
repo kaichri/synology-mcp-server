@@ -43,7 +43,13 @@ def _read_search_token_file(path):
 
 
 def _write_search_token_atomic(target):
-    """Atomically create a token file with mode 0644 and return the token."""
+    """Atomically create a token file with mode 0644 and return the token.
+
+    0644 is intentional: CK MCP runs as UID/GID 10001, while OpenClaw runs as
+    1000:1000 and reads the file through the "other" bit inside the 0700
+    workspace. 0600 would break the plugin unless ownership/ACL or a Docker
+    secret replaces the shared-file transport.
+    """
     token = secrets.token_urlsafe(32)
     try:
         descriptor, temp_name = tempfile.mkstemp(
@@ -168,6 +174,33 @@ def secret(name: str) -> str:
     return Path(filename).read_text(encoding="utf-8").strip() if filename else os.environ.get(name, "")
 
 
+_SEARCH_TOKEN_FORBIDDEN_SOURCES = (
+    "MCP_AUTH_TOKEN",
+    "OPENCLAW_GATEWAY_TOKEN",
+    "EXA_API_KEY",
+    "MCP_REMOTE_TOKEN",
+    "WORKER_MCP_TOKEN",
+    "WORKER_MCP_PRECHECK_TOKEN",
+    "WORKER_MCP_ADMIN_READ_TOKEN",
+    "WORKER_MCP_ADMIN_WRITE_TOKEN",
+)
+
+
+def validate_search_token_isolation(token: str) -> None:
+    """Fail closed when the dedicated search token reuses another known secret."""
+    if not token:
+        return
+    for name in _SEARCH_TOKEN_FORBIDDEN_SOURCES:
+        try:
+            other = secret(name)
+        except OSError:
+            continue
+        if other and secrets.compare_digest(token, other):
+            raise ValueError(
+                f"OPENCLAW_SEARCH_CLIENT_TOKEN must differ from {name}"
+            )
+
+
 @dataclass(frozen=True)
 class OAuthConfig:
     public_base_url: str
@@ -225,6 +258,8 @@ class OAuthConfig:
 
     @classmethod
     def from_env(cls):
+        search_token = resolve_openclaw_search_token()
+        validate_search_token_isolation(search_token)
         return cls(
             public_base_url=os.environ.get("MCP_PUBLIC_BASE_URL", "").rstrip("/"),
             username=secret("MCP_OAUTH_USERNAME"),
@@ -236,5 +271,5 @@ class OAuthConfig:
             lan_host=os.environ.get("MCP_LAN_HOST", "192.168.1.50"),
             legacy_token=secret("MCP_AUTH_TOKEN"),
             allow_legacy_token=boolean_env("MCP_ALLOW_LEGACY_TOKEN", True),
-            openclaw_search_token=resolve_openclaw_search_token(),
+            openclaw_search_token=search_token,
         )
