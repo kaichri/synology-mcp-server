@@ -103,60 +103,63 @@ new Compose secret) remains the cleaner target once the operator approves and
 performs that administrative change. The file path is already backed up with
 the OpenClaw workspace; treat those backups as secret-bearing.
 
-### Dateiberechtigungen, UID/GID und 0600-Prüfung
+<a id="dateiberechtigungen-uidgid-und-0600-prüfung"></a>
 
-Stand 17.12.2026 wurde geprüft, ob die Token-Datei ohne Funktionsverlust auf
-`0600` umgestellt werden kann. Ergebnis: **nicht mit der aktuellen
-Container-/Mount-Konfiguration**.
+### File permissions, UID/GID and the 0600 check
 
-- CK MCP läuft als `mcp` mit **UID/GID 10001:10001** (`Dockerfile`).
-- OpenClaw läuft als **1000:1000**; das gemeinsame Mount
-  `/openclaw-job-configs` ist `10001:1000` mit Modus `0750` (nicht setgid).
-  Die von CK MCP atomar erzeugte Datei erhält daher `10001:10001` und Modus
-  `0644`; OpenClaw liest sie über das „other“-Leserecht. Der erfolgreiche
-  produktive `web_search`-Lauf belegt diesen Lesezugriff.
-- Ein direktes `stat` auf dem Host war für den nicht-privilegierten
-  NAS-Benutzer wegen des `0700`-Workspace nicht möglich; die Aussage stützt
-  sich auf Container-UID/GID, Mount-Metadaten, Schreibcode und den
-  erfolgreichen Lesezugriff.
-- `0600` würde OpenClaw (UID 1000) den Zugriff entziehen; `0640` würde
-  ebenfalls fehlschlagen, solange die Dateigruppe nicht `1000` ist. Eine
-  reine Modusänderung ohne Eigentümer-/Gruppen-/ACL-Anpassung ist daher ein
-  Ausfallrisiko und wurde **nicht** vorgenommen.
-- Auf dem NAS kann der Host-Benutzer außerhalb der Container das
-  `0700`-Workspace-Verzeichnis nicht durchqueren (read-only Probe:
-  `Permission denied`); die Datei ist damit nicht für beliebige NAS-Benutzer
-  lesbar. Innerhalb des OpenClaw-Workspace ist sie für den Agenten und in
-  Workspace-Backups lesbar. Blast Radius: nur `web_search`/`web_fetch`.
-- Mögliche, aber nicht ohne Betreiberfreigabe umgesetzte Alternativen:
-  (a) `0640` mit Gruppe `1000` durch Gruppen-Ergänzung/Setgid/ACL,
-  (b) Docker-Secret mit identischem Mount in CK MCP und OpenClaw,
-  (c) ein separater authentifizierter Token-Endpunkt. Alle ändern
-  Container-/Mount-Identität oder erfordern eine neue Vertrauensgrenze.
+On December 17, 2026, we checked whether the token file could be changed to
+`0600` without loss of functionality. Result: **not with the current
+container/mount configuration**.
 
-### Docker-Secret-Migration (vorbereitet, nicht aktiviert)
+- CK MCP runs as `mcp` with **UID/GID 10001:10001** (`Dockerfile`).
+- OpenClaw runs as **1000:1000**; the shared mount
+  `/openclaw-job-configs` is `10001:1000` with mode `0750` (not setgid).
+  The file atomically created by CK MCP therefore receives `10001:10001`
+  and mode `0644`; OpenClaw reads it using the “other” read permission.
+  The successful production `web_search` run demonstrates this read access.
+- Direct `stat` on the host was not possible for the non-privileged NAS
+  user because of the `0700` workspace; the conclusion is based on container
+  UID/GID, mount metadata, the write code and successful read access.
+- `0600` would remove access for OpenClaw (UID 1000); `0640` would also fail
+  as long as the file's group is not `1000`. A mode-only change without
+  adjusting ownership/group/ACL therefore involves an outage risk and
+  was **not** performed.
+- On the NAS, the host user outside the containers cannot traverse the
+  `0700` workspace directory (read-only probe: `Permission denied`);
+  the file therefore is not readable by arbitrary NAS users. Within the
+  OpenClaw workspace it is readable by the agent and in workspace backups.
+  Blast radius: only `web_search`/`web_fetch`.
+- Possible alternatives, not implemented without operator approval:
+  (a) `0640` with group `1000` through supplemental groups/setgid/ACL,
+  (b) a Docker secret with an identical mount in CK MCP and OpenClaw,
+  (c) a separate authenticated token endpoint. All change container/mount
+  identity or require a new trust boundary.
 
-Der Code ist für die Migration vorbereitet: CK MCP akzeptiert
-`OPENCLAW_SEARCH_CLIENT_TOKEN_FILE` (getestet) und das Plugin akzeptiert
-`file:<absoluter Pfad>` (getestet, inklusive Rotation). Die Migration wurde
-**nicht durchgeführt**, weil sie nicht ohne Re-Baseline und Container-Neustart
-kompatibel ist:
+<a id="docker-secret-migration-vorbereitet-nicht-aktiviert"></a>
 
-1. Compose-Overlay für CK MCP um ein Secret
-   `openclaw_search_token` (Datei aus dem geschützten Secret-Store) und
-   `OPENCLAW_SEARCH_CLIENT_TOKEN_FILE=/run/secrets/openclaw_search_token`
-   erweitern; Modus/Owner so wählen, dass UID 10001 lesen kann (z. B. `0444`
-   oder `0440` mit passender Gruppe).
-2. Dasselbe Secret read-only in OpenClaw mounten und
-   `plugins.entries.ck-mcp-search.config.webSearch.apiKey` auf
-   `file:/run/secrets/openclaw_search_token` umstellen.
-3. CK MCP und OpenClaw mit denselben Token-Werten neu erstellen; danach die
-   auto-provisionierte Datei `.openclaw-search-token` entfernen und rotieren.
-4. Vorher `nas-admin`-Baseline/Re-Baseline für das neue Mount/Env klären,
-   Backup und Rückfallpfad auf die 0644-Datei dokumentieren.
+### Docker secret migration (prepared, not activated)
 
-Ohne diese administrativen Schritte bleibt die 0644-Datei die kompatible
-Lösung; die Migration ist bewusst aufgeschoben, nicht vergessen.
+The code is prepared for migration: CK MCP accepts
+`OPENCLAW_SEARCH_CLIENT_TOKEN_FILE` (tested), and the plugin accepts
+`file:<absolute path>` (tested, including rotation). The migration was
+**not performed**, because it is not compatible without re-baselining and
+restarting containers:
+
+1. Extend the CK MCP Compose overlay with a secret
+   `openclaw_search_token` (file from the protected secret store) and
+   `OPENCLAW_SEARCH_CLIENT_TOKEN_FILE=/run/secrets/openclaw_search_token`;
+   choose the mode/owner so UID 10001 can read it (e.g. `0444` or `0440`
+   with a matching group).
+2. Mount the same secret read-only in OpenClaw and change
+   `plugins.entries.ck-mcp-search.config.webSearch.apiKey` to
+   `file:/run/secrets/openclaw_search_token`.
+3. Recreate CK MCP and OpenClaw with the same token values; then remove
+   and rotate the auto-provisioned `.openclaw-search-token` file.
+4. First clarify the `nas-admin` baseline/re-baseline for the new mount/env;
+   document backup and fallback to the 0644 file.
+
+Without these administrative steps, the 0644 file remains the compatible
+solution; the migration is deliberately deferred, not forgotten.
 
 ### Token rotation
 
