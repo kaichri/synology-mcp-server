@@ -1,6 +1,6 @@
 """Authlib authorization-code/PKCE and refresh grants, adapted to Starlette.
 
-CIMD is restricted to OpenAI's HTTPS metadata origin for this private server.
+CIMD is restricted to trusted ChatGPT and Claude client IDs.
 No DCR endpoint, implicit grant, password grant or bearer-token forwarding.
 """
 import html
@@ -46,14 +46,24 @@ SECURITY_HEADERS = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
     "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 }
-CONSENT_CSP = SECURITY_HEADERS["Content-Security-Policy"].replace(
-    "form-action 'self'", "form-action 'self' https://chatgpt.com")
+CHATGPT_CLIENT_ID = re.compile(r"https://chatgpt\.com/oauth/(?:[A-Za-z0-9_-]+/)?client\.json")
+CHATGPT_REDIRECT = re.compile(
+    r"https://chatgpt\.com(?::443)?/(?:connector_platform_oauth_redirect|connector/oauth/[A-Za-z0-9_-]+)")
+CLAUDE_CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+CLAUDE_REDIRECT = "https://claude.ai/api/mcp/auth_callback"
 
 
-def valid_redirect(uri):
-    # Only currently documented ChatGPT callback formats, then exact metadata match.
-    return bool(isinstance(uri, str) and len(uri) <= 2048 and re.fullmatch(
-        r"https://chatgpt\.com(?::443)?/(?:connector_platform_oauth_redirect|connector/oauth/[A-Za-z0-9_-]+)", uri))
+def valid_redirect(client_id, uri):
+    if not isinstance(uri, str) or len(uri) > 2048:
+        return False
+    if client_id == CLAUDE_CLIENT_ID:
+        return uri == CLAUDE_REDIRECT
+    return bool(CHATGPT_CLIENT_ID.fullmatch(client_id) and CHATGPT_REDIRECT.fullmatch(uri))
+
+
+def consent_csp(callback_host):
+    return SECURITY_HEADERS["Content-Security-Policy"].replace(
+        "form-action 'self'", f"form-action 'self' https://{callback_host}")
 
 
 class Client(ClientMixin):
@@ -67,7 +77,7 @@ class Client(ClientMixin):
         return None  # Require an explicit exact redirect on every authorization.
 
     def check_redirect_uri(self, uri):
-        return uri in self.metadata["redirect_uris"]
+        return valid_redirect(self.client_id, uri) and uri in self.metadata["redirect_uris"]
 
     def get_allowed_scope(self, scope):
         scopes = scope.split() if scope else [SCOPE_READ]
@@ -233,7 +243,8 @@ class OAuthService(AuthorizationServer):
             self.store.cleanup()
 
     def query_client(self, client_id):
-        if not isinstance(client_id, str) or not re.fullmatch(r"https://chatgpt\.com/oauth/(?:[A-Za-z0-9_-]+/)?client\.json", client_id):
+        if not isinstance(client_id, str) or (
+                client_id != CLAUDE_CLIENT_ID and not CHATGPT_CLIENT_ID.fullmatch(client_id)):
             return None
         now = time.time()
         cached = self.store.one("SELECT * FROM clients WHERE id=?", (client_id,))
@@ -258,8 +269,14 @@ class OAuthService(AuthorizationServer):
             if metadata.get("client_id") != client_id:
                 return None
             redirects = metadata.get("redirect_uris")
-            if not isinstance(redirects, list) or not 1 <= len(redirects) <= 20 or not all(valid_redirect(u) for u in redirects):
+            if (not isinstance(redirects, list) or not 1 <= len(redirects) <= 20
+                    or not all(valid_redirect(client_id, uri) for uri in redirects)):
                 return None
+            if client_id == CLAUDE_CLIENT_ID:
+                name = metadata.get("client_name")
+                if (not isinstance(name, str) or not name.strip()
+                        or metadata.get("token_endpoint_auth_method") != "none"):
+                    return None
             methods = metadata.get("token_endpoint_auth_methods_supported")
             if methods is None:
                 methods = [metadata.get("token_endpoint_auth_method", "none")]
@@ -294,7 +311,7 @@ class OAuthService(AuthorizationServer):
         headers.update(SECURITY_HEADERS)
         if "Location" in headers:
             # Chromium checks form-action across the POST redirect chain.
-            headers["Content-Security-Policy"] = CONSENT_CSP
+            headers["Content-Security-Policy"] = consent_csp(parts.hostname)
         if isinstance(body, dict):
             return JSONResponse(body, status_code=status, headers=headers)
         return Response(body, status_code=status, headers=headers)
@@ -382,6 +399,7 @@ class OAuthService(AuthorizationServer):
                            (request_id, json.dumps(pairs), digest(csrf), int(time.time()) + 300))
         scope = req.scope or "mcp:read"
         escape = html.escape
+        callback_host = urlsplit(req.payload.redirect_uri).hostname
         labels = {"mcp:read": "MCP-Tools zum Lesen und Abrufen verwenden",
                   "mcp:write": "Schreibzugriff auf OpenClaw-Cron-Jobs (Erstellen, Ändern, Ausführen, Löschen)",
                   "mcp:admin:read": "Worker-Administration lesen (Anbieter, Konfiguration, Nutzung, Verlauf)",
@@ -391,6 +409,7 @@ class OAuthService(AuthorizationServer):
                               if s != "offline_access")
         page = f'''<!doctype html><html lang="de"><meta charset="utf-8"><title>MCP Anmeldung</title>
 <h1>Synology MCP Server</h1><p>Ein MCP-Client möchte auf deinen privaten MCP-Server zugreifen.</p>
+<p>Nach der Anmeldung geht es zurück zu <strong>{escape(callback_host)}</strong>.</p>
 <p>Mit deiner Anmeldung erlaubst du folgende Berechtigungen:</p><ul>{permissions}</ul>
 <form method="post" action="{escape(self.config.public_base_url)}/oauth/authorize">
 <input type="hidden" name="request_id" value="{request_id}">
@@ -405,7 +424,7 @@ Verbindung ohne erneute Anmeldung automatisch erneuern</label>
         # Form POSTs need the real Origin for CSRF validation. Never disclose
         # the authorization URL's path or query in the Referer header.
         response = HTMLResponse(page, headers={**SECURITY_HEADERS,
-            "Referrer-Policy": "strict-origin", "Content-Security-Policy": CONSENT_CSP})
+            "Referrer-Policy": "strict-origin", "Content-Security-Policy": consent_csp(callback_host)})
         response.set_cookie(COOKIE, csrf, max_age=300, secure=True, httponly=True, samesite="lax", path="/")
         return response
 

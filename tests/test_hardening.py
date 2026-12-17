@@ -206,7 +206,7 @@ def test_sqlite_key_and_rate_limit_persist(config):
                                 "https://chatgpt.com/connector_platform_oauth_redirect#fragment",
                                 "https://chatgpt.com/connector_platform_oauth_redirect?target=evil"])
 def test_redirect_format_is_restricted(uri):
-    assert not valid_redirect(uri)
+    assert not valid_redirect("https://chatgpt.com/oauth/client.json", uri)
 
 
 def test_callback_specific_cimd_and_redirect(config, monkeypatch):

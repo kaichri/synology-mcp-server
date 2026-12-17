@@ -22,6 +22,9 @@ from server import mcp
 BASE = "https://mcp.example.com"
 CLIENT = "https://chatgpt.com/oauth/client.json"
 REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect"
+CLAUDE = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
+JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 PASSWORD = "test-only-password-with-enough-length"
 VERIFIER = "a" * 64
 CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).decode().rstrip("=")
@@ -29,6 +32,32 @@ META = {"client_id": CLIENT, "redirect_uris": [REDIRECT],
         "grant_types": ["authorization_code", "refresh_token"],
         "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
         "token_endpoint_auth_method": "private_key_jwt"}
+CLAUDE_META = {
+    "client_id": CLAUDE, "client_name": "Claude", "client_uri": "https://claude.ai",
+    "redirect_uris": [CLAUDE_CALLBACK], "response_types": ["code"],
+    "grant_types": ["authorization_code", "refresh_token", JWT_BEARER],
+    "token_endpoint_auth_method": "none",
+}
+
+
+def mock_cimd(monkeypatch, handler):
+    real_client = httpx.Client
+    monkeypatch.setattr("oauth_server.httpx.Client", lambda **kwargs: real_client(
+        transport=httpx.MockTransport(handler), **kwargs))
+
+
+@pytest.fixture
+def claude_cimd(monkeypatch):
+    requested = []
+
+    def response(request):
+        requested.append(str(request.url))
+        assert str(request.url) == CLAUDE
+        assert request.headers["accept"] == "application/json"
+        return httpx.Response(200, json=CLAUDE_META)
+
+    mock_cimd(monkeypatch, response)
+    return requested
 
 
 @pytest.fixture(scope="session")
@@ -70,7 +99,9 @@ def authorize(public, **changes):
         fields["offline_access"] = "1"
     response = public.post("/oauth/authorize", data=fields, headers={"Origin": BASE}, follow_redirects=False)
     assert response.status_code == 302, response.text
-    query = parse_qs(urlsplit(response.headers["location"]).query)
+    callback = urlsplit(response.headers["location"])
+    assert callback._replace(query="").geturl() == auth_params(**changes)["redirect_uri"]
+    query = parse_qs(callback.query)
     assert query["state"] == ["a-random-client-state"]
     assert query["iss"] == [BASE]
     return query["code"][0]
@@ -83,12 +114,17 @@ def exchange(public, code, **changes):
     return public.post("/oauth/token", data=data)
 
 
-def test_login_referrer_policy_preserves_origin_and_rejects_null(apps):
+@pytest.mark.parametrize("client_id, callback, host", [
+    (CLIENT, REDIRECT, "chatgpt.com"),
+    (CLAUDE, CLAUDE_CALLBACK, "claude.ai"),
+])
+def test_login_referrer_policy_preserves_origin_and_rejects_null(apps, claude_cimd, client_id, callback, host):
     _, public, _ = apps
-    response = public.get("/oauth/authorize", params=auth_params())
+    response = public.get("/oauth/authorize", params=auth_params(client_id=client_id, redirect_uri=callback))
     assert response.status_code == 200
     assert response.headers["referrer-policy"] == "strict-origin"
-    assert "form-action 'self' https://chatgpt.com;" in response.headers["content-security-policy"]
+    assert f"form-action 'self' https://{host};" in response.headers["content-security-policy"]
+    assert f"<strong>{host}</strong>" in response.text
     fields = dict(re.findall(r'name="(request_id|csrf)" value="([^"]+)"', response.text))
     fields.update(username="owner", password=PASSWORD, decision="allow")
     rejected = public.post("/oauth/authorize", data=fields, headers={"Origin": "null"})
@@ -96,8 +132,8 @@ def test_login_referrer_policy_preserves_origin_and_rejects_null(apps):
     assert rejected.json()["error"] == "invalid_request"
     accepted = public.post("/oauth/authorize", data=fields, headers={"Origin": BASE}, follow_redirects=False)
     assert accepted.status_code == 302
-    assert "form-action 'self' https://chatgpt.com;" in accepted.headers["content-security-policy"]
-    assert urlsplit(accepted.headers["location"]).hostname == "chatgpt.com"
+    assert f"form-action 'self' https://{host};" in accepted.headers["content-security-policy"]
+    assert urlsplit(accepted.headers["location"]).hostname == host
 
 
 def tokens(public, **changes):
@@ -281,12 +317,27 @@ def test_admin_scopes_are_operator_only_and_require_the_base_read_scope(apps):
     {"code_challenge_method": "plain"}, {"code_challenge_method": ""}, {"code_challenge": ""},
     {"state": ""}, {"resource": "https://other.invalid/mcp"}, {"scope": "admin"},
 ])
-def test_bad_authorization(apps, changes):
-    response = apps[1].get("/oauth/authorize", params=auth_params(**changes), follow_redirects=False)
+@pytest.mark.parametrize("client_id, callback", [(CLIENT, REDIRECT), (CLAUDE, CLAUDE_CALLBACK)])
+def test_bad_authorization(apps, claude_cimd, changes, client_id, callback):
+    params = auth_params(client_id=client_id, redirect_uri=callback, **changes)
+    response = apps[1].get("/oauth/authorize", params=params, follow_redirects=False)
     assert response.status_code in (302, 400)
     if response.status_code == 302:
         query = parse_qs(urlsplit(response.headers["location"]).query)
         assert "error" in query and query["iss"] == [BASE]
+
+
+@pytest.mark.parametrize("client_id, callback", [
+    (CLIENT, CLAUDE_CALLBACK), (CLAUDE, REDIRECT),
+    (CLAUDE, CLAUDE_CALLBACK + "?x=1"), (CLAUDE, CLAUDE_CALLBACK + "#"),
+    (CLAUDE, CLAUDE_CALLBACK.replace("claude.ai", "claude.ai:443")),
+    (CLAUDE, CLAUDE_CALLBACK.replace("claude.ai", "claude.ai.example.invalid")),
+])
+def test_reject_cross_provider_and_inexact_callbacks(apps, claude_cimd, client_id, callback):
+    response = apps[1].get("/oauth/authorize", follow_redirects=False,
+                           params=auth_params(client_id=client_id, redirect_uri=callback))
+    assert response.status_code == 400
+    assert "location" not in response.headers
 
 
 def test_bad_redirect_no_open_redirect(apps):
@@ -368,6 +419,66 @@ def test_refresh_rotation_replay_and_revocation(apps):
     assert refresh(public, old["refresh_token"]).status_code == 400
     assert refresh(public, new["refresh_token"]).status_code == 400
     assert initialize(public, new["access_token"]).status_code == 401
+
+
+def test_claude_oauth_and_mcp_flow(apps, claude_cimd):
+    _, public, oauth = apps
+    discovery = initialize(public)
+    assert discovery.status_code == 401
+    assert 'scope="mcp:read"' in discovery.headers["www-authenticate"]
+    resource = public.get("/.well-known/oauth-protected-resource").json()
+    assert resource["resource"] == BASE + "/mcp"
+    assert resource["authorization_servers"] == [BASE]
+    metadata = public.get("/.well-known/oauth-authorization-server").json()
+    assert metadata["client_id_metadata_document_supported"] is True
+    assert metadata["token_endpoint_auth_methods_supported"] == ["none"]
+    assert "offline_access" in metadata["scopes_supported"]
+    assert "registration_endpoint" not in metadata
+
+    chatgpt = tokens(public)
+    bindings = {"client_id": CLAUDE, "redirect_uri": CLAUDE_CALLBACK}
+    code = authorize(public, **bindings)
+    assert exchange(public, code).json()["error"] == "invalid_grant"
+    for changed in ({"code_verifier": "b" * 64}, {"redirect_uri": REDIRECT},
+                    {"resource": "https://other.invalid/mcp"}):
+        assert exchange(public, code, **(bindings | changed)).status_code == 400
+    response = exchange(public, code, **bindings)
+    assert response.status_code == 200, response.text
+    issued = response.json()
+    claims = oauth.verify_access(issued["access_token"])
+    assert claims["client_id"] == CLAUDE
+    assert claims["aud"] == BASE + "/mcp"
+    assert claims["scope"] == "mcp:read offline_access"
+
+    assert refresh(public, issued["refresh_token"]).json()["error"] == "invalid_grant"
+    assert refresh(public, issued["refresh_token"], client_id=CLAUDE, scope="mcp:write").status_code == 400
+    assert refresh(public, issued["refresh_token"], client_id=CLAUDE, resource="wrong").status_code == 400
+    response = refresh(public, issued["refresh_token"], client_id=CLAUDE)
+    assert response.status_code == 200, response.text
+    renewed = response.json()
+    assert renewed["refresh_token"] != issued["refresh_token"]
+    tools, headers = tools_list(public, renewed["access_token"])
+    chatgpt_tools, _ = tools_list(public, chatgpt["access_token"])
+    assert tools == chatgpt_tools
+    assert "current_time" in {tool["name"] for tool in tools}
+    result = rpc_response(public.post("/mcp", headers=headers, json={
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "current_time", "arguments": {}},
+    }))
+    assert "text" in result["result"]["content"][0]
+
+    assert refresh(public, issued["refresh_token"], client_id=CLAUDE).json()["error"] == "invalid_grant"
+    assert initialize(public, renewed["access_token"]).status_code == 401
+    code = authorize(public, **bindings)
+    fresh = exchange(public, code, **bindings).json()
+    assert public.post("/oauth/revoke", data={"client_id": CLAUDE, "token": fresh["refresh_token"]}).status_code == 200
+    assert initialize(public, fresh["access_token"]).status_code == 401
+    assert initialize(public, chatgpt["access_token"]).status_code == 200
+    assert claude_cimd == [CLAUDE]
+
+    # Claude publishes an additional grant that CK MCP does not implement.
+    unsupported = public.post("/oauth/token", data={"client_id": CLAUDE, "grant_type": JWT_BEARER})
+    assert unsupported.json()["error"] == "unsupported_grant_type"
 
 
 @pytest.mark.parametrize("changes", [{"resource": "wrong"}, {"scope": "mcp:write"}, {"scope": "mcp:admin:read"},
@@ -482,6 +593,118 @@ def test_cimd_validation_and_ssrf(config, monkeypatch):
         transport=httpx.MockTransport(lambda req: httpx.Response(200, json=bad_meta)), **kwargs))
     assert oauth.query_client(CLIENT) is None
     oauth.store.close()
+
+
+def test_claude_cimd_cache_isolation_and_url_validation(apps, claude_cimd):
+    oauth = apps[2]
+    path = "/oauth/mcp-oauth-client-metadata"
+    for invalid in (
+        "http://claude.ai" + path, "https://claude.ai.example.invalid" + path,
+        "https://127.0.0.1" + path, "https://claude.ai:443" + path,
+        "https://claude.ai@other.invalid" + path, "https://claude.ai." + path,
+        "https://claude.ai/api" + path, CLAUDE + "/confidential_client",
+        CLAUDE + "?x=1", CLAUDE + "#", CLAUDE.replace("/oauth/", "/%6fauth/"),
+    ):
+        assert oauth.query_client(invalid) is None
+    assert not claude_cimd
+    for client_id, expected in ((CLAUDE, CLAUDE_META), (CLIENT, META), (CLAUDE, CLAUDE_META)):
+        assert oauth.query_client(client_id).metadata == expected
+    assert claude_cimd == [CLAUDE]
+
+
+@pytest.mark.parametrize("changes", [
+    {"client_id": CLIENT}, {"client_name": None}, {"redirect_uris": []},
+    {"redirect_uris": [CLAUDE_CALLBACK, REDIRECT]}, {"redirect_uris": [CLAUDE_CALLBACK + "/"]},
+    {"token_endpoint_auth_method": "private_key_jwt", "token_endpoint_auth_methods_supported": ["none"]},
+    {"token_endpoint_auth_methods_supported": ["private_key_jwt"]},
+    {"grant_types": ["refresh_token"]}, {"response_types": ["token"]},
+])
+def test_reject_manipulated_claude_metadata(apps, monkeypatch, changes):
+    oauth = apps[2]
+    mock_cimd(monkeypatch, lambda request: httpx.Response(200, json=CLAUDE_META | changes))
+    assert oauth.query_client(CLAUDE) is None
+    assert oauth.store.one("SELECT id FROM clients WHERE id=?", (CLAUDE,)) is None
+
+
+@pytest.mark.parametrize("status", [302, 307])
+def test_claude_cimd_redirect_is_never_followed(apps, monkeypatch, status):
+    oauth = apps[2]
+    oauth.store.cache_client(CLAUDE, CLAUDE_META)
+    oauth.store.execute("UPDATE clients SET fetched=? WHERE id=?", (int(time.time()) - 3601, CLAUDE))
+    calls = []
+
+    def response(request):
+        calls.append(str(request.url))
+        return httpx.Response(status, headers={"Location": CLIENT}, json=CLAUDE_META)
+
+    mock_cimd(monkeypatch, response)
+    assert oauth.query_client(CLAUDE) is None
+    assert calls == [CLAUDE]
+
+
+@pytest.mark.parametrize("client_id", [
+    "https://claude.ai/oauth/claude-code-client-metadata",  # Claude Code: loopback callbacks, unsupported
+    "https://claude.com/oauth/mcp-oauth-client-metadata", "https://Claude.ai/oauth/mcp-oauth-client-metadata",
+    "https://claude.ai/oauth/mcp-oauth-client-metadata/", "https://claude.ai\\@other.invalid/oauth/mcp-oauth-client-metadata",
+    " " + CLAUDE, CLAUDE + " ", CLAUDE + "\n", "https://xn--claude-xx.ai/oauth/mcp-oauth-client-metadata",
+    "https://claude.ai:8443/oauth/mcp-oauth-client-metadata", "https://www.claude.ai/oauth/mcp-oauth-client-metadata",
+])
+def test_claude_lookalike_client_ids_never_fetch(apps, claude_cimd, client_id):
+    assert apps[2].query_client(client_id) is None
+    assert not claude_cimd
+
+
+@pytest.mark.parametrize("response", [
+    lambda: httpx.Response(200, text=json.dumps(CLAUDE_META), headers={"Content-Type": "text/html"}),
+    lambda: httpx.Response(200, content=b"{" + b" " * 70000 + b"}", headers={"Content-Type": "application/json"}),
+    lambda: httpx.Response(404, json=CLAUDE_META),
+    lambda: httpx.Response(200, content=b"not json", headers={"Content-Type": "application/json"}),
+    lambda: httpx.Response(200, json=[CLAUDE_META]),
+])
+def test_claude_cimd_bad_responses_fail_closed(apps, monkeypatch, response):
+    oauth = apps[2]
+    mock_cimd(monkeypatch, lambda request: response())
+    assert oauth.query_client(CLAUDE) is None
+    assert oauth.store.one("SELECT id FROM clients WHERE id=?", (CLAUDE,)) is None
+
+
+def test_claude_cimd_stale_cache_only_on_outage(apps, monkeypatch):
+    oauth = apps[2]
+    oauth.store.cache_client(CLAUDE, CLAUDE_META)
+    oauth.store.execute("UPDATE clients SET fetched=? WHERE id=?", (int(time.time()) - 7200, CLAUDE))
+    outage = {"mode": "503"}
+
+    def response(request):
+        if outage["mode"] == "503":
+            return httpx.Response(503)
+        raise httpx.ConnectError("offline", request=request)
+
+    mock_cimd(monkeypatch, response)
+    assert oauth.query_client(CLAUDE).metadata == CLAUDE_META
+    outage["mode"] = "unreachable"
+    assert oauth.query_client(CLAUDE).metadata == CLAUDE_META
+    oauth.store.execute("UPDATE clients SET fetched=? WHERE id=?", (int(time.time()) - 90000, CLAUDE))
+    assert oauth.query_client(CLAUDE) is None
+
+
+def test_claude_and_chatgpt_credentials_are_not_interchangeable(apps, claude_cimd):
+    _, public, oauth = apps
+    chatgpt = tokens(public)
+    bindings = {"client_id": CLAUDE, "redirect_uri": CLAUDE_CALLBACK}
+    claude = exchange(public, authorize(public, **bindings), **bindings).json()
+    # Neither client can refresh with the other's refresh token.
+    assert refresh(public, chatgpt["refresh_token"], client_id=CLAUDE).json()["error"] == "invalid_grant"
+    assert refresh(public, claude["refresh_token"], client_id=CLIENT).json()["error"] == "invalid_grant"
+    # Revocation under the wrong client ID is a silent no-op.
+    for token in (claude["refresh_token"], claude["access_token"]):
+        assert public.post("/oauth/revoke", data={"client_id": CLIENT, "token": token}).status_code == 200
+    assert initialize(public, claude["access_token"]).status_code == 200
+    # Claude may omit resource on refresh or narrow the scope; it can never widen it.
+    narrowed = public.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": CLAUDE,
+                                                 "refresh_token": claude["refresh_token"], "scope": "mcp:read"})
+    assert narrowed.status_code == 200, narrowed.text
+    assert oauth.verify_access(narrowed.json()["access_token"])["scope"] == "mcp:read"
+    assert initialize(public, chatgpt["access_token"]).status_code == 200
 
 
 def test_lan_legacy_protocol_compatibility(apps):
@@ -711,6 +934,7 @@ def test_existing_family_deadline_is_not_extended(apps):
 def test_offline_checkbox_final_scope_and_binding(apps, monkeypatch, requested, checked, expected):
     _, public, oauth = apps
     advance_oauth_clock(monkeypatch, 1800000000)
+    oauth.store.cache_client(CLIENT, META)
     response = public.get("/oauth/authorize", params=auth_params(scope=requested))
     assert response.status_code == 200
     assert 'type="checkbox" name="offline_access" value="1" checked' in response.text
