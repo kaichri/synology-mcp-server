@@ -281,11 +281,23 @@ async def cron_guard(client, payload, agent):
     inherited = route(a)
     rows, auth = await catalog(client, agent)
     primary = payload.get("model") or inherited["primary"]
-    fallback = payload.get("fallbacks", [x for x in inherited["fallbacks"] or [] if x != primary])
+    explicit_fallbacks = payload.get("fallbacks") is not None
+    fallback = (
+        payload["fallbacks"]
+        if explicit_fallbacks
+        else [x for x in inherited["fallbacks"] or [] if x != primary]
+    )
     source = (await client._model_rpc("config.get"))["sourceConfig"]
     cfg = source["agents"]
-    allow = cfg["entries"][agent].get("modelPolicy", cfg["defaults"].get("modelPolicy", {})).get("allow", [])
-    require(fallback, "FALLBACK")
+    entries = cfg.get("entries", {})
+    defaults = cfg.get("defaults", {})
+    allow = entries.get(agent, {}).get("modelPolicy", defaults.get("modelPolicy", {})).get("allow", [])
+    # A job-level model override owns its candidate chain. When it selects the
+    # inherited fallback as primary, that inherited entry is no longer a distinct
+    # fallback; OpenClaw allows the resulting single-candidate chain. Updates
+    # without a model override keep requiring a non-empty fallback chain.
+    if not payload.get("model"):
+        require(fallback, "FALLBACK")
     validate_route(
         primary,
         fallback,
@@ -294,7 +306,7 @@ async def cron_guard(client, payload, agent):
         auth,
         route_policy(source, policy(), rows),
         allow,
-        apply=bool(payload.get("model") or "fallbacks" in payload),
+        apply=bool(payload.get("model") or explicit_fallbacks),
     )
 
 

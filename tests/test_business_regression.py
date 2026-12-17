@@ -36,6 +36,36 @@ def test_web_search_and_fetch_contract(monkeypatch):
                      ("web_fetch_exa", {"urls": ["https://example.org"], "maxCharacters": MAX_TEXT})]
 
 
+def test_web_search_structured_contract(monkeypatch):
+    captured = {}
+
+    class FakeRouter:
+        async def search(self, request):
+            captured["query"] = request.query
+            captured["num_results"] = request.num_results
+            return {
+                "provider": "exa_direct",
+                "results": [
+                    {
+                        "title": "Example result",
+                        "url": "https://example.org/article",
+                        "text": "A bounded snippet.",
+                        "published_at": "2026-12-17T08:00:00Z",
+                    }
+                ],
+                "fallbacks": [],
+                "raw_text": "opaque provider text",
+            }
+
+    monkeypatch.setattr(server, "_exa_router", lambda: FakeRouter())
+    result = json.loads(asyncio.run(server.web_search("query", 3, structured=True)))
+    assert captured == {"query": "query", "num_results": 3}
+    assert result["provider"] == "exa_direct"
+    assert result["results"][0]["url"] == "https://example.org/article"
+    assert result["results"][0]["published_at"] == "2026-12-17T08:00:00Z"
+    assert "raw_text" not in result
+
+
 def test_youtube_metadata_contract(monkeypatch):
     calls = []
     def fake_run(cmd, *a, **kw):

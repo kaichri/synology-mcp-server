@@ -1,0 +1,25 @@
+{
+  "name": "openclaw-ck-mcp-search",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Native OpenClaw web_search provider backed by CK MCP.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.22.1 <25 || >=26.12.1"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "openclaw": {
+    "extensions": ["./index.js"],
+    "install": {
+      "minHostVersion": ">=2026.10.8"
+    },
+    "compat": {
+      "pluginApi": ">=2026.10.8"
+    },
+    "build": {
+      "openclawVersion": "2026.10.8"
+    }
+  }
+}

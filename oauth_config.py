@@ -1,14 +1,141 @@
 """Validated configuration; public URLs never come from request headers."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import base64
 import binascii
 import ipaddress
+import logging
 import os
 from pathlib import Path
 import re
+import secrets
+import stat
+import tempfile
 from urllib.parse import urlsplit
 
 from argon2 import extract_parameters, Type
+
+
+OPENCLAW_SEARCH_TOKEN_PATH = "/openclaw-job-configs/.openclaw-search-token"
+
+
+def _valid_search_token(value):
+    return (
+        isinstance(value, str)
+        and 32 <= len(value) <= 4096
+        and all(32 < ord(c) < 127 for c in value)
+    )
+
+
+def _read_search_token_file(path):
+    """Read a regular, non-symlink token file without exposing its contents."""
+    target = Path(path)
+    try:
+        info = target.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+        return None
+    try:
+        value = target.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+    return value if _valid_search_token(value) else None
+
+
+def _write_search_token_atomic(target):
+    """Atomically create a token file with mode 0644 and return the token."""
+    token = secrets.token_urlsafe(32)
+    try:
+        descriptor, temp_name = tempfile.mkstemp(
+            prefix="." + target.name + ".",
+            suffix=".tmp",
+            dir=str(target.parent),
+        )
+    except OSError:
+        logging.getLogger(__name__).warning(
+            "OpenClaw search endpoint disabled: token temp file could not be created"
+        )
+        return ""
+    temporary = Path(temp_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(token + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, target)
+    except OSError:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        logging.getLogger(__name__).warning(
+            "OpenClaw search endpoint disabled: token file could not be written"
+        )
+        return ""
+    return token
+
+
+def resolve_openclaw_search_token(env=None):
+    """Resolve the dedicated OpenClaw search token.
+
+    Explicit environment/file configuration wins. If neither is set, a random
+    token is created once in the existing rw job-configs mount, so no new
+    container mount or environment variable is required on the NAS. The file is
+    readable by the OpenClaw UID inside the 0700 workspace; failures never log
+    or return the token value.
+    """
+    env = os.environ if env is None else env
+    explicit = secret("OPENCLAW_SEARCH_CLIENT_TOKEN")
+    if explicit:
+        return explicit
+    configured_path = env.get("OPENCLAW_SEARCH_TOKEN_PATH")
+    explicit_path = configured_path is not None
+    path = configured_path if explicit_path else OPENCLAW_SEARCH_TOKEN_PATH
+    if not path:
+        return ""
+    target = Path(path)
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        info = None
+    except OSError:
+        raise ValueError("OPENCLAW_SEARCH_TOKEN_PATH is not accessible") from None
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(
+                "OPENCLAW_SEARCH_TOKEN_PATH must be a regular non-symlink file"
+            )
+        value = _read_search_token_file(target)
+        if value:
+            return value
+        if explicit_path:
+            raise ValueError(
+                "OPENCLAW_SEARCH_TOKEN_PATH must contain a valid search token"
+            )
+        # The default auto-provisioned file is not operator-managed. A
+        # crash-truncated file is replaced atomically instead of bricking
+        # CK MCP startup on every restart.
+        logging.getLogger(__name__).warning(
+            "OpenClaw search token file was invalid; regenerating the default file"
+        )
+        try:
+            target.unlink()
+        except OSError:
+            raise ValueError(
+                "OPENCLAW_SEARCH_TOKEN_PATH could not replace an invalid token file"
+            ) from None
+    if not target.parent.is_dir():
+        if explicit_path:
+            raise ValueError("OPENCLAW_SEARCH_TOKEN_PATH parent directory does not exist")
+        return ""
+    token = _write_search_token_atomic(target)
+    if not token:
+        return ""
+    logging.getLogger(__name__).info(
+        "OpenClaw search endpoint token provisioned in the job-configs mount"
+    )
+    return token
 
 
 def validate_password_hash(value: str) -> str:
@@ -53,6 +180,7 @@ class OAuthConfig:
     lan_host: str = "192.168.1.50"
     legacy_token: str = ""
     allow_legacy_token: bool = True
+    openclaw_search_token: str = field(default="", repr=False)
 
     def __post_init__(self):
         parsed = urlsplit(self.public_base_url)
@@ -78,6 +206,18 @@ class OAuthConfig:
         if not (60 <= self.access_seconds <= 3600 and 60 <= self.refresh_seconds <= 63072000
                 and 30 <= self.code_seconds <= 300):
             raise ValueError("Invalid OAuth token lifetime")
+        if self.openclaw_search_token:
+            if (not 32 <= len(self.openclaw_search_token) <= 4096
+                    or any(ord(c) < 33 or ord(c) > 126 for c in self.openclaw_search_token)):
+                raise ValueError(
+                    "OPENCLAW_SEARCH_CLIENT_TOKEN must be 32-4096 printable, non-whitespace characters"
+                )
+            if self.legacy_token and secrets.compare_digest(
+                self.openclaw_search_token, self.legacy_token
+            ):
+                raise ValueError(
+                    "OPENCLAW_SEARCH_CLIENT_TOKEN must differ from MCP_AUTH_TOKEN"
+                )
 
     @property
     def resource(self):
@@ -96,4 +236,5 @@ class OAuthConfig:
             lan_host=os.environ.get("MCP_LAN_HOST", "192.168.1.50"),
             legacy_token=secret("MCP_AUTH_TOKEN"),
             allow_legacy_token=boolean_env("MCP_ALLOW_LEGACY_TOKEN", True),
+            openclaw_search_token=resolve_openclaw_search_token(),
         )

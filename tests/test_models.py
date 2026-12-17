@@ -213,6 +213,91 @@ def test_job_override(env, model):
         run(client.cron_update(job_id="job-1", patch=patch, expected_config_revision="stale"))
 
 
+def test_job_override_to_inherited_fallback(env):
+    client, data, *_ = env
+    # The global fallback B is a valid eligible route. Selecting it as the job's
+    # primary must not leave a duplicate fallback and then fail MODEL_FALLBACK.
+    patch = {"payload": {"kind": "agentTurn", "model": B}}
+    result = run(
+        client.cron_update(job_id="job-1", patch=patch, expected_config_revision="rev-1")
+    )
+    assert result["ok"] is True
+    assert result["result"]["payload"]["model"] == B
+    assert client.rpc.await_args_list[-2].args[1]["patch"] == patch
+
+
+def test_job_override_with_explicit_empty_fallbacks(env):
+    client, data, *_ = env
+    patch = {"payload": {"kind": "agentTurn", "model": B, "fallbacks": []}}
+    result = run(
+        client.cron_update(job_id="job-1", patch=patch, expected_config_revision="rev-1")
+    )
+    assert result["ok"] is True
+    assert result["result"]["payload"]["model"] == B
+    assert result["result"]["payload"]["fallbacks"] == []
+
+
+def test_thinking_only_update_cannot_clear_inherited_fallbacks(env):
+    client, data, *_ = env
+    data["cron.get"]["payload"].pop("model", None)
+    patch = {"payload": {"kind": "agentTurn", "fallbacks": []}}
+    with pytest.raises(OpenClawError, match="MODEL_FALLBACK"):
+        run(
+            client.cron_update(
+                job_id="job-1", patch=patch, expected_config_revision="rev-1"
+            )
+        )
+
+
+def test_job_override_to_inherited_fallback_with_existing_route_policy(env, monkeypatch):
+    client, data, _, _ = env
+    preset = "openrouter/@preset/openclaw-cloud"
+    cfg = data["config.get"]["sourceConfig"]
+    cfg["agents"]["defaults"]["model"] = {"primary": A, "fallbacks": [preset]}
+    cfg["agents"]["defaults"]["models"] = {A: {}, preset: {}}
+    data["agents.list"]["agents"][0]["model"] = {"primary": A, "fallbacks": [preset]}
+    data["models.list"]["models"].append(
+        {
+            "provider": "openrouter",
+            "id": "@preset/openclaw-cloud",
+            "available": True,
+            "supportsTools": True,
+            "thinkingLevels": [{"id": "low"}, {"id": "high"}],
+        }
+    )
+    data["models.authStatus"]["providers"].append(
+        {"provider": "openrouter", "status": "static", "profiles": []}
+    )
+    monkeypatch.setattr(m, "policy", lambda: {})
+    data["cron.get"]["payload"] = {
+        "kind": "agentTurn",
+        "message": "Check status",
+        "model": preset,
+        "thinking": "low",
+        "toolsAllowIsDefault": True,
+    }
+    patch = {"payload": {"kind": "agentTurn", "model": preset}}
+    result = run(
+        client.cron_update(job_id="job-1", patch=patch, expected_config_revision="rev-1")
+    )
+    assert result["ok"] is True
+    assert result["result"]["payload"]["model"] == preset
+
+
+def test_job_override_keeps_missing_inherited_fallback_rejected(env):
+    client, data, *_ = env
+    data["cron.get"]["payload"].pop("model", None)
+    data["agents.list"]["agents"][0]["model"] = {"primary": A, "fallbacks": []}
+    data["cron.get"]["payload"]["model"] = None
+    patch = {"payload": {"kind": "agentTurn", "thinking": "low"}}
+    with pytest.raises(OpenClawError, match="MODEL_FALLBACK"):
+        run(
+            client.cron_update(
+                job_id="job-1", patch=patch, expected_config_revision="rev-1"
+            )
+        )
+
+
 def test_scope_and_kill_switch(apps):  # noqa: F811
     _, public, _ = apps
     _, headers = tools_list(public, "test-only-legacy-token")

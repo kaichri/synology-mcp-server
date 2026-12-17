@@ -1,0 +1,82 @@
+{
+  "id": "ck-mcp-search",
+  "name": "CK MCP Search",
+  "description": "Native OpenClaw web_search provider backed by the central CK MCP search infrastructure.",
+  "categories": ["web"],
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "webSearchProviders": ["ck-mcp"]
+  },
+  "setup": {
+    "providers": [
+      {
+        "id": "ck-mcp",
+        "envVars": ["CK_MCP_SEARCH_TOKEN"]
+      }
+    ]
+  },
+  "uiHints": {
+    "webSearch.baseUrl": {
+      "label": "CK MCP search endpoint",
+      "help": "Private LAN URL ending in /openclaw/mcp. Plain HTTP is only accepted for loopback or RFC1918 addresses.",
+      "placeholder": "http://<NAS_LAN_IP>:8000/openclaw/mcp"
+    },
+    "webSearch.apiKey": {
+      "label": "OpenClaw search client token",
+      "help": "Dedicated token accepted only by CK MCP /openclaw/mcp. Prefer file:/home/node/.openclaw/workspace/job-configs/.openclaw-search-token for the auto-provisioned token; literal or env refs are also accepted. Never reuse MCP_AUTH_TOKEN or OAuth credentials.",
+      "sensitive": true,
+      "placeholder": "search-client-token"
+    },
+    "webSearch.timeoutSeconds": {
+      "label": "Search timeout (seconds)",
+      "help": "Optional per-provider timeout (1-120). Defaults to tools.web.search.timeoutSeconds or 60s."
+    }
+  },
+  "configGroups": [
+    {
+      "id": "web-search",
+      "title": "Web search",
+      "order": 10,
+      "properties": ["webSearch"]
+    }
+  ],
+  "configContracts": {
+    "secretInputs": {
+      "paths": [
+        {
+          "path": "webSearch.apiKey",
+          "expected": "string",
+          "ownerKind": "capability"
+        }
+      ]
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "webSearch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "baseUrl": {
+            "type": "string",
+            "description": "Private CK MCP search endpoint ending in /openclaw/mcp."
+          },
+          "apiKey": {
+            "type": ["string", "object"],
+            "description": "Literal token, env SecretRef, or file:<absolute path> to the CK MCP-provisioned token."
+          },
+          "timeoutSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 120,
+            "description": "Optional per-provider search timeout in seconds."
+          }
+        }
+      }
+    }
+  }
+}

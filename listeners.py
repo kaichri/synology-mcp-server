@@ -42,6 +42,11 @@ WRITE_TOOLS = frozenset({
     "worker_config_update",
 })
 
+# Dedicated CK-MCP search client used by the OpenClaw provider adapter. It is
+# authenticated at the LAN HTTP boundary and limited to these read-only tools.
+OPENCLAW_SEARCH_PATH = "/openclaw/mcp"
+OPENCLAW_SEARCH_TOOLS = frozenset({"web_search", "web_fetch"})
+
 # Administrative Worker MCP tools. They require their own admin scope on top of
 # the operator allowlist and the separately provisioned upstream admin token:
 # regular OAuth read/write permissions never authorize them.
@@ -84,8 +89,13 @@ class ToolSecurityMetadata:
     """SDK context middleware returns wire dictionaries and enforces per-tool OAuth scopes."""
     async def __call__(self, ctx, call_next):
         oauth = ctx.request.scope.get("mcp_external_oauth") if ctx.request is not None else None
+        search_client = bool(
+            ctx.request is not None and ctx.request.scope.get("ck_openclaw_search")
+        )
         if ctx.method == "tools/call":
             params = ctx.params if isinstance(ctx.params, dict) else vars(ctx.params)
+            if search_client and params.get("name") not in OPENCLAW_SEARCH_TOOLS:
+                return tool_error("This client is restricted to CK MCP web_search and web_fetch.")
             if params.get("name") in OAUTH_ONLY - WORKER_TOOLS:
                 args = params.get("arguments") or {}
                 if not isinstance(args, dict) or set(args) & {"chat_id", "chatId", "bot_token", "token", "botToken"}:
@@ -114,6 +124,8 @@ class ToolSecurityMetadata:
             scopes = (ctx.request.scope.get("mcp_oauth_scopes") or set()) if ctx.request is not None else set()
             tools = []
             for tool in result["tools"]:
+                if search_client and tool.get("name") not in OPENCLAW_SEARCH_TOOLS:
+                    continue
                 if not identity and tool.get("name") in OAUTH_ONLY:
                     continue
                 if external:
@@ -173,6 +185,58 @@ class ProtocolCompatibility:
         if scope["type"] == "http":
             scope = dict(scope)
             scope["headers"] = _clamp_protocol_headers(scope["headers"])
+        await self.app(scope, receive, send)
+
+
+class OpenClawSearchAuthorization:
+    """Token gate for the dedicated CK MCP endpoint used by OpenClaw.
+
+    The existing LAN /mcp listener remains unchanged for trusted LAN clients.
+    Only /openclaw/mcp requires the dedicated bearer token and is rewritten to
+    the normal MCP route with a marker that restricts tools to web search/fetch.
+    """
+    def __init__(self, app, token):
+        self.app, self.token = app, token
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("path") != OPENCLAW_SEARCH_PATH:
+            return await self.app(scope, receive, send)
+        if not self.token:
+            response = JSONResponse(
+                {"error": "not_found"},
+                status_code=404,
+                headers={"Cache-Control": "no-store"},
+            )
+            return await response(scope, receive, send)
+        auth_headers = [
+            value.decode("latin-1")
+            for key, value in scope.get("headers", [])
+            if key == b"authorization"
+        ]
+        valid = False
+        if len(auth_headers) == 1:
+            parts = auth_headers[0].split()
+            if (
+                len(parts) == 2
+                and parts[0].lower() == "bearer"
+                and len(parts[1]) <= 4096
+            ):
+                valid = secrets.compare_digest(parts[1].encode(), self.token.encode())
+        if not valid:
+            response = JSONResponse(
+                {"error": "invalid_token"},
+                status_code=401,
+                headers={
+                    "WWW-Authenticate": 'Bearer realm="openclaw-search"',
+                    "Cache-Control": "no-store",
+                },
+            )
+            return await response(scope, receive, send)
+        scope = dict(scope)
+        scope["path"] = "/mcp"
+        if "raw_path" in scope:
+            scope["raw_path"] = b"/mcp"
+        scope["ck_openclaw_search"] = True
         await self.app(scope, receive, send)
 
 
@@ -290,6 +354,8 @@ def create_apps(mcp, config):
     lan = mcp.streamable_http_app(transport_security=lan_security, stateless_http=False, json_response=False)
     external = mcp.streamable_http_app(transport_security=external_security, stateless_http=False, json_response=False)
     lan.add_middleware(ProtocolCompatibility)
+    if config.openclaw_search_token:
+        lan.add_middleware(OpenClawSearchAuthorization, token=config.openclaw_search_token)
     async def health(request):
         try:
             row = await run_in_threadpool(oauth.store.one, "SELECT 1 FROM settings WHERE name='signing_key'")

@@ -961,6 +961,11 @@
         "query": {
           "title": "Query",
           "type": "string"
+        },
+        "structured": {
+          "default": false,
+          "title": "Structured",
+          "type": "boolean"
         }
       },
       "required": [

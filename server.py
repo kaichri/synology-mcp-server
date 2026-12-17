@@ -755,12 +755,21 @@ def _exa_router():
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 async def web_search(
     query: str,
-    num_results: int = 5
+    num_results: int = 5,
+    structured: bool = False
 ) -> str:
 
-    """Search ranked sources; automatically fall back from Direct Exa in auto mode."""
+    """Search ranked sources; automatically fall back from Direct Exa in auto mode.
+
+    Set structured=true to return the bounded Exa result envelope as JSON for
+    integrations; the default remains the existing text rendering.
+    """
     try:
-        return render(await _exa_router().search(SearchRequest(query, num_results)))
+        result = await _exa_router().search(SearchRequest(query, num_results))
+        if structured:
+            result.pop("raw_text", None)
+            return json.dumps(result, ensure_ascii=False)
+        return render(result)
     except ExaError as error:
         return json.dumps({"error": error.as_dict()})
 

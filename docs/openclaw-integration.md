@@ -129,7 +129,7 @@ Keep `openclaw/config/` (`openclaw.json`, SQLite DBs), `openclaw/auth/`, and `wo
 | Host Path | Container Path (`synology-mcp`) | Mode | Purpose |
 | --- | --- | --- | --- |
 | `.../openclaw/workspace/scripts` | `/openclaw-scripts` | `:ro` | Read-only access to registered `.mjs` scripts and runtime status/baseline files |
-| `.../openclaw/workspace/job-configs` | `/openclaw-job-configs` | `:rw` | Owned `10001:1000` (`0750`), files `0644`: CK MCP writes validated JSON configs; OpenClaw (`1000:1000`) reads them |
+| `.../openclaw/workspace/job-configs` | `/openclaw-job-configs` | `:rw` | Owned `10001:1000` (`0750`), files `0644`: CK MCP writes validated JSON configs and the auto-provisioned `.openclaw-search-token`; OpenClaw (`1000:1000`) reads them |
 | `.../mcp-server/openclaw-resources.json` | `/run/config/openclaw-resources.json` | `:ro` | Server-side resource registry (immutable to both containers) |
 
 ### Reference Use Case & Future Jobs
@@ -145,6 +145,21 @@ Keep `openclaw/config/` (`openclaw.json`, SQLite DBs), `openclaw/auth/`, and `wo
   - **OpenClaw group lockdown:** Configure `channels.telegram.groupPolicy: "allowlist"`, explicit `groupAllowFrom` user IDs, and remove `groups["*"]` in favor of only the explicitly allowed private supergroup ID (granting the bot only `Manage Topics` admin permission).
 - **News Monitor (deferred):** Do **not** enable writable feed URLs until `news-status.mjs` replaces `execSync(curl ...)` with native `fetch()` **and** enforces SSRF protections (no private IP/loopback targets, safe redirect handling, DNS-rebinding mitigation).
 - **Preservation across deployments:** External mounted configs (`job-configs/*.json`) and the NAS-local registry (`openclaw-resources.json`) are excluded from Git and Docker build contexts so future CK MCP updates never overwrite live production configurations with repository examples.
+
+### Native OpenClaw Web Search via CK MCP
+
+The optional native `web_search` provider adapter is documented in
+[OpenClaw search provider](openclaw-search-provider.md). CK MCP exposes an
+additional token-gated endpoint on the existing LAN listener at `/openclaw/mcp`
+(never on the public OAuth listener). The endpoint accepts the dedicated
+OpenClaw search client token and restricts tools server-side to `web_search` and
+`web_fetch`; `/mcp` and all existing OAuth/legacy behavior remain unchanged.
+`web_search` keeps its text default and adds an optional `structured: true`
+mode used by the adapter. The adapter reads the auto-provisioned
+`.openclaw-search-token` from the existing job-configs mount, so no new mount,
+Compose service or WAN port is required. The one-time plugin installation uses
+the official Gateway `plugins.install` path with a temporary, subsequently
+removed device pairing; normal operation requires no paired device.
 
 ### Remaining Optional Improvements (Not Yet Implemented)
 

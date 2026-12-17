@@ -1,0 +1,24 @@
+{
+  "tools": {
+    "web": {
+      "search": {
+        "provider": "ck-mcp",
+        "timeoutSeconds": 60,
+        "maxResults": 5
+      }
+    }
+  },
+  "plugins": {
+    "entries": {
+      "ck-mcp-search": {
+        "enabled": true,
+        "config": {
+          "webSearch": {
+            "baseUrl": "http://<NAS_LAN_IP>:8000/openclaw/mcp",
+            "apiKey": "file:/home/node/.openclaw/workspace/job-configs/.openclaw-search-token"
+          }
+        }
+      }
+    }
+  }
+}
