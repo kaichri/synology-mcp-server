@@ -3,10 +3,13 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
-## [0.3.1] - Unreleased
+## [0.3.1] - 2026-12-18
 
-Status: deployed to production on 2026-12-18 and live-verified with ChatGPT and Claude
-(Web connector via CIMD). Not yet tagged or released; pending the live refresh-token test.
+Status: released as v0.3.1 after maintainer approval and a green CI run.
+Deployed to production on 2026-12-18 and live-verified with ChatGPT and Claude
+(custom connector via CIMD). Refresh-token rotation passed the automated tests;
+the live refresh observation after access-token expiry is still pending. No
+Docker images are published as part of this release.
 
 ### Fixed
 

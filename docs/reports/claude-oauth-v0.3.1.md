@@ -1,6 +1,6 @@
 # CK MCP v0.3.1 – Claude OAuth Compatibility Report
 
-Status as of 2026-12-18: deployed to production and live-verified with ChatGPT and Claude. Merge, tag and release require a confirmed live refresh-token renewal first.
+Status as of 2026-12-18: deployed to production, live-verified with ChatGPT and Claude, and released as v0.3.1. The maintainer waived the live refresh gate for the release: refresh rotation passed the automated tests, while the live observation after access-token expiry is still pending.
 
 ## Summary
 
@@ -10,7 +10,7 @@ Status as of 2026-12-18: deployed to production and live-verified with ChatGPT a
 | Live verification with Claude | Yes, after the production deployment (connector, consent and tool use by the operator) |
 | Claude's published CIMD document | Fetched without redirects (HTTP 200, `application/json`); test data mirrors it |
 | Independent Worker MCP review | Not performed: no Worker tool was available in the implementing session, and calling the worker outside CK MCP is not allowed by AGENTS.md |
-| Live refresh-token renewal | **Pending** |
+| Refresh-token rotation | Automated tests passed; live observation after expiry **pending** (release gate waived by the maintainer) |
 
 ## Production deployment and live verification (2026-12-18)
 
@@ -26,7 +26,7 @@ The deployment used the shared NAS administration. The image was first built fro
 | Existing ChatGPT connection | works without reconnecting (`current_time`); existing grants remain valid |
 | Claude custom connector | CIMD connection, consent, token exchange, tool discovery and tool use succeeded |
 | OAuth database upgrade/rollback | verified offline: v0.3.0 tokens keep working on v0.3.1; after a rollback, ChatGPT grants stay valid |
-| Refresh after more than 1 h | **pending** |
+| Refresh after more than 1 h | automated: passed; live: **pending** |
 
 Side finding: `worker_status` reports `NOT_CONFIGURED`. This is not a regression. The production configuration had no precheck token (`WORKER_MCP_PRECHECK_TOKEN_FILE`, Worker scope `worker:read`) under v0.3.0 either. The Worker code is unchanged, and secret mounts and limits are identical before and after the deployment. Adding it requires a new Worker token and is a separate change.
 
