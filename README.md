@@ -15,7 +15,7 @@ The server also provides anonymous, read-only discovery and reading of public X/
 | Access | Endpoint | Authentication |
 | --- | --- | --- |
 | Trusted LAN | `http://<NAS_LAN_IP>:8000/mcp` | None |
-| ChatGPT / Internet | `https://mcp.example.com/mcp` | OAuth 2.1, Authorization Code + PKCE S256 |
+| ChatGPT / Claude / Internet | `https://mcp.example.com/mcp` | OAuth 2.1, Authorization Code + PKCE S256 |
 | Existing Internet clients | The same public endpoint | `Authorization: Bearer <MCP_AUTH_TOKEN>` remains supported |
 
 Authentication depends exclusively on the listener. `Host`, client IP, `X-Forwarded-For`, `X-Real-IP`, and `X-Forwarded-Host` never bypass external authentication. Host and origin checks also protect the MCP transport but do not select authentication. Proxy headers are not used to generate public URLs.
@@ -402,7 +402,7 @@ Existing mcp_dart protocol-header compatibility remains for LAN and legacy Inter
 
 Select your public MCP URL, represented here as `https://mcp.example.com/mcp`, with OAuth in ChatGPT's MCP/app dialog. Prefer CIMD; no manually entered client secret is needed. The server advertises `client_id_metadata_document_supported=true` and `token_endpoint_auth_methods_supported=["none"]`. It reads the current ChatGPT metadata document and chooses the supported intersection `none`; the singular legacy preference `private_key_jwt` does not prevent this compatible choice.
 
-This private server permits CIMD URLs only at `https://chatgpt.com/oauth/client.json` or `https://chatgpt.com/oauth/<callback_id>/client.json`. Allowed redirects are `https://chatgpt.com/connector_platform_oauth_redirect` and `https://chatgpt.com/connector/oauth/<callback_id>`, additionally matched **exactly** against published client metadata. No other hosts/paths, wildcards, credentials, fragments, or query strings are allowed. HTTPS fetching has a timeout, a 64-KiB size limit, exact JSON content-type validation, `trust_env=False`, and no redirect following. The server provides no DCR, OIDC, or `private_key_jwt` endpoints. ChatGPT also supports DCR/static clients, but the selected CIMD configuration does not require them.
+For ChatGPT, CK MCP accepts `https://chatgpt.com/oauth/client.json` and `https://chatgpt.com/oauth/<callback_id>/client.json`. ChatGPT callbacks are `https://chatgpt.com/connector_platform_oauth_redirect` and `https://chatgpt.com/connector/oauth/<callback_id>` (the existing policy also accepts explicit port 443). Each requested callback must match an entry in the metadata for that exact client ID.
 
 Expected flow:
 
@@ -418,6 +418,17 @@ Expected flow:
 Published issuer metadata currently enables the stable callback `https://chatgpt.com/connector_platform_oauth_redirect`. The actual client metadata document is authoritative. LAN clients and existing static Internet token clients remain usable in parallel.
 
 After deploying new tools or scopes (such as `mcp:write` for OpenClaw cron writes), reconnect the connector in ChatGPT to refresh Tool Discovery and OAuth consent. Admin scopes are never requested by a normal connector; if an operator needs them, use a separate grant that explicitly requests `mcp:read` plus the admin scope. If browser-based OAuth from your local LAN times out while MCP read calls continue working, check for a **NAT-Loopback / Split-DNS** issue before debugging OAuth or the reverse proxy — see [OpenClaw integration & OAuth networking troubleshooting](docs/openclaw-integration.md#5-oauth-browser-troubleshooting-nat-loopback--split-dns).
+
+## Connect Claude Web, Claude Desktop or Cowork
+
+1. In Claude, add a custom connector (Settings → Connectors → Add custom connector; in a Team or Enterprise organization an owner adds it in the organization's connector settings first).
+2. Enter the public CK MCP URL, including its exact `/mcp` path, for example `https://mcp.example.com/mcp`.
+3. Leave the optional OAuth client ID and client secret empty. Because CK MCP advertises `client_id_metadata_document_supported=true` together with the public-client method `none`, Claude identifies itself with its published Client ID Metadata Document (CIMD), even where its UI offers DCR. Then sign in on the CK MCP consent page, check that it names `claude.ai` as the return host, and approve.
+4. Enable the connector for the conversation and ask it to call `current_time` to verify access.
+
+CK MCP accepts the exact Claude client ID `https://claude.ai/oauth/mcp-oauth-client-metadata` and the exact callback `https://claude.ai/api/mcp/auth_callback`. The usual discovery challenge requests `mcp:read`. Claude can also request `offline_access` for renewal, subject to consent. Web, Desktop and Cowork use the remote connector from Anthropic's cloud. Use the existing public HTTPS endpoint. See the [Claude setup guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) and [authentication reference](https://claude.com/docs/connectors/building/authentication).
+
+CK MCP implements public-client CIMD, Authorization Code with PKCE S256 and rotating refresh tokens. Supported client IDs and callbacks are limited to the ChatGPT and Claude entries above. Each provider has its own callback policy and the consent form identifies its callback host. CK MCP has no DCR, confidential-client authentication (`private_key_jwt`, `/confidential_client`), OIDC, JWT-bearer grant or Claude Code loopback support; Claude Code's own client ID `https://claude.ai/oauth/claude-code-client-metadata` is rejected. Claude's default challenge grants only `mcp:read` (plus optional `offline_access`), so write tools stay unavailable to it. Claude reaches the server from Anthropic's cloud over IPv4 only: the public hostname needs a public A record, and any WAF or geo filter in front of it must admit [Anthropic's outbound IP ranges](https://platform.claude.com/docs/en/api/ip-addresses). See [the security policy](SECURITY.md#oauth-client-metadata) for fetch and cache rules and the [NAS runbook](docs/nas-deployment-management.md#ck-mcp-v031-claude-oauth) for release smoke tests.
 
 ## curl tests
 

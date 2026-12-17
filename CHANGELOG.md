@@ -3,6 +3,36 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
+## [0.3.1] - Unreleased
+
+Status: prepared locally; not yet deployed, pushed or released.
+
+### Fixed
+
+- Claude custom connectors (Claude Web, Desktop and Cowork) failed with
+  `invalid_client` because `query_client()` accepted only ChatGPT CIMD URLs.
+
+### Added
+
+- Claude as a second explicitly trusted public OAuth client: exact client ID
+  `https://claude.ai/oauth/mcp-oauth-client-metadata` and exact callback
+  `https://claude.ai/api/mcp/auth_callback`. Claude's metadata must name
+  itself, list only that callback and use `token_endpoint_auth_method=none`.
+- The consent page shows the validated callback host, and its CSP
+  `form-action` is limited to CK MCP and that provider.
+- Offline tests for the Claude OAuth/MCP flow, lookalike and manipulated
+  client IDs and metadata, fetch failures, stale-cache rules, cross-provider
+  callbacks and tokens, and credential isolation between ChatGPT and Claude.
+
+### Security
+
+- Callback validation is now bound to the provider: a Claude client cannot use
+  a ChatGPT callback and vice versa, even if its metadata lists one.
+- Unchanged: no DCR, no confidential clients, no JWT-bearer grant, no Claude
+  Code loopback callbacks; SSRF, redirect, timeout, size and cache rules; PKCE
+  S256, state, resource binding, scopes, refresh rotation and revocation. The
+  OAuth database schema and existing ChatGPT grants are unchanged.
+
 ## [0.3.0] - 2026-12-17
 
 Status: released as v0.3.0.

@@ -80,6 +80,8 @@ All settings are optional; when `OPENCLAW_URL` or `OPENCLAW_GATEWAY_TOKEN` is un
 
 Existing MCP read calls from ChatGPT continue to work (they originate from OpenAI's cloud servers), while **browser-based OAuth authorization** (e.g. reconnecting or granting `mcp:write`) from a client inside the **same LAN** fails with a connection timeout on `https://mcp.example.com`.
 
+The same applies to Claude custom connectors (v0.3.1+): Claude's discovery, token and MCP calls come from Anthropic's cloud, but the CK MCP consent page opens in the local browser and is subject to the same NAT-Loopback / Split-DNS behaviour.
+
 ### Diagnostic Steps (Windows PowerShell)
 
 Verify TCP and HTTPS reachability before debugging OAuth or MCP configuration:

@@ -23,4 +23,10 @@ Include the affected revision, impact, prerequisites and a minimal reproduction 
 - Keep optional write-capable integrations disabled unless explicitly required and scoped. Treat retrieved content and worker results as untrusted.
 - Review [README.md](README.md) and [AGENTS.md](AGENTS.md) for deployment and security requirements.
 
+## OAuth client metadata
+
+- The [client ID allowlist and callback rules](README.md#connect-claude-web-claude-desktop-or-cowork) constrain fetches to the supported HTTPS metadata URLs and callbacks to the matching provider. The requested callback must match an entry in that client's published document.
+- Metadata fetches verify TLS, ignore ambient proxy settings, disable redirects, use a five-second HTTP timeout and accept only a successful JSON response up to 64 KiB. Cache entries are keyed by exact client ID and fresh for one hour. A transport failure or HTTP 5xx can use a validated entry up to 24 hours old. Redirects and invalid documents fail closed.
+- The consent page identifies the callback host and restricts form navigation to CK MCP and that provider. Authorization requires PKCE S256, state and the exact public resource. The operator approves resource scopes, and offline consent controls issuance of rotating, client-bound refresh tokens. Code or refresh-token reuse revokes the token family.
+
 This policy describes reporting and operational guidance; it is not a security guarantee or evidence of a completed audit.
