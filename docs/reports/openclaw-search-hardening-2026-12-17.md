@@ -1,277 +1,277 @@
-# OpenClaw Search: Hardening, Modellwiederherstellung und Release-Vorbereitung
+# OpenClaw Search: Hardening, Model Restoration and Release Preparation
 
-Stand: 2026-12-17 (Europe/Vienna). Öffentliche Zusammenfassung; vollständige
-Betriebsunterlagen (Plan-Digests, Image-IDs, Backup-Referenzen, Roh-Evidenz)
-liegen in den privaten Operator-Unterlagen unter
+Status: 2026-12-17 (Europe/Vienna). Public summary; complete operational
+records (plan digests, image IDs, backup references and raw evidence) are
+kept in the private operator records under
 `.venv/deployment/openclaw-websearch/`.
 
-## 1. Ergebnis und GO/NO-GO
+## 1. Outcome and GO/NO-GO
 
-| Gegenstand | Status |
+| Subject | Status |
 | --- | --- |
-| Sicherheitsstatus | **GO mit dokumentierten Restrisiken**; keine kritische Lücke gefunden |
-| Token-Datei / `0600` | **Nicht umgestellt**: `0600` würde OpenClaw den Lesezugriff entziehen; Analyse und Migration vorbereitet |
-| Cron-Job-Modelle | **Stock Watchlist und Energie-Tarifmonitor auf `openai/gpt-6-luna` zurückgestellt**, Original-Fallbacks/Thinking wiederhergestellt |
-| Suchprovider-Hardening | **GO**: Filter nur für Direct Exa, echtes Filter-Echo, fail-closed bei Mischversionen |
-| Tests | **757 passed, 3 skipped**; Plugin **26/26**; Clean-Source-Lauf und frische venv **757/3** und **26/26** |
-| Produktionsstatus | **GO**: CK MCP, Worker MCP und OpenClaw healthy; neue CK-MCP-Version aktiv; Filter-End-to-End verifiziert |
-| Release-Vorbereitung | **GO**; Version **v0.3.0**, Plugin **0.2.0** |
-| GitHub-Push / öffentliches Release | **GO**; Betreiberfreigabe erteilt; Veröffentlichung als v0.3.0 aus dem finalen Release-Commit, Tag/Release erst nach grünem CI |
+| Security status | **GO with documented residual risks**; no critical vulnerability found |
+| Token file / `0600` | **Not changed**: `0600` would revoke OpenClaw's read access; analysis and migration prepared |
+| Cron job models | **Stock Watchlist and Energy Tariff Monitor restored to `openai/gpt-6-luna`**, original fallbacks/thinking restored |
+| Search provider hardening | **GO**: filters only for Direct Exa, actual filter echo, fail-closed for mixed versions |
+| Tests | **757 passed, 3 skipped**; plugin **26/26**; clean-source run and fresh venv **757/3** and **26/26** |
+| Production status | **GO**: CK MCP, Worker MCP and OpenClaw healthy; new CK MCP version active; filters verified end-to-end |
+| Release preparation | **GO**; version **v0.3.0**, plugin **0.2.0** |
+| GitHub push / public release | **GO**; operator approval granted; publish v0.3.0 from the final release commit, tag/release only after successful CI |
 
-Der reguläre 13:00-Uhr-Lauf der Stock Watchlist wurde auf ausdrückliche
-Anweisung nicht abgewartet; er ist eine ausstehende, nicht blockierende
-Produktionsbeobachtung. Der isolierte GPT-6-Luna-Test nach der Rückstellung
-war erfolgreich.
+By explicit instruction, the regular 13:00 Stock Watchlist run was not
+awaited; it remains a pending, non-blocking production observation. The
+isolated GPT-6 Luna test after restoration was successful.
 
-## 2. Sicherheitsstatus
+## 2. Security Status
 
-### 2.1 Token-Datei, UID/GID und `0600`
+### 2.1 Token File, UID/GID and `0600`
 
-Die Token-Datei kann mit der aktuellen Container-/Mount-Konfiguration **nicht
-auf `0600`** umgestellt werden, ohne die Funktion zu brechen:
+With the current container/mount configuration, the token file **cannot be
+changed to `0600`** without breaking functionality:
 
-- CK MCP läuft als UID/GID `10001:10001`, OpenClaw als `1000:1000`.
-- Der Mount `/openclaw-job-configs` ist `10001:1000` mit Modus `0750` (nicht
-  setgid); die Datei wird von CK MCP mit `0644` erzeugt und von OpenClaw über
-  das „other“-Leserecht gelesen. Der erfolgreiche produktive Lesezugriff ist
-  durch die Suchläufe belegt.
-- `0600` würde UID 1000 den Zugriff entziehen; `0640` ebenfalls, solange die
-  Dateigruppe nicht `1000` ist. Eine reine Modusänderung wäre ein Ausfall.
-- Ein direktes `stat` auf dem Host war für den nicht-privilegierten
-  NAS-Benutzer wegen des `0700`-Workspace nicht möglich; die Bewertung stützt
-  sich auf Container-UID/GID, Mount-Metadaten, Schreibcode und den
-  erfolgreichen Lesezugriff.
-- Der Host-Benutzer außerhalb der Container kann den Workspace nicht
-  durchqueren. Innerhalb des OpenClaw-Workspace ist die Datei für den Agenten
-  und in Workspace-Backups lesbar. Der Token gewährt nur `web_search`/
-  `web_fetch`; OpenClaw selbst erreicht `/mcp` netzwerkseitig ohnehin.
+- CK MCP runs as UID/GID `10001:10001`, OpenClaw as `1000:1000`.
+- The mount `/openclaw-job-configs` is owned by `10001:1000` with mode
+  `0750` (not setgid); CK MCP creates the file with mode `0644` and
+  OpenClaw reads it using the "other" read permission. Successful production
+  read access is evidenced by the search runs.
+- `0600` would revoke access for UID 1000; so would `0640` as long as
+  the file group is not `1000`. Changing the mode alone would cause an outage.
+- Direct `stat` on the host was not possible for the unprivileged NAS user
+  because of the `0700` workspace; the assessment is based on container
+  UID/GID, mount metadata, write code and successful read access.
+- The host user outside the containers cannot traverse the workspace.
+  Inside the OpenClaw workspace, the file is readable by the agent and in
+  workspace backups. The token grants only `web_search`/`web_fetch`;
+  OpenClaw itself already has network access to `/mcp`.
 
-Die **Docker-Secret-Migration** ist vorbereitet, aber **nicht aktiviert**:
-`OPENCLAW_SEARCH_CLIENT_TOKEN_FILE` und `file:`-Token sind getestet; eine
-Migration bräuchte neue Compose-Secrets/Mounts in CK MCP und OpenClaw, eine
-Nas-Admin-Re-Baseline und koordinierte Container-Neustarts. Das ist nicht
-ohne Betreiberfreigabe und nicht als risikoarmer Nebenbei-Schritt möglich.
+**Docker secret migration** has been prepared but **not activated**:
+`OPENCLAW_SEARCH_CLIENT_TOKEN_FILE` and `file:` tokens are tested; a
+migration would require new Compose secrets/mounts in CK MCP and OpenClaw,
+a NAS admin re-baseline and coordinated container restarts. This is not
+possible without operator approval or as a low-risk incidental step.
 
-### 2.2 Endpoint-/Tool-Grenze
+### 2.2 Endpoint and Tool Boundary
 
-Geprüft mit lokalen ASGI-/Raw-HTTP-Proben und Produktions-Read-only-Probes:
+Verified using local ASGI/raw HTTP probes and production read-only probes:
 
-- `/openclaw/mcp` ohne/falschem/Legacy/Basic/Query-Token: **401**; Trailing
-  Slash und falscher Host: **404/421**; falsche Origin: **403**; Token wird
-  nicht echoartig zurückgegeben.
-- Auf `/openclaw/mcp` sind **alle 37 Nicht-Such-Tools** abgelehnt;
-  `tools/list` enthält exakt `web_search` und `web_fetch`. `current_time`,
-  `openclaw_models_get`, `openclaw_cron_update`, `worker_execute` und andere
-  Tools sind nicht erreichbar.
-- Pfadvarianten (`/openclaw/%6dcp`, `/openclaw/./mcp`, `/openclaw/foo/../mcp`,
-  `/openclaw/mcp/`, `//openclaw/mcp`) ergeben unter uvicorn/Produktion
-  **401/404**, keinen Bypass. Der TestClient-200 bei `//openclaw/mcp` war ein
-  httpx-URL-Join-Artefakt (Host `openclaw`, Pfad `/mcp`), kein Server-Bypass.
-- Der externe OAuth-Listener routet `/openclaw/mcp` nicht (**404**); WAN ist
-  der Pfad nicht erreichbar. `/mcp` bleibt das bestehende offene LAN-Interface
-  (**200**).
-- `/tools/invoke` und `/api/v1/admin/rpc` am Gateway erfordern den
-  Gateway-Token (**401** ohne Auth); der Suchtoken ist davon getrennt und
-  wird beim CK-MCP-Start fail-closed gegen `MCP_AUTH_TOKEN`,
-  `OPENCLAW_GATEWAY_TOKEN`, `EXA_API_KEY`, `MCP_REMOTE_TOKEN` und Worker-Token
-  geprüft.
-- **Residual:** Eine auf `/openclaw/mcp` erzeugte MCP-Session kann auf dem
-  offenen LAN-`/mcp` wiederverwendet werden; `/mcp` bleibt bewusst
-  unauthentifiziert. Der Suchtoken ist keine LAN-Segmentierung. Ein
-  kompromittierter LAN-Client oder OpenClaw-Agent kann die bestehende offene
-  LAN-Tool-Fläche unabhängig vom Suchtoken nutzen.
-- **Residual:** Das MCP-SDK kann Session-IDs auf INFO loggen; produktive
-  Sichtbarkeit wurde nicht geprüft. Logs sind zu schützen.
+- `/openclaw/mcp` with no token, an incorrect token, legacy token, Basic
+  authentication or query token: **401**; trailing slash and wrong host:
+  **404/421**; wrong origin: **403**; the token is not echoed back.
+- On `/openclaw/mcp`, **all 37 non-search tools** are denied;
+  `tools/list` contains exactly `web_search` and `web_fetch`.
+  `current_time`, `openclaw_models_get`, `openclaw_cron_update`,
+  `worker_execute` and other tools are inaccessible.
+- Path variants (`/openclaw/%6dcp`, `/openclaw/./mcp`, `/openclaw/foo/../mcp`,
+  `/openclaw/mcp/`, `//openclaw/mcp`) return **401/404** under uvicorn/in
+  production, with no bypass. The TestClient 200 for `//openclaw/mcp` was
+  an httpx URL-join artifact (host `openclaw`, path `/mcp`), not a
+  server bypass.
+- The external OAuth listener does not route `/openclaw/mcp` (**404**);
+  the path is not accessible from the WAN. `/mcp` remains the existing
+  open LAN interface (**200**).
+- `/tools/invoke` and `/api/v1/admin/rpc` at the gateway require the
+  gateway token (**401** without authentication); the search token is separate
+  and is checked fail-closed at CK MCP startup against `MCP_AUTH_TOKEN`,
+  `OPENCLAW_GATEWAY_TOKEN`, `EXA_API_KEY`, `MCP_REMOTE_TOKEN` and worker
+  tokens.
+- **Residual:** An MCP session created on `/openclaw/mcp` can be reused
+  on the open LAN `/mcp`; `/mcp` intentionally remains unauthenticated.
+  The search token does not provide LAN segmentation. A compromised LAN
+  client or OpenClaw agent can use the existing open LAN tool surface
+  independently of the search token.
+- **Residual:** The MCP SDK may log session IDs at INFO level; production
+  visibility was not tested. Logs must be protected.
 
-## 3. Cron-Job-Modelle
+## 3. Cron Job Models
 
-| Job | Modell | Job-Fallbacks | Thinking | Status |
+| Job | Model | Job fallbacks | Thinking | Status |
 | --- | --- | --- | --- | --- |
-| Stock Watchlist | `openai/gpt-6-luna` | keine (globales Preset geerbt) | `low` | wiederhergestellt; Original-`configRevision`/Payload bestätigt |
-| Energie-Tarifmonitor | `openai/gpt-6-luna` | keine (globales Preset geerbt) | `low` | wiederhergestellt; isolierter E2E-Test erfolgreich |
-| Jobradar, Wetter, Markt-News, YouTube, Crypto, Markt-Kurse, Schlusskurs, Heartbeat, Memory | unverändert | unverändert | unverändert | nicht angefasst |
+| Stock Watchlist | `openai/gpt-6-luna` | none (inherited global preset) | `low` | restored; original `configRevision`/payload confirmed |
+| Energy Tariff Monitor | `openai/gpt-6-luna` | none (inherited global preset) | `low` | restored; isolated E2E test successful |
+| Job Radar, Weather, Market News, YouTube, Crypto, Market Prices, Closing Price, Heartbeat, Memory | unchanged | unchanged | unchanged | untouched |
 
-Globale Standardmodelle und Fallbacks wurden nicht geändert. Die temporäre
-DeepSeek-/OpenRouter-Konfiguration bleibt als dokumentierter Rollback-Pfad
-erhalten.
+Global default models and fallbacks were not changed. The temporary
+DeepSeek/OpenRouter configuration remains available as a documented
+rollback path.
 
-Stock Watchlist lief nach der Provider-Qualifikation mit dem OpenRouter-Preset
-erfolgreich um 11:00 und 12:00 Uhr. Nach der Rückstellung wurde ein isolierter
-GPT-6-Luna-End-to-End-Test erfolgreich abgeschlossen; der reguläre 13:00-Lauf
-ist eine ausstehende, nicht blockierende Produktionsbeobachtung (siehe
-Abschnitt 4). Energie wurde mit GPT-6 Luna isoliert end-to-end geprüft; der
-nächste reguläre Lauf ist am 01.01.2027.
+Following provider qualification, Stock Watchlist ran successfully with
+the OpenRouter preset at 11:00 and 12:00. After restoration, an isolated
+GPT-6 Luna end-to-end test was completed successfully; the regular 13:00
+run remains a pending, non-blocking production observation (see Section 4).
+Energy was tested end-to-end in isolation with GPT-6 Luna; the next regular
+run is on 2027-01-01.
 
-## 4. Tatsächliche Web-Search-Aufrufe
+## 4. Actual Web Search Calls
 
-Alle Angaben stammen aus Session-Historien/Produktions-RPCs; isolierte
-Qualifikationsjobs hatten `delivery.mode="none"` und wurden entfernt.
+All data comes from session histories/production RPCs; isolated
+qualification jobs used `delivery.mode="none"` and were removed.
 
-| Lauf | Dauer | Tatsächliche Aufrufe | Ergebnis/Quelle |
+| Run | Duration | Actual calls | Result/source |
 | --- | --- | --- | --- |
-| GPT-6 Luna, einfacher Suchtest | 16,3 s | 2 `web_search` | `provider=ck-mcp`; Börse Stuttgart |
-| OpenRouter-Preset (DeepSeek), einfacher Suchtest | 11,6 s | 2 `web_search`, 2 `web_fetch` | `provider=ck-mcp`; Börse Stuttgart |
-| GPT-6.1 Sol (Codex), einfacher Suchtest | 17,5 s | 1 `web_search`, 2 `web_fetch` | `provider=ck-mcp`; Börse Stuttgart |
-| Stock Watchlist, 11:00 (DeepSeek) | 29,0 s | 6 `web_search`, 0 `web_fetch` | Status ok, `NO_REPLY`, keine Zustellung |
-| Stock Watchlist, 12:00 (DeepSeek, gehärteter Stack) | 17,8 s | 2 `web_search`, 0 `web_fetch` | Status ok, `NO_REPLY`, keine Zustellung |
-| Stock Watchlist, 13:00 (GPT-6 Luna, nach Rückstellung) | nicht abgewartet | – | Ausstehende, nicht blockierende Produktionsbeobachtung; kein Abschlussblocker |
-| Stock Watchlist, isolierte GPT-6-Luna-Qualifikation nach Rückstellung | 16,5 s | 3 `web_search`, 0 `web_fetch` | Status ok, `NO_REPLY`; `freshness="day"` erfolgreich, einmal `country`/`language` explizit abgelehnt |
-| Energie, isolierte DeepSeek-Qualifikation | 56,2 s | 11 `web_search`, 2 `web_fetch`, 0 Browser | Status ok, Tarifbericht |
-| Energie, isolierte GPT-6-Luna-Qualifikation (gehärteter Stack) | 46,3 s | 11 `web_search`, 3 `web_fetch`, 0 Browser | Status ok; einmal `country`/`language` abgelehnt, keine stillen Filterverluste |
-| Produktions-Endpoint, gefilterte Suche | 0,65 s | `domain_filter` + `freshness` | `provider=ck-mcp`, 2 Treffer, `filters`-Echo vorhanden |
-| Produktions-Endpoint, Datumsfilter | 0,75 s | `date_after` + `date_before` | `provider=ck-mcp`, 2 Treffer, `filters`-Echo vorhanden |
+| GPT-6 Luna, simple search test | 16.3 s | 2 `web_search` | `provider=ck-mcp`; Stuttgart Stock Exchange |
+| OpenRouter preset (DeepSeek), simple search test | 11.6 s | 2 `web_search`, 2 `web_fetch` | `provider=ck-mcp`; Stuttgart Stock Exchange |
+| GPT-6.1 Sol (Codex), simple search test | 17.5 s | 1 `web_search`, 2 `web_fetch` | `provider=ck-mcp`; Stuttgart Stock Exchange |
+| Stock Watchlist, 11:00 (DeepSeek) | 29.0 s | 6 `web_search`, 0 `web_fetch` | Status ok, `NO_REPLY`, no delivery |
+| Stock Watchlist, 12:00 (DeepSeek, hardened stack) | 17.8 s | 2 `web_search`, 0 `web_fetch` | Status ok, `NO_REPLY`, no delivery |
+| Stock Watchlist, 13:00 (GPT-6 Luna, after restoration) | not awaited | – | Pending, non-blocking production observation; not a completion blocker |
+| Stock Watchlist, isolated GPT-6 Luna qualification after restoration | 16.5 s | 3 `web_search`, 0 `web_fetch` | Status ok, `NO_REPLY`; `freshness="day"` successful, `country`/`language` explicitly rejected once |
+| Energy, isolated DeepSeek qualification | 56.2 s | 11 `web_search`, 2 `web_fetch`, 0 browser | Status ok, tariff report |
+| Energy, isolated GPT-6 Luna qualification (hardened stack) | 46.3 s | 11 `web_search`, 3 `web_fetch`, 0 browser | Status ok; `country`/`language` rejected once, no silent filter loss |
+| Production endpoint, filtered search | 0.65 s | `domain_filter` + `freshness` | `provider=ck-mcp`, 2 results, `filters` echo present |
+| Production endpoint, date filters | 0.75 s | `date_after` + `date_before` | `provider=ck-mcp`, 2 results, `filters` echo present |
 
-Der 12:00-Lauf ist der letzte beobachtete produktive Cron-Lauf; der 13:00-Lauf
-ist eine ausstehende, nicht blockierende Produktionsbeobachtung. Die übrigen
-Modellläufe sind isolierte Qualifikationen. `NO_REPLY` wurde jeweils durch
-tatsächliche Suchaufrufe und Kursprüfung belegt, nicht allein als Text
-gewertet.
+The 12:00 run is the last observed production cron run; the 13:00 run
+remains a pending, non-blocking production observation. The other model
+runs are isolated qualifications. Each `NO_REPLY` was supported by actual
+search calls and price checks, not assessed as text alone.
 
-## 5. Suchprovider-Hardening
+## 5. Search Provider Hardening
 
-- **Filter:** `freshness` (`day`/`week`/`month`/`year`), `date_after`/
-  `date_before` (`YYYY-MM-DD`, `date_before` exklusiv um 00:00 UTC) und
-  `domain_filter` (include-only, Hostname/Path oder reine `*.`-Wildcard,
-  max. 20) sind implementiert. Sie werden nur von **Direct Exa** angewandt.
-  Exa Remote MCP unterstützt diese Felder nicht und wird bei Filtern niemals
-  verwendet; ohne Direct gibt es `filters_require_direct`.
-- **Kein stilles Ignorieren:** Das Plugin verlangt bei Filtern das
-  `filters`-Echo von CK MCP. Fehlt es (z. B. neues Plugin gegen altes CK MCP)
-  oder weicht es ab, liefert das Plugin `filters_not_applied`; ungefilterte
-  Aufrufe bleiben zwischen Versionen kompatibel. Deployment: CK MCP zuerst,
-  Plugin danach; Rollback als Paar.
-- **Denylist/Wildcard-Grenzen:** `-domain` wird mit
-  `unsupported_domain_denylist` abgelehnt, `*.domain/path` mit
-  `invalid_domain_filter`; Exas `excludeDomains` wird nicht über das
-  Core-`domain_filter` exponiert.
-- **Fehler/Health:** `/healthz` prüft die Datenbankbereitschaft, nicht Exa.
-  CK-MCP-Ausfall, Auth-Fehler, Timeout, 429/5xx, Malformed und fehlende
-  Filterbestätigung werden als Fehler gemeldet; es gibt keinen stillen
-  Fallback und keinen erfundenen Erfolg. Ein `network_error`-Test ist
-  enthalten.
-- **Kein Cache:** Für zeitkritische Finanzdaten wurde kein Such-Cache
-  eingeführt; jede Suche geht an CK MCP/Exa.
+- **Filters:** `freshness` (`day`/`week`/`month`/`year`),
+  `date_after`/`date_before` (`YYYY-MM-DD`, `date_before` exclusive at
+  00:00 UTC) and `domain_filter` (include-only, hostname/path or plain
+  `*.` wildcard, max. 20) are implemented. They are applied only by
+  **Direct Exa**. Exa Remote MCP does not support these fields and is never
+  used for filtered requests; without Direct, the result is
+  `filters_require_direct`.
+- **No silent omission:** When filters are requested, the plugin requires
+  the `filters` echo from CK MCP. If missing (e.g. new plugin against old
+  CK MCP) or different, the plugin returns `filters_not_applied`;
+  unfiltered calls remain compatible across versions. Deployment: CK MCP
+  first, then the plugin; rollback as a pair.
+- **Denylist/wildcard boundaries:** `-domain` is rejected with
+  `unsupported_domain_denylist`, `*.domain/path` with
+  `invalid_domain_filter`; Exa's `excludeDomains` is not exposed
+  through the core `domain_filter`.
+- **Errors/health:** `/healthz` checks database readiness, not Exa.
+  CK MCP outage, authentication failure, timeout, 429/5xx, malformed
+  responses and missing filter confirmation are reported as errors; there
+  is no silent fallback or fabricated success. A `network_error` test is
+  included.
+- **No cache:** No search cache was introduced for time-sensitive
+  financial data; every search goes to CK MCP/Exa.
 
-## 6. Tests und Review
+## 6. Tests and Review
 
-- **Python:** 757 passed, 3 skipped (vollständiger Lauf); Clean-Source-Export
-  erneut 757/3; eine frische, wegwerfbare venv wurde mit den gepinnten
-  `requirements-dev.txt` (Hash-Prüfung) installiert, `pip check` ohne Befund,
-  und die Tests daraus erneut 757/3.
-- **Plugin:** 26/26; Clean-Source-Export 26/26.
-- **OAuth-Flake:** Der zuvor sporadische Ein-Sekunden-Fehler im
-  Refresh-Lifetime-Test wurde als legitime Sekundengrenzen-Abweichung
-  toleriert und 5/5 isoliert bestätigt; keine Token-Semantik geändert.
-- **Security-Proben:** Auth-Matrix, 37/37 Tool-Ablehnungen, Pfadvarianten,
-  Session-Replay, Filter-Echo, Mixed-Version-Fehler, Remote-only-Fehler;
-  Secret-Scan (eigener Marker-Scan + Gitleaks) im Tree und in der
-  erreichbaren History ohne Treffer.
-- **Unabhängiger Review:** kein kritischer/hoher Code-Defekt im Endzustand;
-  H1 (Mixed-Version-Filterverlust), M1 (Token-Isolation), M2 (Domain-Semantik),
-  M3 (CI-Plugin-Tests), L1/L2 wurden behoben; H2 (Report) durch sanitisierte
-  Fassung und diesen Bericht adressiert. Restrisiken/L4/L5 sind unten
-  dokumentiert.
-- **CI:** Der Workflow führt jetzt Python- und Plugin-Tests aus (Node
-  24.22.1); ein GitHub-CI-Lauf ist ohne Push noch nicht erfolgt.
+- **Python:** 757 passed, 3 skipped (full run); clean-source export again
+  757/3; a fresh disposable venv was installed using the pinned
+  `requirements-dev.txt` (hash verification), `pip check` clean,
+  and tests from that environment again 757/3.
+- **Plugin:** 26/26; clean-source export 26/26.
+- **OAuth flake:** The previously intermittent one-second failure in the
+  refresh lifetime test was tolerated as a legitimate second-boundary
+  difference and confirmed 5/5 in isolation; token semantics unchanged.
+- **Security probes:** Authentication matrix, 37/37 tool denials, path
+  variants, session replay, filter echo, mixed-version errors, remote-only
+  errors; secret scan (custom marker scan + Gitleaks) in the tree and
+  reachable history without findings.
+- **Independent review:** No critical/high code defect in the final
+  state; H1 (mixed-version filter loss), M1 (token isolation),
+  M2 (domain semantics), M3 (CI plugin tests), L1/L2 were fixed;
+  H2 (report) was addressed by the sanitized version and this report.
+  Residual risks/L4/L5 are documented below.
+- **CI:** The workflow now runs Python and plugin tests (Node 24.22.1);
+  a GitHub CI run had not yet occurred because no push had taken place.
 
-## 7. Produktionsstatus (Read-only)
+## 7. Production Status (Read-only)
 
-- **Container:** CK MCP, Worker MCP und OpenClaw `healthy`, `managed=true`,
-  `mounts_match=true`, `pending=null`, Restarts 0. CK MCP läuft mit dem
-  gehärteten Image; das Vorgängerimage ist als Rollback-Punkt erhalten.
-  Worker- und OpenClaw-Image sind gegenüber der Ausgangslage unverändert.
-- **OpenClaw:** `health.ok=true`, 20 Plugins geladen, `ck-mcp-search` geladen,
-  `plugins.errors=[]`, Hot Reload aktiv, Telegram `ready`; `0 paired`,
-  `0 pending`; `tools.web.search={provider:"ck-mcp",maxResults:5,timeoutSeconds:60}`,
-  Config gültig; `apiKey` ist in `config.get` redigiert (`__OPENCLAW_REDACTED__`,
-  on-disk-Form daher nicht read-only beweisbar).
-- **Netz/Endpoints:** `/healthz` 200, `/openclaw/mcp` ohne Token 401,
-  `/mcp` 200; gefilterte Produktionssuche über den OpenClaw-Provider liefert
-  `provider=ck-mcp`, Treffer und bestätigtes `filters`-Echo; ein nicht
-  unterstützter Filter (`country`) wird explizit abgelehnt.
-- **Cron:** 12 konfigurierte Jobs (11 aktiv, ETH/BTC deaktiviert);
-  Stock/Energie zurückgestellt; keine temporären Qualifikationsjobs, keine
-  Pairing-/Git-Server-Reste.
-- **Logs:** Keine Plugin-Fehler; die Warnung
-  `WEB_SEARCH_PROVIDER_INVALID_AUTODETECT` trat nur transient während der
-  Plugin-Reloads (09:25/10:36 UTC) auf, nicht im laufenden Betrieb; seit 11:00
-  UTC drei unabhängige Session-Warnungen (SQLite-Write, langsame
-  Lifecycle-Operation), keine Suchprovider-Fehler.
-- **Sicherheitsproben:** Auth-/Allowlist-/Pfad-/Session-Matrix wie in
-  Abschnitt 2; keine kritische Lücke.
+- **Containers:** CK MCP, Worker MCP and OpenClaw `healthy`,
+  `managed=true`, `mounts_match=true`, `pending=null`, 0 restarts.
+  CK MCP runs the hardened image; the predecessor image is retained as a
+  rollback point. Worker and OpenClaw images are unchanged from the baseline.
+- **OpenClaw:** `health.ok=true`, 20 plugins loaded, `ck-mcp-search`
+  loaded, `plugins.errors=[]`, hot reload active, Telegram `ready`;
+  `0 paired`, `0 pending`;
+  `tools.web.search={provider:"ck-mcp",maxResults:5,timeoutSeconds:60}`,
+  configuration valid; `apiKey` is redacted in `config.get`
+  (`__OPENCLAW_REDACTED__`, so its on-disk form cannot be established
+  read-only).
+- **Network/endpoints:** `/healthz` 200, `/openclaw/mcp` without token
+  401, `/mcp` 200; filtered production search via the OpenClaw provider
+  returns `provider=ck-mcp`, results and a confirmed `filters` echo;
+  an unsupported filter (`country`) is explicitly rejected.
+- **Cron:** 12 configured jobs (11 active, ETH/BTC disabled); Stock/Energy
+  restored; no temporary qualification jobs, no pairing/Git server remnants.
+- **Logs:** No plugin errors; warning
+  `WEB_SEARCH_PROVIDER_INVALID_AUTODETECT` occurred only transiently
+  during plugin reloads (09:25/10:36 UTC), not during normal operation;
+  since 11:00 UTC, three unrelated session warnings (SQLite write, slow
+  lifecycle operation), no search provider errors.
+- **Security probes:** Authentication/allowlist/path/session matrix as in
+  Section 2; no critical vulnerability.
 
-## 8. Release-Vorbereitung
+## 8. Release Preparation
 
-- **Version:** **v0.3.0** (nächster Minor nach dem öffentlichen
-  Tag v0.2.0; additive Filter, Provider-Adapter und Endpoint; keine bekannten
-  Breaking Changes). Plugin-Version **0.2.0**.
-- **Commits:** Provider-/Recovery-Basis `d689fa0`; Hardening-/Deploy-Commit
-  `89134bd`; der abschließende Report-/Test-Commit enthält diesen Bericht und
-  ändert keinen Laufzeitcode. Der Deploy-Zielcommit für die gehärtete
-  CK-MCP-Version ist `89134bd`; Code und installiertes Plugin stammen aus
-  diesem Stand; der Abgleich des öffentlichen Trees erfolgt per `git diff`.
-- **History-Hygiene:** Die frühere detaillierte Betriebsfassung mit
-  Deployment-Hashes wurde vor Veröffentlichung aus dem öffentlichen Branch
-  entfernt und in die privaten Operator-Unterlagen verschoben; die
-  öffentliche History enthält keine realen LAN-Adressen, Job-IDs/Chat-IDs,
-  Tokens oder Plan-/Image-Digests. Alte Test-/Zwischencommits sind nicht
-  erreichbar und dürfen nicht gepusht werden.
-- **Push-Regel:** nur `origin main` und das Tag `v0.3.0` (nach Freigabe und
-  grünem CI); kein `--mirror`, kein `--all`, kein Reflog-/Alt-Commit-Push.
-- **Release-Checkliste:** Clean-Source-Installation mit gepinnten
-  Abhängigkeiten und `pip check` erledigt; keine neuen Runtime-Abhängigkeiten,
-  Plugin ohne npm-Abhängigkeiten; MIT-Lizenz und Copyright (2026 kaichri)
-  geprüft; Plugin-Paket deklariert nun MIT; keine vendorierten
-  Fremdkomponenten; bestehende Dependency-Lizenzprüfung bleibt unverändert.
-  Betreiberfreigabe für Push/Tag/Release liegt vor; der GitHub-CI-Lauf ist das
-  letzte Gate vor Tag und Release.
-- **Veröffentlichung:** Freigabe erteilt; ausschließlich `main` und der
-  annotierte Tag `v0.3.0` werden aus dem finalen Release-Commit veröffentlicht
-  (kein Force-Push, kein `--all`, kein `--mirror`, keine Alt-Commits).
+- **Version:** **v0.3.0** (next minor after the public v0.2.0 tag;
+  additive filters, provider adapter and endpoint; no known breaking
+  changes). Plugin version **0.2.0**.
+- **Commits:** Provider/recovery baseline `d689fa0`; hardening/deployment
+  commit `89134bd`; the final report/test commit contains this report and
+  does not change runtime code. The deployment target commit for the
+  hardened CK MCP version is `89134bd`; code and installed plugin come
+  from that revision; the public tree is compared via `git diff`.
+- **History hygiene:** The previous detailed operational version containing
+  deployment hashes was removed from the public branch before publication
+  and moved to private operator records; public history contains no actual
+  LAN addresses, job IDs/chat IDs, tokens or plan/image digests. Old
+  test/intermediate commits are unreachable and must not be pushed.
+- **Push rule:** Only `origin main` and tag `v0.3.0` (after approval
+  and successful CI); no `--mirror`, `--all`, reflog or old-commit push.
+- **Release checklist:** Clean-source installation with pinned dependencies
+  and `pip check` complete; no new runtime dependencies, plugin without
+  npm dependencies; MIT license and copyright (2026 kaichri) verified;
+  plugin package now declares MIT; no vendored third-party components;
+  existing dependency license checks remain unchanged. Operator approval
+  for push/tag/release granted; GitHub CI is the last gate before tag
+  and release.
+- **Publication:** Approval granted; only `main` and annotated tag
+  `v0.3.0` will be published from the final release commit (no force
+  push, `--all`, `--mirror` or old commits).
 
-## 9. Verbleibende Restrisiken
+## 9. Remaining Residual Risks
 
-- **CK-MCP-Abhängigkeit:** `ck-mcp` ist einziger `web_search`-Provider; bei
-  Ausfall klare Fehler statt stillem Fallback.
-- **Token im Workspace:** `0644` im `0700`-Workspace; Rotations- und
-  Docker-Secret-Migrationspfad vorbereitet. `0600` ist ohne Ownership-/ACL-/
-  Secret-Änderung nicht funktionsfähig.
-- **LAN-Grenze:** `/mcp` bleibt offen; Session-Replay auf `/mcp` möglich; der
-  Token schützt den dedizierten Pfad und die Tool-Allowlist, nicht das LAN.
-- **Filter:** Direct-only; bei Direct-Ausfall oder fehlendem Echo klare
-  Fehler; `domain_filter` include-only, keine Denylist; Ergebnis kann
-  `filters_not_applied`/`filters_require_direct` erfordern und einen Retry.
-- **Preset-Backend/Kosten:** `openrouter/@preset/openclaw-cloud` und
-  Modellkosten/Quota sind über die read-only-Verbindung nicht verifizierbar.
-- **Beobachtungen:** MCP-SDK-Session-IDs in INFO-Logs (Produktion nicht
-  geprüft); on-disk `file:`-Form des `apiKey` ist über `config.get` redigiert
-  und nicht unabhängig lesbar; Worker-MCP-Review und lokales LLM waren nicht
-  verfügbar.
+- **CK MCP dependency:** `ck-mcp` is the only `web_search` provider;
+  explicit errors rather than silent fallback if unavailable.
+- **Token in workspace:** `0644` in the `0700` workspace; rotation and
+  Docker secret migration paths prepared. `0600` does not work without
+  ownership/ACL/secret changes.
+- **LAN boundary:** `/mcp` remains open; session replay on `/mcp`
+  possible; the token protects the dedicated path and tool allowlist,
+  not the LAN.
+- **Filters:** Direct-only; explicit errors when Direct is unavailable or
+  echo missing; `domain_filter` include-only, no denylist; result may
+  require handling `filters_not_applied`/`filters_require_direct` and
+  a retry.
+- **Preset backend/costs:** `openrouter/@preset/openclaw-cloud` and model
+  costs/quota cannot be verified over the read-only connection.
+- **Observations:** MCP SDK session IDs in INFO logs (production not
+  checked); on-disk `file:` form of `apiKey` is redacted by `config.get`
+  and not independently readable; Worker MCP review and local LLM were
+  unavailable.
 
 ## 10. Rollback
 
-1. **Filter-/Plugin-Rollback:** CK MCP und Plugin als Paar zurückrollen
-   (zuerst Plugin/Provider deaktivieren bzw. Plugin auf 0.1.0 zurück, dann
-   CK MCP). CK-MCP-Only-Rollback mit neuem Plugin lässt Filter fail-closed
-   scheitern; kein stiller Verlust.
-2. **CK MCP:** erhaltenes Vorgängerimage über den dokumentierten NAS-Admin-
-   Rollback wiederherstellen (neue Freigabe erforderlich); OAuth-Volume nicht
-   löschen.
-3. **Modelle:** Für Stock/Energie liegen Backups der DeepSeek-/Preset-
-   Konfiguration vor; Rückstellung per revisionsgeprüftem `cron.update`.
-   Aktuelle Original-Konfiguration ist durch `configRevision`-Abgleich
-   bestätigt.
-4. **Token:** Datei über freigegebenen Host-Zugriff rotieren/entfernen; bei
-   CK-MCP-Rollback entfällt der Endpoint. Bei Verdacht auf Kompromittierung
-   Token rotieren und OpenClaw-Provider deaktivieren.
+1. **Filter/plugin rollback:** Roll back CK MCP and plugin as a pair
+   (first disable the plugin/provider or revert plugin to 0.1.0, then
+   CK MCP). CK MCP-only rollback with the new plugin causes filtered
+   calls to fail closed; no silent loss.
+2. **CK MCP:** Restore the retained predecessor image using the documented
+   NAS admin rollback (new approval required); do not delete the OAuth
+   volume.
+3. **Models:** Backups of DeepSeek/preset configuration exist for
+   Stock/Energy; restore via revision-checked `cron.update`. The current
+   original configuration is confirmed by `configRevision` comparison.
+4. **Token:** Rotate/remove the file via approved host access; a CK MCP
+   rollback removes the endpoint. If compromise is suspected, rotate the
+   token and disable the OpenClaw provider.
 
-## 11. Private Evidenz
+## 11. Private Evidence
 
-- `.venv/deployment/openclaw-websearch/review-hardening/` (Review,
-  Security-Proben, Produktions-Read-only-Snapshots)
-- `.venv/deployment/openclaw-websearch/backup/` (Job-Backups, Session-
-  Historien der Qualifikationsläufe)
+- `.venv/deployment/openclaw-websearch/review-hardening/` (review,
+  security probes, production read-only snapshots)
+- `.venv/deployment/openclaw-websearch/backup/` (job backups, session
+  histories of qualification runs)
 - `.venv/deployment/openclaw-websearch/release-scan/` (Gitleaks,
-  Clean-Source-Export, Security-Probe)
-- `.venv/deployment/openclaw-websearch/reports/` (detaillierte
-  Betriebsfassung mit Plan-/Image-/Config-Hashes)
+  clean-source export, security probe)
+- `.venv/deployment/openclaw-websearch/reports/` (detailed operational
+  version with plan/image/config hashes)
