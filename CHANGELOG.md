@@ -54,8 +54,12 @@ Status: prepared for maintainer review; not tagged, pushed or published.
   instead of a successful empty result or silent filter loss.
 - Invalid/truncated auto-provisioned token files are regenerated atomically;
   explicitly configured token paths fail closed.
-- A public test fixture no longer contains a real LAN address; local history
-  was sanitized to remove it from the public branch.
+- The OAuth refresh-lifetime regression tolerates the legitimate one-second
+  wall-clock skew between consecutive token expiry timestamps; token semantics
+  are unchanged.
+- A test fixture no longer contains a real LAN address; the local branch
+  history was rewritten before publication so the address is not in the
+  public history.
 
 ### Security
 

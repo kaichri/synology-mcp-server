@@ -622,7 +622,9 @@ def test_refresh_after_access_expiry_preserves_binding_and_deadline(apps, monkey
     old = tokens(public)
     row = oauth.store.one("SELECT * FROM tokens WHERE refresh_hash=?", (digest(old["refresh_token"]),))
     assert old["expires_in"] == 3600
-    assert row["refresh_expires"] - (row["expires"] - 3600) == 63072000
+    # Access and refresh expiry are stamped by consecutive time.time() calls;
+    # a wall-clock second boundary may legitimately add one second.
+    assert 63072000 <= row["refresh_expires"] - (row["expires"] - 3600) <= 63072001
     advance_oauth_clock(monkeypatch, row["expires"] + 1)
     oauth.store.execute("UPDATE clients SET fetched=?", (row["expires"] + 1,))
     assert initialize(public, old["access_token"]).status_code == 401

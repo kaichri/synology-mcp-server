@@ -331,7 +331,10 @@ python -m pytest -q tests/test_openclaw_search.py tests/test_business_regression
 Live qualification must also cover GPT-6 Luna, GPT-6.1 Sol and DeepSeek through
 OpenClaw, plus isolated cron sessions and the Stock Watchlist regression
 (Stuttgart primary, Xetra/Tradegate fallback, Netflix NASDAQ/USD, freshness and
-thresholds). Only observed tool calls and sources count as proof.
+thresholds). Only observed tool calls and sources count as proof. A filtered
+live call must additionally demonstrate the CK MCP `filters` echo (or fail with
+`filters_not_applied`); an unfiltered result alone is not evidence that filters
+were applied.
 
 ## Rollback
 
