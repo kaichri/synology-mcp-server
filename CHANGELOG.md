@@ -3,9 +3,9 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
-## [0.3.0] - 2026-12-17 (Release Candidate, not published)
+## [0.3.0] - 2026-12-17
 
-Status: prepared for maintainer review; not tagged, pushed or published.
+Status: released as v0.3.0.
 
 ### Added
 
@@ -82,8 +82,8 @@ Status: prepared for maintainer review; not tagged, pushed or published.
   is only briefly paused for the consistent backup.
 - OpenClaw plugin installation uses a temporary device pairing and a temporary
   LAN Git server, both removed after installation.
-- No public release or push is part of this change set until explicit
-  maintainer approval.
+- Released as v0.3.0 after maintainer approval and a green CI run; no Docker
+  images are published as part of this release.
 
 ## [0.2.0] - 2026-12-15
 

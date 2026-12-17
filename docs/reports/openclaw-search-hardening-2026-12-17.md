@@ -15,8 +15,8 @@ liegen in den privaten Operator-Unterlagen unter
 | Suchprovider-Hardening | **GO**: Filter nur für Direct Exa, echtes Filter-Echo, fail-closed bei Mischversionen |
 | Tests | **757 passed, 3 skipped**; Plugin **26/26**; Clean-Source-Lauf und frische venv **757/3** und **26/26** |
 | Produktionsstatus | **GO**: CK MCP, Worker MCP und OpenClaw healthy; neue CK-MCP-Version aktiv; Filter-End-to-End verifiziert |
-| Release-Vorbereitung | **GO (bedingt)**; Version **v0.3.0** vorgeschlagen, Plugin **0.2.0** |
-| GitHub-Push / öffentliches Release | **GO erst nach grünem CI und ausdrücklicher Betreiberfreigabe**; **kein Push, kein Tag, kein Release durchgeführt** |
+| Release-Vorbereitung | **GO**; Version **v0.3.0**, Plugin **0.2.0** |
+| GitHub-Push / öffentliches Release | **GO**; Betreiberfreigabe erteilt; Veröffentlichung als v0.3.0 aus dem finalen Release-Commit, Tag/Release erst nach grünem CI |
 
 Der reguläre 13:00-Uhr-Lauf der Stock Watchlist wurde auf ausdrückliche
 Anweisung nicht abgewartet; er ist eine ausstehende, nicht blockierende
@@ -202,7 +202,7 @@ gewertet.
 
 ## 8. Release-Vorbereitung
 
-- **Vorgeschlagene Version:** **v0.3.0** (nächster Minor nach dem öffentlichen
+- **Version:** **v0.3.0** (nächster Minor nach dem öffentlichen
   Tag v0.2.0; additive Filter, Provider-Adapter und Endpoint; keine bekannten
   Breaking Changes). Plugin-Version **0.2.0**.
 - **Commits:** Provider-/Recovery-Basis `d689fa0`; Hardening-/Deploy-Commit
@@ -220,10 +220,14 @@ gewertet.
   grünem CI); kein `--mirror`, kein `--all`, kein Reflog-/Alt-Commit-Push.
 - **Release-Checkliste:** Clean-Source-Installation mit gepinnten
   Abhängigkeiten und `pip check` erledigt; keine neuen Runtime-Abhängigkeiten,
-  Plugin ohne npm-Abhängigkeiten; MIT-Lizenz unverändert. Offen bleiben:
-  GitHub-CI-Lauf (erst nach Push), vollständige Lizenz-/Copyright-Prüfung
-  durch den Maintainer und die ausdrückliche Freigabe für Push/Tag/Release.
-- **Kein Push, kein Tag, kein öffentliches Release** wurden durchgeführt.
+  Plugin ohne npm-Abhängigkeiten; MIT-Lizenz und Copyright (2026 kaichri)
+  geprüft; Plugin-Paket deklariert nun MIT; keine vendorierten
+  Fremdkomponenten; bestehende Dependency-Lizenzprüfung bleibt unverändert.
+  Betreiberfreigabe für Push/Tag/Release liegt vor; der GitHub-CI-Lauf ist das
+  letzte Gate vor Tag und Release.
+- **Veröffentlichung:** Freigabe erteilt; ausschließlich `main` und der
+  annotierte Tag `v0.3.0` werden aus dem finalen Release-Commit veröffentlicht
+  (kein Force-Push, kein `--all`, kein `--mirror`, keine Alt-Commits).
 
 ## 9. Verbleibende Restrisiken
 
