@@ -5,7 +5,8 @@ Keep a Changelog and the project uses semantic versioning for public releases.
 
 ## [0.3.1] - Unreleased
 
-Status: prepared locally; not yet deployed, pushed or released.
+Status: deployed to production on 2026-12-18 and live-verified with ChatGPT and Claude
+(Web connector via CIMD). Not yet tagged or released; pending the live refresh-token test.
 
 ### Fixed
 

@@ -1,16 +1,34 @@
 # CK MCP v0.3.1 – Claude OAuth Compatibility (Abschlussbericht)
 
-Stand: 2026-12-17. Branch `feature/claude-oauth-v0.3.1`, nur lokal. Kein Push, kein Release, kein Deployment.
+Stand: 2026-12-18. Branch `feature/claude-oauth-v0.3.1`. Produktiv deployt am 2026-12-18 und live mit ChatGPT und Claude verifiziert. Merge, Tag und Release folgen erst nach dem Refresh-Test (> 1 h).
 
 ## Ergebnis
 
 | Punkt | Status |
 | --- | --- |
 | Automatisiert getestet (offline, gemockte Claude-Metadaten) | **Ja**, volle Suite grün: 801 bestanden, 3 übersprungen |
-| Real mit Claude verifiziert | **Nein**, erst nach Deployment möglich |
+| Real mit Claude verifiziert | **Ja**, nach dem Deployment am 2026-12-18 (Connector-Verbindung und Tool-Nutzung durch den Betreiber) |
 | Echtes Claude-CIMD abgerufen und Testdaten daran ausgerichtet | Ja (Abruf ohne Redirects, HTTP 200, `application/json`) |
 | Worker-MCP-Review | **Nicht erfolgt**: kein Worker-Tool in dieser Sitzung, direkter Aufruf am CK MCP vorbei wäre gegen AGENTS.md |
-| Empfehlung | **GO** für Deployment nach Freigabe des konkreten Plans; **NO-GO** für GitHub-Release bis zur Live-Verifikation mit Claude |
+| Empfehlung | Deployment erfolgt; **NO-GO** für Merge, Tag und Release bis zum erfolgreichen Refresh-Test |
+
+## Produktives Deployment und Live-Verifikation (2026-12-18)
+
+Deployment über die NAS-Verwaltung: Zuerst wurde das Image aus dem geprüften Commit gebaut, ohne Ausfallzeit. Das Image trägt das passende Revisionslabel, und alle Laufzeitdateien sind per Hash identisch mit dem Git-Stand. Danach folgte das Promote mit verifiziertem Kaltbackup der Datenvolumes einschließlich OAuth-SQLite und Signaturschlüssel. Der vorherige v0.3.0-Container bleibt als Rollback-Punkt erhalten. Worker- und OpenClaw-Revisionen, Reverse Proxy, DDNS, Portfreigaben, Tokens und Scopes blieben unverändert.
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| CK-Ausfallzeit | ca. 54 s (ca. 50 s Kaltbackup, ca. 4 s Umschaltung); kein OpenClaw-Cron-Lauf betroffen |
+| Health aller Dienste | healthy, 0 Restarts, kein OOM; Worker- und OpenClaw-Container unverändert |
+| OAuth-Discovery (öffentlich) | AS-Metadaten, PRM (beide Pfade) und 401-Challenge korrekt; kein DCR |
+| CIMD live | ChatGPT- und Claude-Client-ID liefern die Consent-Seite mit dem jeweiligen Rückkehr-Host; Cross-Provider-Callbacks und Claude-Code-ID werden abgelehnt |
+| LAN-Smoke-Tests | `current_time`, `web_search`, `web_fetch`, `youtube_metadata`, `openclaw_status`, `openclaw_cron_list` ok; 29 LAN-Tools |
+| Bestehende ChatGPT-Verbindung | ohne Reconnect funktionsfähig (`current_time`), bestehende Grants gültig |
+| Claude Custom Connector | Verbindung über CIMD, Consent, Token-Austausch, Tool Discovery und Tool-Nutzung erfolgreich (Betreiber) |
+| Upgrade/Rollback der OAuth-DB | offline nachgewiesen: v0.3.0-Tokens laufen unter v0.3.1 weiter; nach einem Rollback bleiben ChatGPT-Grants gültig |
+| Refresh nach > 1 h | **ausstehend** |
+
+Nebenbefund: `worker_status` meldet `NOT_CONFIGURED`. Das ist keine Regression. Die Produktivkonfiguration hatte schon unter v0.3.0 keinen Precheck-Token (`WORKER_MCP_PRECHECK_TOKEN_FILE`, Worker-Scope `worker:read`). Der Worker-Code ist unverändert, und Secret-Mounts sowie Limits sind vor und nach dem Deployment identisch. Die Nachrüstung erfordert einen neuen Worker-Token und ist ein separater Schritt.
 
 ## Bestätigte Root Cause
 
@@ -79,15 +97,15 @@ Hinweis zur Herkunft: Ein großer Teil der Implementierung lag beim Start dieses
 
 ## Verbleibende Risiken
 
-1. Kompatibilität ist nicht live mit Claude verifiziert.
-2. Öffentlicher IPv4-A-Record und eventuelle WAF-/Geo-Filter gegenüber Anthropic-IPs sind nicht geprüft.
+1. Refresh-Rotation ist live noch nicht über mehr als eine Stunde beobachtet.
+2. Claude-Desktop und Cowork teilen den Connector mit Claude Web; einzelne Clients können sich bei Updates von Anthropic anders verhalten.
 3. Das MCP-Transport-Origin-Allowlisting ist mit ChatGPT erprobt, mit Claude-Backend-Requests aber nur offline getestet.
 4. Änderungen am Claude-Metadokument brechen den Connector, bis CK MCP nachzieht (fail closed).
 5. Kein unabhängiger Worker-Review.
 
-## Deployment-Plan (nur nach ausdrücklicher Freigabe)
+## Deployment- und Rollback-Ablauf (Schritte 1–4 am 2026-12-18 durchgeführt)
 
-Ablauf gemäß [NAS-Runbook](../nas-deployment-management.md#ck-mcp-v031-claude-oauth), Ziel ist die geprüfte Spitze von `feature/claude-oauth-v0.3.1` (Code-Commit `0e20703` plus dieser reine Doku-Commit), nur `ck-mcp`:
+Ablauf gemäß [NAS-Runbook](../nas-deployment-management.md#ck-mcp-v031-claude-oauth), Ziel ist die geprüfte Spitze von `feature/claude-oauth-v0.3.1` (Code-Commit `0e20703`; deployt wurde `2c666e2`, die folgenden Commits ändern nur Dokumentation), nur `ck-mcp`:
 
 1. `nas status`, danach `nas plan build ck-mcp --target <Branch-Spitze>`. Plan vorlegen und nach Freigabe ausführen.
 2. `nas plan promote ck-mcp`: Zielrevision, Image-IDs, kurzer Stopp von CK und Worker für das verifizierte Kaltbackup (inkl. OAuth-SQLite und Signaturschlüssel), danach Umschaltung. Plan-Hash vorlegen und separat freigeben lassen. Keine Änderungen an Worker-Revision, OpenClaw, Reverse Proxy, DDNS oder Ports.
