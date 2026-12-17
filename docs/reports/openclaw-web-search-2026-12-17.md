@@ -1,97 +1,104 @@
-# OpenClaw Web-Suche: Wiederherstellung und CK-MCP-Provider
+# OpenClaw Web Search: Recovery and CK MCP Provider
 
-Öffentliche Zusammenfassung, Stand 2026-12-17. Die vollständigen
-Betriebsunterlagen mit Plan-Digests, Image-IDs, Backup-Referenzen und
-Container-Revisionen liegen in den privaten Operator-Unterlagen; sie sind
-bewusst nicht Teil des öffentlichen Source-Trees.
+Public summary as of 2026-12-17. The complete operational records with plan
+digests, image IDs, backup references and container revisions are retained in
+the operator's private records; they are deliberately excluded from the public
+source tree.
 
-## Ergebnis
+<a id="ergebnis"></a>
 
-| Gegenstand | Votum |
+## Outcome
+
+| Subject | Decision |
 | --- | --- |
-| Phase A – Evidenz und Job-Matrix | **GO** |
-| Phase A – Wiederherstellung der betroffenen Recherche-Jobs | **GO** |
-| Phase B – Implementierung des CK-MCP-Search-Providers | **GO** |
-| Phase B – Kontrollierte Aktivierung | **GO** |
-| Gesamtfreigabe | **GO mit Auflagen** (Restrisiken unten) |
+| Phase A – Evidence and job matrix | **GO** |
+| Phase A – Recovery of affected research jobs | **GO** |
+| Phase B – Implementation of the CK MCP search provider | **GO** |
+| Phase B – Controlled activation | **GO** |
+| Overall approval | **GO with conditions** (residual risks below) |
 
 ## Root Cause
 
-Die Stock Watchlist lief in einem isolierten Codex-Cron-Run. Ohne explizit
-gewählten Suchprovider unterdrückte die Codex-Runtime das managed
-`web_search`-Tool; das schmale `toolsAllow` deaktivierte zusätzlich die native
-Codex-Suche. Der Preflight meldete „no web search provider is selected“, und
-die Session fand nur `web_fetch`. Ein reiner Modellwechsel behob das Problem
-nicht: Der erste Lauf mit dem OpenRouter-Preset war fehlerfrei, nutzte aber
-weiterhin nur `web_fetch`.
+The Stock Watchlist ran in an isolated Codex cron run. Without an explicitly
+selected search provider, the Codex runtime suppressed the managed
+`web_search` tool; the narrow `toolsAllow` also disabled native Codex search.
+The preflight reported “no web search provider is selected”, and the session
+found only `web_fetch`. Changing the model alone did not fix the issue: the
+first run with the OpenRouter preset completed without errors, but still used
+only `web_fetch`.
 
-Ein expliziter Provider (`tools.web.search.provider="ck-mcp"`) erzwingt den
-managed Suchpfad auch unter Codex. Die CK-MCP-Modellvalidierung erzeugte
-zusätzlich `MODEL_INVALID` für eine unqualifizierte Preset-Referenz und
-`MODEL_FALLBACK`, wenn das Primary das geerbte Fallback selbst war;
-`thinking="medium"` ist auf dem Preset nicht verfügbar.
+An explicit provider (`tools.web.search.provider="ck-mcp"`) enforces the
+managed search path under Codex as well. CK MCP's model validation additionally
+produced `MODEL_INVALID` for an unqualified preset reference and
+`MODEL_FALLBACK` when the primary was the inherited fallback itself;
+`thinking="medium"` is not available on the preset.
 
-## Umsetzung
+<a id="umsetzung"></a>
 
-- **CK MCP:** token-geschützter LAN-Pfad `/openclaw/mcp`, Tool-Allowlist
-  `{web_search, web_fetch}`, optionales `structured=true`, dedizierter
-  Suchclient-Token mit atomarer Provisionierung im bestehenden
-  `job-configs`-Mount und Rotation per Datei/Neustart.
-- **OpenClaw-Plugin `ck-mcp-search`:** nativer Provider `ck-mcp` mit
-  MCP-Streamable-HTTP-Client, 60-s-Timeout ohne Timeout-Retry, begrenzten
-  Retries nur bei transienten Fehlern, Token-Redaction und strengem
-  Ergebnis-Mapping.
-- **Filter:** `freshness`, `date_after`/`date_before` und `domain_filter` sind
-  Direct-Exa-only implementiert; Remote Exa MCP unterstützt sie nicht und
-  wird bei Filtern niemals stillschweigend verwendet. Nicht unterstützte
-  Filter und leere Ergebnisse werden explizit als Fehler gemeldet.
-- **Cron-Modellvalidierung:** Ein Job-Override auf das geerbte Fallback darf
-  eine Single-Candidate-Kette haben; ohne Modell-Override bleibt eine
-  nichtleere Fallback-Kette Pflicht.
-- **Betrieb:** Stock Watchlist und Energie-Tarifmonitor wurden zunächst auf
-  den OpenRouter-Preset umgestellt, mit `ck-mcp` qualifiziert und nach
-  erfolgreicher Prüfung wieder auf ihr ursprüngliches Modell zurückgestellt.
-  Wetter, Jobradar, Skript-Jobs, Memory und Heartbeat blieben unverändert.
+## Implementation
 
-## Verifikation
+- **CK MCP:** token-protected LAN path `/openclaw/mcp`, tool allowlist
+  `{web_search, web_fetch}`, optional `structured=true`, dedicated search
+  client token with atomic provisioning in the existing `job-configs` mount
+  and rotation through file/restart.
+- **OpenClaw plugin `ck-mcp-search`:** native provider `ck-mcp` with
+  MCP Streamable HTTP client, 60-second timeout without timeout retries,
+  bounded retries only for transient errors, token redaction and strict
+  result mapping.
+- **Filters:** `freshness`, `date_after`/`date_before` and `domain_filter`
+  are implemented for Exa Direct only; Remote Exa MCP does not support them
+  and is never silently used with filters. Unsupported filters and empty
+  results are reported as explicit errors.
+- **Cron model validation:** a job override to the inherited fallback may
+  have a single-candidate chain; without a model override, a nonempty
+  fallback chain remains mandatory.
+- **Operations:** Stock Watchlist and Energy Tariff Monitor were first
+  switched to the OpenRouter preset, qualified with `ck-mcp`, and returned
+  to their original model after successful verification. Weather, Job Radar,
+  script jobs, memory and heartbeat remained unchanged.
 
-- **GPT-6 Luna, GPT-6.1 Sol (Codex) und OpenRouter-Preset:** reale
-  `web_search`-Aufrufe mit `provider="ck-mcp"` und Quellen; keine
-  Telegram-Zustellung aus den isolierten Qualifikationsläufen.
-- **Stock Watchlist:** isolierte Qualifikation und reguläre Läufe mit
-  tatsächlichen Suchaufrufen; keine ausgelöste Schwelle, `NO_REPLY`.
-- **Energie-Tarifmonitor:** isolierter Lauf mit Such- und Fetch-Aufrufen, ohne
-  Browser, Status ok; nächster regulärer Lauf 01.01.2027.
-- **Tests:** vollständige Python-Suite und Plugin-Tests grün; Details im
-  Hardening-Bericht vom 17.12.2026.
-- **Unabhängiger Review:** keine kritischen Befunde; die verbleibenden
-  Restrisiken sind dokumentiert.
+<a id="verifikation"></a>
 
-## Sicherheit und Restrisiken
+## Verification
 
-- Der Token schützt den OpenClaw-Pfad und die Tool-Allowlist, ist aber keine
-  LAN-Netzsegmentierung: `/mcp` bleibt das bestehende offene LAN-Interface.
-  Eine auf `/openclaw/mcp` erzeugte MCP-Session kann auf `/mcp` wiederverwendet
-  werden, wenn der LAN-Host erreichbar ist.
-- Der Token liegt als `0644`-Datei im `0700`-OpenClaw-Workspace, weil CK MCP
-  als `10001:10001` und OpenClaw als `1000:1000` läuft; `0600` würde den
-  Lesezugriff des Plugins entfernen. Die Docker-Secret-Migration ist
-  vorbereitet, aber nicht aktiviert.
-- `ck-mcp` ist der einzige `web_search`-Provider; bei CK-MCP-Ausfall gibt es
-  klare Fehler statt eines stillen Fallbacks. `/healthz` prüft die
-  Datenbankbereitschaft, nicht die Exa-Verfügbarkeit; Suchfehler werden auf
-  Tool-Ebene erkannt.
-- Preset-Backend, Preis und Quota von `openrouter/@preset/openclaw-cloud`
-  sind über die vorhandene read-only-Verbindung nicht verifizierbar.
-- Für zeitkritische Finanzdaten wurde kein Such-Cache eingeführt.
+- **GPT-6 Luna, GPT-6.1 Sol (Codex) and OpenRouter preset:** actual
+  `web_search` calls with `provider="ck-mcp"` and sources; no Telegram
+  delivery from isolated qualification runs.
+- **Stock Watchlist:** isolated qualification and regular runs with
+  actual search calls; no threshold triggered, `NO_REPLY`.
+- **Energy Tariff Monitor:** isolated run with search and fetch calls,
+  without browser, status OK; next regular run January 1, 2027.
+- **Tests:** complete Python suite and plugin tests passed; details in the
+  December 17, 2026 hardening report.
+- **Independent review:** no critical findings; remaining residual risks
+  are documented.
+
+<a id="sicherheit-und-restrisiken"></a>
+
+## Security and residual risks
+
+- The token protects the OpenClaw path and the tool allowlist, but is not
+  LAN network segmentation: `/mcp` remains the existing open LAN interface.
+  An MCP session created on `/openclaw/mcp` can be reused on `/mcp` if
+  the LAN host is reachable.
+- The token is stored as a `0644` file in the `0700` OpenClaw workspace
+  because CK MCP runs as `10001:10001` and OpenClaw as `1000:1000`;
+  `0600` would remove the plugin's read access. The Docker secret migration
+  is prepared, but not activated.
+- `ck-mcp` is the only `web_search` provider; a CK MCP outage produces
+  explicit errors instead of a silent fallback. `/healthz` checks database
+  readiness, not Exa availability; search failures are detected at tool level.
+- Preset backend, price and quota for `openrouter/@preset/openclaw-cloud`
+  cannot be verified through the existing read-only connection.
+- No search cache was introduced for time-critical financial data.
 
 ## Rollback
 
-1. Provider per revisionsgeprüftem `config.patch` deaktivieren oder auf einen
-   verifizierten Provider umstellen; optional Plugin deinstallieren.
-2. Bei CK-MCP-Problemen das erhaltene Vorgängerimage über den dokumentierten
-   NAS-Admin-Rollback wiederherstellen (neue Freigabe erforderlich).
-3. Jobs über ihre gesicherten `configRevision`/Payloads zurückstellen; keine
-   direkten Datenbankänderungen.
-4. Die Token-Datei kann über den freigegebenen Host-Zugriff rotiert oder
-   entfernt werden; bei einem CK-MCP-Rollback entfällt der Endpoint.
+1. Disable the provider or switch to a verified provider through
+   revision-checked `config.patch`; optionally uninstall the plugin.
+2. In case of CK MCP issues, restore the retained predecessor image using
+   the documented NAS admin rollback (new approval required).
+3. Revert jobs using their backed-up `configRevision`/payloads; no direct
+   database changes.
+4. The token file can be rotated or removed through approved host access;
+   the endpoint disappears when CK MCP is rolled back.
