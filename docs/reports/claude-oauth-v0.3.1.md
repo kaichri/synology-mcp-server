@@ -1,40 +1,40 @@
-# CK MCP v0.3.1 – Claude OAuth Compatibility (Abschlussbericht)
+# CK MCP v0.3.1 – Claude OAuth Compatibility Report
 
-Stand: 2026-12-18. Branch `feature/claude-oauth-v0.3.1`. Produktiv deployt am 2026-12-18 und live mit ChatGPT und Claude verifiziert. Merge, Tag und Release folgen erst nach dem Refresh-Test (> 1 h).
+Status as of 2026-12-18: deployed to production and live-verified with ChatGPT and Claude. Merge, tag and release require a confirmed live refresh-token renewal first.
 
-## Ergebnis
+## Summary
 
-| Punkt | Status |
+| Item | Status |
 | --- | --- |
-| Automatisiert getestet (offline, gemockte Claude-Metadaten) | **Ja**, volle Suite grün: 801 bestanden, 3 übersprungen |
-| Real mit Claude verifiziert | **Ja**, nach dem Deployment am 2026-12-18 (Connector-Verbindung und Tool-Nutzung durch den Betreiber) |
-| Echtes Claude-CIMD abgerufen und Testdaten daran ausgerichtet | Ja (Abruf ohne Redirects, HTTP 200, `application/json`) |
-| Worker-MCP-Review | **Nicht erfolgt**: kein Worker-Tool in dieser Sitzung, direkter Aufruf am CK MCP vorbei wäre gegen AGENTS.md |
-| Empfehlung | Deployment erfolgt; **NO-GO** für Merge, Tag und Release bis zum erfolgreichen Refresh-Test |
+| Automated tests (offline, mocked Claude metadata) | Full suite green: 801 passed, 3 skipped |
+| Live verification with Claude | Yes, after the production deployment (connector, consent and tool use by the operator) |
+| Claude's published CIMD document | Fetched without redirects (HTTP 200, `application/json`); test data mirrors it |
+| Independent Worker MCP review | Not performed: no Worker tool was available in the implementing session, and calling the worker outside CK MCP is not allowed by AGENTS.md |
+| Live refresh-token renewal | **Pending** |
 
-## Produktives Deployment und Live-Verifikation (2026-12-18)
+## Production deployment and live verification (2026-12-18)
 
-Deployment über die NAS-Verwaltung: Zuerst wurde das Image aus dem geprüften Commit gebaut, ohne Ausfallzeit. Das Image trägt das passende Revisionslabel, und alle Laufzeitdateien sind per Hash identisch mit dem Git-Stand. Danach folgte das Promote mit verifiziertem Kaltbackup der Datenvolumes einschließlich OAuth-SQLite und Signaturschlüssel. Der vorherige v0.3.0-Container bleibt als Rollback-Punkt erhalten. Worker- und OpenClaw-Revisionen, Reverse Proxy, DDNS, Portfreigaben, Tokens und Scopes blieben unverändert.
+The deployment used the shared NAS administration. The image was first built from the reviewed commit without downtime. Its revision label matched, and every runtime file was hash-identical to Git. The promote followed with a verified cold backup of the data volumes, including the OAuth SQLite database and signing key. The previous v0.3.0 container is retained as the rollback point. Worker and OpenClaw revisions, reverse proxy, DDNS, port forwarding, tokens and scopes were not changed.
 
-| Prüfung | Ergebnis |
+| Check | Result |
 | --- | --- |
-| CK-Ausfallzeit | ca. 54 s (ca. 50 s Kaltbackup, ca. 4 s Umschaltung); kein OpenClaw-Cron-Lauf betroffen |
-| Health aller Dienste | healthy, 0 Restarts, kein OOM; Worker- und OpenClaw-Container unverändert |
-| OAuth-Discovery (öffentlich) | AS-Metadaten, PRM (beide Pfade) und 401-Challenge korrekt; kein DCR |
-| CIMD live | ChatGPT- und Claude-Client-ID liefern die Consent-Seite mit dem jeweiligen Rückkehr-Host; Cross-Provider-Callbacks und Claude-Code-ID werden abgelehnt |
-| LAN-Smoke-Tests | `current_time`, `web_search`, `web_fetch`, `youtube_metadata`, `openclaw_status`, `openclaw_cron_list` ok; 29 LAN-Tools |
-| Bestehende ChatGPT-Verbindung | ohne Reconnect funktionsfähig (`current_time`), bestehende Grants gültig |
-| Claude Custom Connector | Verbindung über CIMD, Consent, Token-Austausch, Tool Discovery und Tool-Nutzung erfolgreich (Betreiber) |
-| Upgrade/Rollback der OAuth-DB | offline nachgewiesen: v0.3.0-Tokens laufen unter v0.3.1 weiter; nach einem Rollback bleiben ChatGPT-Grants gültig |
-| Refresh nach > 1 h | **ausstehend** |
+| CK downtime | about 54 s (about 50 s cold backup, about 4 s cutover); no OpenClaw cron run affected |
+| Service health | all healthy, 0 restarts, no OOM; Worker and OpenClaw containers unchanged |
+| Public OAuth discovery | authorization server metadata, protected resource metadata (both paths) and the 401 challenge correct; no DCR |
+| Live CIMD | ChatGPT and Claude client IDs render the consent page with the matching return host; cross-provider callbacks and the Claude Code client ID are rejected |
+| LAN smoke tests | `current_time`, `web_search`, `web_fetch`, `youtube_metadata`, `openclaw_status`, `openclaw_cron_list` ok; 29 LAN tools |
+| Existing ChatGPT connection | works without reconnecting (`current_time`); existing grants remain valid |
+| Claude custom connector | CIMD connection, consent, token exchange, tool discovery and tool use succeeded |
+| OAuth database upgrade/rollback | verified offline: v0.3.0 tokens keep working on v0.3.1; after a rollback, ChatGPT grants stay valid |
+| Refresh after more than 1 h | **pending** |
 
-Nebenbefund: `worker_status` meldet `NOT_CONFIGURED`. Das ist keine Regression. Die Produktivkonfiguration hatte schon unter v0.3.0 keinen Precheck-Token (`WORKER_MCP_PRECHECK_TOKEN_FILE`, Worker-Scope `worker:read`). Der Worker-Code ist unverändert, und Secret-Mounts sowie Limits sind vor und nach dem Deployment identisch. Die Nachrüstung erfordert einen neuen Worker-Token und ist ein separater Schritt.
+Side finding: `worker_status` reports `NOT_CONFIGURED`. This is not a regression. The production configuration had no precheck token (`WORKER_MCP_PRECHECK_TOKEN_FILE`, Worker scope `worker:read`) under v0.3.0 either. The Worker code is unchanged, and secret mounts and limits are identical before and after the deployment. Adding it requires a new Worker token and is a separate change.
 
-## Bestätigte Root Cause
+## Root cause
 
-`OAuthService.query_client()` ließ nur Client-IDs zu, die auf `https://chatgpt.com/oauth/(<id>/)?client.json` passen. Claude sendet `https://claude.ai/oauth/mcp-oauth-client-metadata`. Damit lieferte `query_client()` `None`, und Authlib antwortete mit `invalid_client` ("The client does not exist on this server."). Zusätzlich hätte `valid_redirect()` nur ChatGPT-Callbacks akzeptiert, und die Consent-CSP erlaubte `form-action` nur zu `https://chatgpt.com`. Der Browser hätte also den Redirect zu `claude.ai` blockiert.
+`OAuthService.query_client()` accepted only client IDs matching `https://chatgpt.com/oauth/(<id>/)?client.json`. Claude sends `https://claude.ai/oauth/mcp-oauth-client-metadata`, so `query_client()` returned `None` and Authlib answered `invalid_client` ("The client does not exist on this server."). Two further checks would have blocked the flow afterwards: `valid_redirect()` accepted only ChatGPT callbacks, and the consent page CSP allowed `form-action` only to `https://chatgpt.com`, so the browser would have blocked the redirect to `claude.ai`.
 
-Tatsächliches Claude-Metadokument (öffentlich, abgerufen 2026-12-17):
+Claude's published metadata document (fetched 2026-12-17):
 
 ```json
 {"client_id":"https://claude.ai/oauth/mcp-oauth-client-metadata","client_name":"Claude","client_uri":"https://claude.ai",
@@ -43,74 +43,69 @@ Tatsächliches Claude-Metadokument (öffentlich, abgerufen 2026-12-17):
  "response_types":["code"],"token_endpoint_auth_method":"none"}
 ```
 
-## Weitere Inkompatibilitäten und ChatGPT-Annahmen
+## Other incompatibilities and ChatGPT-specific assumptions
 
-| Bereich | Befund | Maßnahme |
+| Area | Finding | Resolution |
 | --- | --- | --- |
-| Redirect-Validierung | nur ChatGPT-Muster, nicht an Client gebunden | providerspezifisch: Claude nur exakter Callback, ChatGPT unverändert |
-| Consent-CSP (`form-action`) | fest `https://chatgpt.com` | CSP auf den validierten Callback-Host des Requests |
-| Token-Endpoint-Auth | `none` für Claude passend | Claude-Dokument muss `token_endpoint_auth_method=none` haben |
-| Scopes | Claude nutzt `scope` aus `WWW-Authenticate` (`mcp:read`) plus `offline_access` | passt, keine Erweiterung |
-| Resource (RFC 8707) | Claude sendet die kanonische URL inkl. `/mcp` | passt; bei Refresh optional, bei Abweichung abgelehnt |
-| Refresh-Rotation | Claude erwartet bei Rotation neues Token in derselben Antwort und `invalid_grant` bei ungültigem Token | erfüllt, getestet |
-| JWT-Bearer-Grant im Claude-Dokument | nicht implementiert | wird mit `unsupported_grant_type` abgelehnt, kein Einfluss auf den Code-Flow |
-| Claude Code | eigene Client-ID mit Loopback-Callbacks | bewusst nicht unterstützt, abgelehnt |
-| Netz | Claude nutzt nur IPv4 und braucht einen öffentlichen A-Record; WAF/Geo-Filter müssen Anthropic-IPs zulassen | nicht lokal prüfbar, Teil des Smoke-Tests |
-| LAN-Browser-Consent | dieselbe NAT-Loopback-/Split-DNS-Falle wie bei ChatGPT | dokumentiert |
-| `_meta.securitySchemes` in `tools/list` | OpenAI-spezifisch, für Claude harmlos | keine Änderung |
+| Redirect validation | ChatGPT patterns only, not bound to the client | provider-specific: exact callback for Claude, ChatGPT unchanged |
+| Consent CSP (`form-action`) | fixed to `https://chatgpt.com` | CSP limited to the request's validated callback host |
+| Token endpoint authentication | `none` fits Claude | Claude's document must declare `token_endpoint_auth_method=none` |
+| Scopes | Claude uses the `WWW-Authenticate` scope (`mcp:read`) plus `offline_access` | compatible, no extension |
+| Resource (RFC 8707) | Claude sends the canonical URL including `/mcp` | compatible; optional on refresh, rejected on mismatch |
+| Refresh rotation | Claude expects the new token in the same response and `invalid_grant` for an invalid token | satisfied and tested |
+| JWT-bearer grant in Claude's document | not implemented | rejected with `unsupported_grant_type`; no effect on the code flow |
+| Claude Code | own client ID with loopback callbacks | intentionally unsupported and rejected |
+| Network | Claude uses IPv4 only and needs a public A record; any WAF or geo filter must admit Anthropic's ranges | confirmed by the live connection |
+| LAN browser consent | same NAT loopback / split DNS pitfall as ChatGPT | documented |
+| `_meta.securitySchemes` in `tools/list` | OpenAI-specific, harmless for Claude | unchanged |
 
-## Geänderte Dateien
+## Changed files
 
-- `oauth_server.py`: Konstanten für ChatGPT/Claude, `valid_redirect(client_id, uri)` providergebunden, `Client.check_redirect_uri` prüft Policy **und** exakten Metadaten-Eintrag, `query_client()` akzeptiert zusätzlich die exakte Claude-ID und verlangt bei Claude `client_name` und `token_endpoint_auth_method=none`, `consent_csp(host)`, Consent-Seite zeigt den Rückkehr-Host. Fetch (kein Redirect, `trust_env=False`, 5 s, 64 KiB, exakter Content-Type), Cache (1 h frisch, 24 h stale nur bei Ausfall), PKCE, State, Resource, Scopes, Rotation, Revocation und DB-Schema bleiben unverändert.
-- `tests/test_oauth.py`, `tests/test_hardening.py`: neue und parametrisierte Tests (siehe unten).
-- `README.md`, `SECURITY.md`, `CHANGELOG.md` (v0.3.1, unreleased), `docs/openclaw-integration.md`, `docs/nas-deployment-management.md` (Deployment-, Smoke- und Rollback-Ablauf).
+- `oauth_server.py`: ChatGPT and Claude constants; provider-bound `valid_redirect(client_id, uri)`; `Client.check_redirect_uri` checks the policy **and** the exact metadata entry; `query_client()` additionally accepts the exact Claude ID and requires `client_name` and `token_endpoint_auth_method=none` for Claude; `consent_csp(host)`; the consent page shows the return host. Fetching (no redirects, `trust_env=False`, 5 s, 64 KiB, exact content type), caching (1 h fresh, 24 h stale on outage only), PKCE, state, resource, scopes, rotation, revocation and the database schema are unchanged.
+- `tests/test_oauth.py`, `tests/test_hardening.py`: new and parametrized tests (see below).
+- `README.md`, `SECURITY.md`, `CHANGELOG.md`, `docs/openclaw-integration.md`, `docs/nas-deployment-management.md` (deployment, smoke and rollback procedure).
 
-Keine neuen Abhängigkeiten, keine DB-Migration, keine Tool-Änderung (`tests/tool_schemas.json` unverändert).
+No new dependencies, no database migration, no tool changes (`tests/tool_schemas.json` unchanged).
 
 ## Tests
 
-Volle Suite (`python -m pytest -q`): **801 passed, 3 skipped** (Baseline v0.3.0 ohne Claude-Tests: 783 passed, 3 skipped).
+Full suite (`python -m pytest -q`): **801 passed, 3 skipped** (v0.3.0 baseline without the Claude tests: 783 passed, 3 skipped).
 
-Neue Abdeckung:
+New coverage:
 
-- Kompletter Claude-Flow: Discovery (401 + PRM + AS-Metadaten), Consent, Code mit PKCE, Token, Refresh-Rotation, Replay-Erkennung, Revocation, MCP `initialize`, `tools/list`, `tools/call` (`current_time`).
-- Code-/Token-Bindung: falscher Verifier, falscher Callback, falsche Resource, Code eines Clients beim anderen Client.
-- Ungültige und Lookalike-Client-IDs ohne Netzabruf: `http`, Subdomain-Spoofing, Port, Userinfo, Backslash, Trailing-Dot, Groß-/Kleinschreibung, Pfad-Varianten und Encodings, Whitespace, `claude.com`, `www.`, Claude-Code-ID, `/confidential_client`.
-- Callback-Angriffe: Cross-Provider in beide Richtungen, Query, Fragment, Port, Fremd-Host. Kein `Location`-Header bei Ablehnung.
-- Manipulierte Metadaten: falsche `client_id`, fehlender Name, leere oder fremde Callbacks, Confidential-Auth, fehlende Grants und Response-Types.
-- Fetch-Fehler: Redirect (302/307, nicht gefolgt), falscher Content-Type, >64 KiB, 404, kein JSON, kein Objekt. Stale-Cache nur bei 5xx/Transportfehler und nur bis 24 h.
-- Isolation: getrennte Cache-Einträge; Refresh- und Revocation-Tokens sind nicht zwischen ChatGPT und Claude austauschbar; Scope beim Refresh nur einschränkbar.
-- Ungültige Scopes, Resource und PKCE für beide Provider parametrisiert. Vollständige ChatGPT-Regression über die bestehende Suite.
+- Complete Claude flow: discovery (401, protected resource and authorization server metadata), consent, code with PKCE, token, refresh rotation, replay detection, revocation, MCP `initialize`, `tools/list`, `tools/call` (`current_time`).
+- Code and token binding: wrong verifier, wrong callback, wrong resource, one client's code redeemed by the other.
+- Invalid and lookalike client IDs without any network fetch: `http`, subdomain spoofing, port, userinfo, backslash, trailing dot, case, path variants and encodings, whitespace, `claude.com`, `www.`, the Claude Code ID, `/confidential_client`.
+- Callback attacks: cross-provider in both directions, query, fragment, port, foreign host; no `Location` header on rejection.
+- Manipulated metadata: wrong `client_id`, missing name, empty or foreign callbacks, confidential authentication, missing grant and response types.
+- Fetch failures: redirects (302/307, not followed), wrong content type, more than 64 KiB, 404, non-JSON, non-object. Stale cache only on 5xx or transport errors and only up to 24 h.
+- Isolation: separate cache entries; refresh and revocation tokens are not interchangeable between ChatGPT and Claude; refresh can only narrow the scope.
+- Invalid scopes, resources and PKCE parameters parametrized for both providers. Full ChatGPT regression through the existing suite.
 
-## Security-Review (eigener, kritischer Review)
+## Security review
 
-- Keine generische HTTPS-Freigabe: Claude ist eine exakte Zeichenkette, ChatGPT ein unverändertes `fullmatch`-Muster. Die Fetch-URL ist immer die geprüfte Konstante, daher kein neuer SSRF-Pfad.
-- Callback zweifach geprüft (Provider-Policy und exakter Metadaten-Eintrag). Ein Claude-Dokument mit ChatGPT-Callback wird insgesamt verworfen und nicht gecacht.
-- Die CSP-Erweiterung nutzt den Host aus der Authlib-`Location`, die nur aus einem validierten Callback entsteht. Ein ungültiger Redirect führt zu 400 ohne `Location`.
-- Keine Rechteerweiterung: Claudes Challenge-Scope ist `mcp:read`; Schreib- und Admin-Tools bleiben serverseitig scope-geprüft.
-- Bestehende Grants: DB-Schema und ChatGPT-Pfad sind unverändert, keine Token-Rotation, keine Neuerstellung der DB.
-- Rest-Befunde (kein Blocker): globale Rate-Limits gelten gemeinsam für beide Provider; der Cache ist 1 h frisch, während Anthropic `max-age=300` sendet. Ändert Anthropic sein Dokument (z. B. zusätzlicher Callback), schlägt die Validierung sicher fehl und es erscheint wieder `invalid_client`.
+- No generic HTTPS allowance: Claude is an exact string, ChatGPT an unchanged `fullmatch` pattern. The fetch URL is always the validated constant, so there is no new SSRF path.
+- Callbacks are checked twice (provider policy and exact metadata entry). A Claude document listing a ChatGPT callback is rejected as a whole and never cached.
+- The CSP extension uses the host from Authlib's `Location`, which is only built from a validated callback. An invalid redirect yields 400 without `Location`.
+- No privilege extension: Claude's challenge scope is `mcp:read`; write and admin tools stay scope-checked server-side.
+- Existing grants: database schema and ChatGPT path unchanged, no token rotation, no database recreation.
+- Residual notes (not blockers): the global rate limits are shared by both providers; the cache is fresh for 1 h while Anthropic sends `max-age=300`. If Anthropic changes its document (for example, adds a callback), validation fails closed and `invalid_client` returns.
 
-**Worker-Aufrufe: keine.** In dieser Sitzung stand kein `worker_execute`-Tool zur Verfügung. Ein Aufruf am CK MCP vorbei ist laut AGENTS.md unzulässig. Ein unabhängiger Review kann nachgeholt werden, über einen Client mit CK-MCP-Verbindung und den Parametern `data_class=synthetic`, `cloud_allowed=false`, `max_output_tokens=2000`, `timeout_ms=30000`.
+Parts of the implementation originated from an earlier uncommitted draft in the working tree. That draft was reviewed line by line, extended with tests and documentation, and corrected (a removed disclaimer in `SECURITY.md` was restored).
 
-Hinweis zur Herkunft: Ein großer Teil der Implementierung lag beim Start dieses Auftrags bereits uncommittet im Arbeitsverzeichnis (Änderungen 23:28–23:30, parallel liefen Codex-Prozesse). Ich habe den Stand vollständig geprüft, um weitere Tests, Doku und Korrekturen ergänzt (u. a. einen entfernten Disclaimer in `SECURITY.md` wiederhergestellt) und auf dem Feature-Branch committet.
+## Remaining risks
 
-## Verbleibende Risiken
+1. Refresh rotation has not yet been observed live beyond the one-hour access-token lifetime.
+2. Claude Desktop and Cowork share the connector with Claude Web; individual clients may behave differently after Anthropic updates.
+3. Changes to Claude's metadata document break the connector until CK MCP is updated (fail closed).
+4. No independent Worker MCP review.
 
-1. Refresh-Rotation ist live noch nicht über mehr als eine Stunde beobachtet.
-2. Claude-Desktop und Cowork teilen den Connector mit Claude Web; einzelne Clients können sich bei Updates von Anthropic anders verhalten.
-3. Das MCP-Transport-Origin-Allowlisting ist mit ChatGPT erprobt, mit Claude-Backend-Requests aber nur offline getestet.
-4. Änderungen am Claude-Metadokument brechen den Connector, bis CK MCP nachzieht (fail closed).
-5. Kein unabhängiger Worker-Review.
+## Deployment and rollback procedure
 
-## Deployment- und Rollback-Ablauf (Schritte 1–4 am 2026-12-18 durchgeführt)
+Follows the [NAS runbook](../nas-deployment-management.md#ck-mcp-v031-claude-oauth), `ck-mcp` only. Commits after the deployed build change documentation only; the runtime files of the release commit are hash-identical to the deployed image.
 
-Ablauf gemäß [NAS-Runbook](../nas-deployment-management.md#ck-mcp-v031-claude-oauth), Ziel ist die geprüfte Spitze von `feature/claude-oauth-v0.3.1` (Code-Commit `0e20703`; deployt wurde `2c666e2`, die folgenden Commits ändern nur Dokumentation), nur `ck-mcp`:
-
-1. `nas status`, danach `nas plan build ck-mcp --target <Branch-Spitze>`. Plan vorlegen und nach Freigabe ausführen.
-2. `nas plan promote ck-mcp`: Zielrevision, Image-IDs, kurzer Stopp von CK und Worker für das verifizierte Kaltbackup (inkl. OAuth-SQLite und Signaturschlüssel), danach Umschaltung. Plan-Hash vorlegen und separat freigeben lassen. Keine Änderungen an Worker-Revision, OpenClaw, Reverse Proxy, DDNS oder Ports.
-3. Healthchecks: LAN `/healthz` 200; externes `/mcp` 401 mit `WWW-Authenticate`; beide `.well-known`-Dokumente; Neustartzähler.
-4. Smoke-Tests: zuerst ChatGPT (lesender Tool-Aufruf, Refresh beobachten). Danach Claude Web (Connector hinzufügen, Consent zeigt `claude.ai`, `current_time`), anschließend Desktop und Cowork. Keine Tokens oder Codes protokollieren.
-5. Rollback bei Fehlschlag: `nas status`, `nas diagnose ck-mcp`, `nas plan rollback ck-mcp` mit erneuter Freigabe. Der Vorgänger nutzt dasselbe OAuth-Volume, ChatGPT-Grants bleiben erhalten. Bereits ausgegebene Claude-Access-Tokens laufen bis zum Ablauf weiter; bei Bedarf vorher gezielt widerrufen. Kein Restore der DB ohne festgestellten Datenverlust.
-
-Erst nach erfolgreichem Claude-Smoke-Test: Push von `feature/claude-oauth-v0.3.1`, Merge, Tag `v0.3.1` und Release, jeweils nur nach Freigabe.
+1. `nas status`, then `nas plan build ck-mcp --target <commit>`; present the plan and run it after approval.
+2. `nas plan promote ck-mcp`: target revision, image IDs, a brief stop of CK and Worker for the verified cold backup (including the OAuth SQLite database and signing key), then the cutover. Present the plan hash for separate approval. No changes to Worker revision, OpenClaw, reverse proxy, DDNS or ports.
+3. Health checks: LAN `/healthz` 200; external `/mcp` 401 with `WWW-Authenticate`; both `.well-known` documents; restart counters.
+4. Smoke tests: ChatGPT first (read-only tool call, observe renewal), then Claude Web (add the connector, consent shows `claude.ai`, `current_time`), then Desktop and Cowork. Never record tokens or codes.
+5. Rollback on failure: `nas status`, `nas diagnose ck-mcp`, `nas plan rollback ck-mcp` with renewed approval. The predecessor uses the same OAuth volume, so ChatGPT grants are preserved. Already issued Claude access tokens stay valid until they expire; revoke them first if needed. Restore the database only after established data loss.
