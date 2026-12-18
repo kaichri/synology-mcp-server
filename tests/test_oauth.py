@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from contextlib import ExitStack
 from dataclasses import replace
@@ -13,7 +14,7 @@ import jwt
 import pytest
 from starlette.testclient import TestClient
 
-from listeners import OAUTH_ONLY, WRITE_TOOLS, create_apps, required_scope
+from listeners import OAUTH_ONLY, ExternalAuthorization, WRITE_TOOLS, create_apps, required_scope
 from oauth_config import OAuthConfig
 from oauth_server import COOKIE, OAuthService
 from oauth_store import digest
@@ -479,6 +480,90 @@ def test_claude_oauth_and_mcp_flow(apps, claude_cimd):
     # Claude publishes an additional grant that CK MCP does not implement.
     unsupported = public.post("/oauth/token", data={"client_id": CLAUDE, "grant_type": JWT_BEARER})
     assert unsupported.json()["error"] == "unsupported_grant_type"
+
+
+def call(public, headers, name="worker_execute", **changes):
+    message = {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": name, "arguments": {}}}
+    return public.post("/mcp", headers=headers, json=message | changes)
+
+
+def test_claude_write_call_asks_for_consent_with_403(apps, claude_cimd, monkeypatch):
+    for name in ("WORKER_MCP_URL", "WORKER_MCP_TOKEN_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    _, public, oauth = apps
+    bindings = {"client_id": CLAUDE, "redirect_uri": CLAUDE_CALLBACK}
+
+    def issue(**changes):
+        return exchange(public, authorize(public, **bindings, **changes), **bindings).json()
+
+    issued = issue()
+    _, headers = tools_list(public, issued["access_token"])
+    for name in sorted(name for name in WRITE_TOOLS if required_scope(name) == "mcp:write"):
+        response = call(public, headers, name)
+        assert response.status_code == 403, name
+        challenge = response.headers["www-authenticate"]
+        assert 'error="insufficient_scope"' in challenge
+        assert 'scope="mcp:read mcp:write"' in challenge
+        assert BASE + "/.well-known/oauth-protected-resource" in challenge
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["id"] == 9 and response.json()["result"]["isError"] is True
+
+    # The refusal changes neither the grant nor the session, and a refresh cannot widen it.
+    assert rpc_response(call(public, headers, "current_time"))["result"]["isError"] is False
+    assert refresh(public, issued["refresh_token"], client_id=CLAUDE,
+                   scope="mcp:read mcp:write offline_access").status_code == 400
+    # Admin scopes are never offered to a normal connector.
+    for name in ("worker_providers_list", "worker_config_update"):
+        result = rpc_response(call(public, headers, name))["result"]
+        assert result["isError"] is True and "mcp:admin" in result["content"][0]["text"]
+
+    # The owner approves the wider grant. The same session then reaches the tool.
+    consent = public.get("/oauth/authorize", params=auth_params(
+        scope="mcp:read mcp:write offline_access", **bindings))
+    assert "Worker-Aufträge" in consent.text
+    widened = issue(scope="mcp:read mcp:write offline_access")
+    assert oauth.verify_access(widened["access_token"])["scope"] == "mcp:read mcp:write offline_access"
+    allowed = call(public, headers | {"Authorization": "Bearer " + widened["access_token"]})
+    assert allowed.status_code == 200 and "scope is required" not in allowed.text
+
+
+@pytest.mark.parametrize("size, found", [(1 << 10, True), (3 << 19, False)])
+def test_step_up_replays_the_chunked_body_unchanged(size, found):
+    data = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                       "params": {"name": "worker_execute", "arguments": {"task": "x" * size}}}).encode()
+    parts = [data[i:i + 65536] for i in range(0, len(data), 65536)]
+    events = [{"type": "http.request", "body": part, "more_body": i < len(parts) - 1}
+              for i, part in enumerate(parts)] + [{"type": "http.disconnect"}]
+    expected, source = list(events), iter(events)
+
+    async def receive():
+        return next(source)
+
+    async def run():
+        message, replay = await ExternalAuthorization(None, None).peek_message(receive)
+        return message, [await replay() for _ in expected]
+
+    message, replayed = asyncio.run(run())
+    assert (message is not None) is found
+    assert replayed == expected
+
+
+def test_claude_step_up_leaves_other_messages_and_clients_alone(apps, claude_cimd):
+    _, public, _ = apps
+    bindings = {"client_id": CLAUDE, "redirect_uri": CLAUDE_CALLBACK}
+    token = exchange(public, authorize(public, **bindings), **bindings).json()["access_token"]
+    _, headers = tools_list(public, token)
+    large_read = call(public, headers, params={"name": "current_time", "arguments": {"unused": "x" * 200000}})
+    assert large_read.status_code == 200
+    for body in (b"{", b"[]", b"null", b"[" * 100000, b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]}',
+                 b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":["worker_execute"]}}'):
+        response = public.post("/mcp", headers=headers | {"Content-Type": "application/json"}, content=body)
+        assert response.status_code != 403 and response.status_code < 500, body[:60]
+
+    _, headers = tools_list(public, tokens(public)["access_token"])
+    result = rpc_response(call(public, headers))["result"]
+    assert result["content"][0]["text"] == "mcp:write scope is required"
+    assert 'scope="mcp:write"' in result["_meta"]["mcp/www_authenticate"][0]
 
 
 @pytest.mark.parametrize("changes", [{"resource": "wrong"}, {"scope": "mcp:write"}, {"scope": "mcp:admin:read"},

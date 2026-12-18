@@ -401,7 +401,8 @@ class OAuthService(AuthorizationServer):
         escape = html.escape
         callback_host = urlsplit(req.payload.redirect_uri).hostname
         labels = {"mcp:read": "MCP-Tools zum Lesen und Abrufen verwenden",
-                  "mcp:write": "Schreibzugriff auf OpenClaw-Cron-Jobs (Erstellen, Ändern, Ausführen, Löschen)",
+                  "mcp:write": ("Schreibende Werkzeuge verwenden: Worker-Aufträge, OpenClaw (Cron-Jobs, Modelle, "
+                                "Ressourcen, Forum-Themen) und OpenRouter-Einstellungen"),
                   "mcp:admin:read": "Worker-Administration lesen (Anbieter, Konfiguration, Nutzung, Verlauf)",
                   "mcp:admin:write": "Worker-Administration ändern (Konfiguration und Anbieter; nur nach ausdrücklicher Betreiberfreigabe)",
                   "offline_access": "Verbindung ohne erneute Anmeldung automatisch erneuern"}

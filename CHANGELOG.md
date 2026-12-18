@@ -3,6 +3,20 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
+## [Unreleased]
+
+### Fixed
+
+- Claude custom connectors could never obtain `mcp:write`, because Claude asks
+  for a missing scope only after HTTP 403 and CK MCP answered with a tool error.
+  Write calls of the Claude client without `mcp:write` now receive that 403. The
+  owner still approves the wider grant on the consent page. Initial connections,
+  admin tools and ChatGPT are unchanged.
+
+### Changed
+
+- The consent page names all tool groups that `mcp:write` covers.
+
 ## [0.3.1] - 2026-12-18
 
 Status: released as v0.3.1 after maintainer approval and a green CI run.
