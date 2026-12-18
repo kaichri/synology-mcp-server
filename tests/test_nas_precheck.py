@@ -351,3 +351,32 @@ def test_update_is_bound_to_the_installed_release():
     assert cli.INSTALLED_ARTIFACTS["control.py"].startswith("305a02f9")
     assert cli.INSTALLED_ARTIFACTS["operations.py"].startswith("63235690")
     assert cli.INSTALLED_ARTIFACTS["resources.py"].startswith("7011532a")
+
+
+@pytest.mark.parametrize("current, previous, converts", [
+    ("3-to-2", "3-to-2", False), ("3-to-2", None, True), (None, None, False), (None, "3-to-2", False)])
+def test_worker_rollback_converts_the_ledger_only_for_an_older_schema(monkeypatch, current, previous, converts):
+    """The conversion refuses an unresolved order, so it must not run between images that share a schema."""
+    calls = []
+
+    def docker(*args, **kwargs):
+        calls.append(args[0] if args[0] != "run" else "downgrade")
+        if args[0] == "run":
+            raise ops.Rejected("open order")
+
+    def item(identifier, label):
+        return {"Id": identifier, "Image": "sha256:" + identifier, "Mounts": [
+            {"Type": "volume", "Destination": "/data", "Source": "/volume/data"}],
+            "Config": {"User": "10001:10001", "Env": [],
+                       "Labels": {"worker-mcp.ledger-downgrade": label} if label else {}}}
+
+    monkeypatch.setattr(ops, "docker", docker)
+    release = type("Release", (), {"healthy": staticmethod(lambda *args, **kwargs: None)})
+    run = lambda: ops.rollback("worker-mcp", item("old", previous), item("new", current), release, lambda _: None)
+    if converts:
+        with pytest.raises(ops.Rejected):
+            run()
+        assert calls == ["stop", "downgrade"]
+    else:
+        run()
+        assert calls == ["stop", "rename", "rename", "start"]

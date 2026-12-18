@@ -316,14 +316,16 @@ def switch(service, image, old, release, checkpoint):
                 for m in extra), "runtime bindings changed")
 
 
-def downgrade_worker_ledger(current):
-    """Convert a v0.0.6 schema 3 ledger back to schema 2 before the old image
-    starts. Older images without the contract label never wrote schema 3 and
-    need no conversion. Failure stops the rollback before the old container is
-    renamed or started."""
-    labels = current["Config"].get("Labels") or {}
-    support = labels.get("worker-mcp.ledger-downgrade")
-    if support is None:
+def downgrade_worker_ledger(current, previous):
+    """Convert a v0.0.6 schema 3 ledger back to schema 2 before an older image
+    starts. Images without the contract label never wrote schema 3. A current
+    image without it needs no conversion. A predecessor with the same contract
+    reads schema 3 itself, so the ledger stays as it is; the conversion would
+    also refuse an unresolved order and leave the Worker stopped. Failure stops
+    the rollback before the old container is renamed or started."""
+    key = "worker-mcp.ledger-downgrade"
+    support = (current["Config"].get("Labels") or {}).get(key)
+    if support is None or (previous["Config"].get("Labels") or {}).get(key) == support == "3-to-2":
         return None
     require(support == "3-to-2", "unsupported ledger downgrade contract")
     data = next((m for m in current["Mounts"]
@@ -351,7 +353,7 @@ def rollback(service, previous, current, release, checkpoint):
         require(current["Id"] != previous["Id"], "invalid predecessor")
         docker("stop", "--time", "30", current["Id"], timeout=90)
         if service == "worker-mcp":
-            downgrade_worker_ledger(current)
+            downgrade_worker_ledger(current, previous)
         docker("rename", current["Id"], name + "-nas-failed")
     docker("rename", previous["Id"], name)
     checkpoint(previous["Id"])
