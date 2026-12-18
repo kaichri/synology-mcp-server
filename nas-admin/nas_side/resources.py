@@ -24,6 +24,14 @@ LIMITS = {
                    "WORKER_DEFAULT_TIMEOUT_MS": 210000, "WORKER_MAX_TIMEOUT_MS": 210000,
                    "WORKER_LOCAL_CALL_TIMEOUT_MS": 210000},
 }
+# The CK worker_status precheck token (Worker scope worker:read only). The file
+# lives next to the execute token on the NAS and is mounted read-only at a fixed
+# target. Its content is never read here; only metadata is checked and reported.
+PRECHECK_ENV = "WORKER_MCP_PRECHECK_TOKEN_FILE"
+PRECHECK_TARGET = "/run/secrets/worker_precheck_token"
+EXECUTE_TARGET = "/run/secrets/worker_mcp_token"
+PRECHECK_NAME = "worker_precheck_token"
+TOKEN_FILE_SIZE = (16, 1024)
 # Worker route configuration for the approved MVP providers. Every accepted
 # value is bound by the plan hash; no secret value is accepted here.
 WORKER_ROUTE_NAMES = ("qwen", "glm", "openrouter")
@@ -106,6 +114,69 @@ def enrollment(service, resource_id):
 
 def environment(item):
     return dict(value.split("=", 1) for value in item["Config"]["Env"] if "=" in value)
+
+
+def _lstat(path):
+    return os.lstat(str(path))
+
+
+def precheck_file(item):
+    """Metadata of the only permitted precheck token source. Never reads its content."""
+    execute = next((m for m in item.get("Mounts") or [] if m.get("Destination") == EXECUTE_TARGET), None)
+    if not execute or execute.get("Type") != "bind" or execute.get("RW") or not execute.get("Source"):
+        return None
+    token = Path(execute["Source"])
+    source = token.parent / PRECHECK_NAME
+    mounted = [m for m in item.get("Mounts") or [] if m.get("Destination") == PRECHECK_TARGET]
+    result = {"configured": environment(item).get(PRECHECK_ENV) == PRECHECK_TARGET,
+              "mounted": bool(mounted), "present": False}
+    try:
+        info = _lstat(source)
+        reference = _lstat(token)
+    except OSError:
+        return result
+    mode = stat.S_IMODE(info.st_mode)
+    result.update(
+        present=True, regular=stat.S_ISREG(info.st_mode), mode=oct(mode),
+        private=mode & 0o077 == 0 and mode & 0o400 == 0o400,
+        owner=info.st_uid == reference.st_uid and info.st_gid == reference.st_gid,
+        separate=(info.st_dev, info.st_ino) != (reference.st_dev, reference.st_ino),
+        size=TOKEN_FILE_SIZE[0] <= info.st_size <= TOKEN_FILE_SIZE[1],
+        # Binds the approved plan to this exact file without exposing its content.
+        identity=ops.digest(ops.encode([info.st_dev, info.st_ino, info.st_mode, info.st_uid,
+                                        info.st_gid, info.st_size, info.st_mtime_ns])))
+    return result
+
+
+def precheck_mount(service, item):
+    """Add the read-only precheck token mount to a ck-mcp spec that requests it.
+
+    Only the fixed source next to the execute token, the fixed target and a
+    read-only bind are possible. The caller passes the already overlaid item.
+    """
+    if service != "ck-mcp" or PRECHECK_ENV not in environment(item):
+        return None
+    ops.require(environment(item)[PRECHECK_ENV] == PRECHECK_TARGET, "invalid precheck token path")
+    report = precheck_file(item)
+    ops.require(report is not None, "execute token mount missing")
+    source = str(Path(next(m["Source"] for m in item["Mounts"]
+                           if m["Destination"] == EXECUTE_TARGET)).parent / PRECHECK_NAME)
+    ops.require(report["present"] and report["regular"] and report["private"] and report["owner"]
+                and report["separate"] and report["size"], "precheck token file unsafe or missing")
+    path = Path(source)
+    ops.require(path.resolve(strict=True) == path, "redirected precheck token")
+    existing = [m for m in item["Mounts"] if m["Destination"] == PRECHECK_TARGET]
+    if existing:
+        ops.require(len(existing) == 1 and existing[0]["Type"] == "bind" and
+                    existing[0]["Source"] == source and not existing[0]["RW"],
+                    "unexpected precheck token mount")
+        return None
+    item["Mounts"].append({"Type": "bind", "Source": source, "Destination": PRECHECK_TARGET,
+                           "Mode": "ro", "RW": False, "Propagation": "rprivate"})
+    host = item["HostConfig"]
+    host["Mounts"] = list(host.get("Mounts") or []) + [
+        {"Type": "bind", "Source": source, "Target": PRECHECK_TARGET, "ReadOnly": True}]
+    return PRECHECK_TARGET
 
 
 def _catalog_probe(base_url, model):
@@ -493,6 +564,8 @@ def diagnose(service, item):
         details["ledger"] = worker_ledger(item, env)
     if service == "ck-mcp":
         details["oauth_status"] = ck_probe()
+        precheck = precheck_file(item)
+        details["precheck_token"] = precheck and {k: v for k, v in precheck.items() if k != "identity"}
     return details
 
 
@@ -509,6 +582,9 @@ def validate_overlay(service, changes):
                 "WORKER_REQUEST_LIMIT_USD", "WORKER_MONTH_LIMIT_USD", "WORKER_CONFIG_FILE",
                 "WORKER_PROFILE_QUALITY"):
             _validate_worker_setting(key, value)
+            continue
+        if service == "ck-mcp" and key == PRECHECK_ENV:
+            ops.require(value == PRECHECK_TARGET, "invalid precheck token path")
             continue
         if service == "worker-mcp" and key == "WORKER_LOCAL_MODEL":
             ops.require(isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,126}", value),

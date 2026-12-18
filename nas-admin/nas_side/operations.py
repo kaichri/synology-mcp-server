@@ -20,6 +20,8 @@ CLAW = "ghcr.io/openclaw/openclaw@"
 CLAW_DATA = ("/home/node/.openclaw", "/home/node/.openclaw/workspace",
              "/home/node/.config/openclaw")
 MAX_REQUEST = 8 * 1024 * 1024
+# Read-only mounts a configure may add. Kept in step with resources.PRECHECK_TARGET.
+ADDABLE_MOUNTS = {"ck-mcp": {"/run/secrets/worker_precheck_token"}}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SOURCE = {
     "ck-mcp": re.compile(r"(?:[a-z][a-z0-9_]*\.py|requirements\.txt)"),
@@ -286,7 +288,15 @@ def switch(service, image, old, release, checkpoint):
     profile = {"container": name}
     bindings = release.runtime(profile)
     spec = recipe(service, old)
-    require(inspect(name)["Id"] == old["Id"], "container changed")
+    running = inspect(name)
+    require(running["Id"] == old["Id"], "container changed")
+    # A configure may add exactly the declared read-only mounts, never remove or change one.
+    before = {m["Destination"]: m for m in running["Mounts"]}
+    planned = {m["Destination"]: m for m in old["Mounts"]}
+    added = set(planned) - set(before)
+    require(all(planned.get(d) == m for d, m in before.items()) and added <= ADDABLE_MOUNTS.get(service, set())
+            and all(planned[d]["Type"] == "bind" and not planned[d]["RW"] for d in added),
+            "unexpected mount change")
     docker("stop", "--time", "30", old["Id"], timeout=90)
     docker("rename", old["Id"], name + "-nas-previous")
     created = create(name, spec, image, checkpoint)
@@ -298,7 +308,12 @@ def switch(service, image, old, release, checkpoint):
     recipe(service, check)
     docker("start", created, timeout=90)
     release.healthy(profile, image, wait=125)
-    require(release.runtime(profile) == bindings, "runtime bindings changed")
+    after = release.runtime(profile)
+    extra = [m for m in after["mounts"] if m["Destination"] in added]
+    after["mounts"] = [m for m in after["mounts"] if m["Destination"] not in added]
+    require(after == bindings and len(extra) == len(added) and
+            all(m["Type"] == "bind" and not m["RW"] and m["Source"] == planned[m["Destination"]]["Source"]
+                for m in extra), "runtime bindings changed")
 
 
 def downgrade_worker_ledger(current):
