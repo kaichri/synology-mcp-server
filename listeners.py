@@ -19,6 +19,7 @@ from starlette.routing import Route
 
 from oauth_config import OAuthConfig
 from oauth_server import (
+    CLAUDE_CLIENT_ID,
     SCOPE_ADMIN_READ,
     SCOPE_ADMIN_WRITE,
     SCOPE_READ,
@@ -77,6 +78,11 @@ def required_scope(name):
     if name in WRITE_TOOLS:
         return SCOPE_WRITE
     return SCOPE_READ
+
+
+# Claude answers a missing scope only when it arrives as HTTP 403 and ignores the
+# challenge inside a tool result. Larger calls keep the regular tool error.
+STEP_UP_BODY_BYTES = 1 << 20
 
 
 def tool_error(text, challenge=None):
@@ -298,11 +304,53 @@ class ExternalAuthorization:
         scope["mcp_oauth_scopes"] = token_scopes
         if not legacy_used:
             import hashlib
+            if (claims["client_id"] == CLAUDE_CLIENT_ID and SCOPE_WRITE not in token_scopes
+                    and scope["method"] == "POST"):
+                message, receive = await self.peek_message(receive)
+                if message is not None:
+                    return await self.step_up(message)(scope, receive, send)
             scope["ck_owner"] = hashlib.sha256(json.dumps([claims["sub"],claims["client_id"]]).encode()).hexdigest()
         if legacy_used:
             # Existing mcp_dart clients also use the legacy token over the Internet.
             scope["headers"] = _clamp_protocol_headers(scope["headers"])
         await self.app(scope, receive, send)
+
+    async def peek_message(self, receive):
+        """Returns a tools/call that lacks mcp:write, and a receive that replays what was read."""
+        events, body, complete = [], bytearray(), False
+        while not complete and len(body) <= STEP_UP_BODY_BYTES:
+            event = await receive()
+            events.append(event)
+            if event["type"] != "http.request":
+                break
+            body.extend(event.get("body", b""))
+            complete = not event.get("more_body", False)
+
+        async def replay():
+            return events.pop(0) if events else await receive()
+
+        if not complete:
+            return None, replay
+        try:
+            message = json.loads(body)
+            # An id that cannot be sent back takes the regular path.
+            json.dumps(message, ensure_ascii=False).encode()
+        except (ValueError, RecursionError):
+            return None, replay
+        params = message.get("params") if isinstance(message, dict) else None
+        name = params.get("name") if isinstance(params, dict) else None
+        if (isinstance(name, str) and message.get("jsonrpc") == "2.0" and message.get("method") == "tools/call"
+                and type(message.get("id")) in (str, int) and required_scope(name) == SCOPE_WRITE):
+            return message, replay
+        return None, replay
+
+    def step_up(self, message):
+        """HTTP 403 that lets Claude ask the owner for consent. The tool is not executed."""
+        description = SCOPE_WRITE + " scope is required"
+        challenge = auth_challenge(self.oauth.config, "insufficient_scope", description,
+                                   scope=f"{SCOPE_READ} {SCOPE_WRITE}")
+        return JSONResponse({"jsonrpc": "2.0", "id": message["id"], "result": tool_error(description, challenge)},
+                            status_code=403, headers={"WWW-Authenticate": challenge, "Cache-Control": "no-store"})
 
     async def rejected_tool_call(self, scope, receive):
         headers = dict(scope["headers"])

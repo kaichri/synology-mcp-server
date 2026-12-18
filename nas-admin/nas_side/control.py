@@ -81,6 +81,8 @@ def read_status():
         ops.require(resources.additional(service) or service == "openportfolio", "invalid enrollment")
         ops.SERVICES[service] = enrolled["name"]
         installation["mounts"][service] = enrolled["mounts"]
+    # Approved mount changes (configure) re-pin the managed container's mounts.
+    installation["mounts"].update(state.get("mounts", {}))
     present = ops.names()
     services = {}
     for service, name in ops.SERVICES.items():
@@ -104,6 +106,9 @@ def read_status():
         services[service] = {"current": info, "previous": saved,
                              "mounts_match": pinned, "restriction": restriction,
                              "managed": bool(info and info["id"] == state["current"][service])}
+        if service == "ck-mcp" and item:
+            # Metadata only; binds a plan to the exact token file without reading it.
+            services[service]["precheck_token"] = resources.precheck_file(item)
     valid = installation["files"] == inventory() and POLICY.read_bytes() == (ops.BASE / "policy").read_bytes()
     platform = platform_id()
     artifacts = {name: installation["files"].get(name) for name in ARTIFACTS}
@@ -237,6 +242,7 @@ def run(action, raw):
             ops.recipe(member, ops.inspect(ops.SERVICES[member]))
         if action == "configure":
             resources.overlay(service, current, payload)
+            added = resources.precheck_mount(service, current)
         if action == "promote":
             ops.require(service in status["builds"], "no prepared image")
         if service == "worker-mcp" and action != "backup":
@@ -254,7 +260,8 @@ def run(action, raw):
                     "unmanaged predecessor")
         ops.recipe(service, saved)
         installation = json.loads((ops.BASE / "baseline.json").read_bytes())
-        pinned = installation["mounts"].get(service) or state["enrolled"][service]["mounts"]
+        pinned = (state.get("previous_mounts", {}).get(service) or installation["mounts"].get(service)
+                  or state["enrolled"][service]["mounts"])
         ops.require(ops.mount_identity(saved) == pinned, "predecessor mount drift")
         ops.require(not current or profile["managed"] or
                     (state["pending"] or {}).get("replacement") == current["Id"],
@@ -279,12 +286,16 @@ def run(action, raw):
         if action == "rollback":
             state["current"][service] = container_id
             state["previous"].pop(service, None)
+            # Pin the predecessor in the same write, so a failed start stays recoverable.
+            state.setdefault("mounts", {})[service] = pinned
+            state.get("previous_mounts", {}).pop(service, None)
         else:
             state["pending"]["replacement"] = container_id
         save(state)
 
     if action == "enroll":
         state.setdefault("enrolled", {})[service] = dict(name=name, mounts=ops.mount_identity(current))
+        state.get("mounts", {}).pop(service, None)
     elif action == "reconnect":
         ops.docker("network", "connect", "--alias", name, shared, current["Id"])
         ops.recipe(service, ops.inspect(name))
@@ -317,9 +328,18 @@ def run(action, raw):
         ops.backup(service, operation, backup, release)
         archive(name, "-nas-previous", previous)
         state["previous"][service] = current["Id"]
+        # The running container still carries the pinned mounts (checked in preflight).
+        state.setdefault("previous_mounts", {})[service] = ops.mount_identity(ops.inspect(name))
         state["pending"]["candidate"] = image
         save(state)
+        if action == "configure" and added:
+            # Re-check the approved file right before and after the cutover (Docker binds at start).
+            unchanged = lambda: (resources.precheck_file(current) or {}).get("identity") == \
+                profile["precheck_token"]["identity"] and resources.precheck_safe(resources.precheck_file(current))
+            ops.require(unchanged(), "precheck token file changed")
         ops.switch(service, image, current, release, checkpoint)
+        if action == "configure" and added:
+            ops.require(unchanged(), "precheck token file changed during cutover")
         if service == "ck-mcp":
             ops.require(resources.ck_probe() == [401, 200, 200], "OAuth acceptance failed")
         if action == "configure":
@@ -340,6 +360,8 @@ def run(action, raw):
     result = ops.summary(ops.inspect(name)) if current or action == "rollback" else None
     if action in ("deploy", "configure", "promote", "enroll", "rollback"):
         state["current"][service] = result["id"]
+    if action in ("deploy", "configure", "promote"):
+        state.setdefault("mounts", {})[service] = ops.mount_identity(ops.inspect(name))
     state["last"] = dict(operation=operation, action=action, service=service)
     event(action=action, service=service, operation=operation, result="ok", after=result)
     state["pending"] = None
