@@ -11,6 +11,8 @@ sys.path.insert(0, str(ROOT))
 import local_cli as cli
 
 ops = cli.ops
+# Schema 2 predecessor without the downgrade contract.
+OLD = {"Config": {"Labels": {}}}
 
 
 def worker_container(**overrides):
@@ -37,7 +39,7 @@ def test_worker_rollback_runs_offline_downgrade_with_volume_and_contract(monkeyp
         return "schema_version=2 changed=true backup=/data/worker.sqlite3.schema3-1.backup"
 
     monkeypatch.setattr(ops, "docker", fake_docker)
-    result = ops.downgrade_worker_ledger(worker_container())
+    result = ops.downgrade_worker_ledger(worker_container(), OLD)
     assert "schema_version=2" in result
     assert len(calls) == 1
     args = calls[0]
@@ -56,11 +58,11 @@ def test_worker_rollback_keeps_custom_database_path_and_rejects_escape(monkeypat
     monkeypatch.setattr(ops, "docker", lambda *a, **k: calls.append(a) or "ok")
     env = ["WORKER_DB_PATH=/data/alt.sqlite3"]
     item = worker_container(Config=dict(worker_container()["Config"], Env=env))
-    ops.downgrade_worker_ledger(item)
+    ops.downgrade_worker_ledger(item, OLD)
     assert calls[0][-2:] == ("downgrade", "/data/alt.sqlite3")
     bad = worker_container(Config=dict(worker_container()["Config"], Env=["WORKER_DB_PATH=/etc/passwd"]))
     with pytest.raises(ops.Rejected):
-        ops.downgrade_worker_ledger(bad)
+        ops.downgrade_worker_ledger(bad, OLD)
     assert len(calls) == 1
 
 
@@ -69,13 +71,13 @@ def test_worker_rollback_requires_supported_contract_or_old_label_absent(monkeyp
     monkeypatch.setattr(ops, "docker", lambda *a, **k: calls.append(a) or "ok")
     old = worker_container()
     old["Config"] = dict(old["Config"], Labels={})
-    assert ops.downgrade_worker_ledger(old) is None
+    assert ops.downgrade_worker_ledger(old, OLD) is None
     assert calls == []
     unsupported = worker_container()
     unsupported["Config"] = dict(unsupported["Config"],
                                  Labels={"worker-mcp.ledger-downgrade": "9-to-2"})
     with pytest.raises(ops.Rejected):
-        ops.downgrade_worker_ledger(unsupported)
+        ops.downgrade_worker_ledger(unsupported, OLD)
 
 
 def test_rollback_order_stop_downgrade_rename_start_and_abort_on_failure(monkeypatch):
@@ -89,7 +91,7 @@ def test_rollback_order_stop_downgrade_rename_start_and_abort_on_failure(monkeyp
 
     monkeypatch.setattr(ops, "docker", fake_docker)
     current = worker_container()
-    previous = {"Id": "p" * 64, "Image": "sha256:" + "b" * 64}
+    previous = {"Id": "p" * 64, "Image": "sha256:" + "b" * 64} | OLD
     release = SimpleNamespace(healthy=lambda *a, **k: events.append(("healthy",)))
 
     with pytest.raises(RuntimeError):
