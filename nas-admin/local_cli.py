@@ -25,6 +25,9 @@ RECIPES = {
     "worker-mcp": "05ea2026e0b17603250af37b0634e5c3c86c345c822cefd9751db8e2573e3bf8",
     "openportfolio": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
 }
+# Open Portfolio has moved on since its recipe was qualified. An administration
+# update carries the installed recipe unchanged instead of the current HEAD.
+RECIPE_REVISIONS = {"openportfolio": "05fc422eebfb683351459d232f1d7cc749739e21"}
 # Archived v0.0.5 recipes remain bound to the release archives used by
 # `nas qualify`; they are never accepted for a new build.
 ARCHIVED_RECIPES = {
@@ -127,7 +130,8 @@ def release_files(settings):
         ops.require(ops.digest(data) == expected, "unqualified launcher " + name)
         files[name] = data
     for service, expected in RECIPES.items():
-        data = git(repository(settings, service), "show", "HEAD:Dockerfile")
+        data = git(repository(settings, service), "show",
+                   RECIPE_REVISIONS.get(service, "HEAD") + ":Dockerfile")
         ops.require(ops.digest(data) == expected, "unqualified Dockerfile")
         files[service + ".Dockerfile"] = data
     return files
