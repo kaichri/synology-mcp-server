@@ -112,6 +112,19 @@ def test_update_refuses_unexpected_old_files_before_writing(environment, monkeyp
     assert not list(environment.data.glob("admin-update-*"))
 
 
+def test_approved_update_refuses_changed_generation_before_backup(environment, monkeypatch):
+    observed = status()
+    observed.update(generation=23, pending=None, platform="platform")
+    environment.payload["binding"] = {
+        "installation": observed["installation"], "platform": "platform", "generation": 22, "pending": None,
+        "containers": {name: row["current"]["id"] for name, row in observed["services"].items()},
+    }
+    monkeypatch.setattr(update, "read_status", lambda user: observed)
+    with pytest.raises(RuntimeError, match="status changed since approval"):
+        update.update(environment.payload)
+    assert not list(environment.data.glob("admin-update-*"))
+
+
 def test_update_accepts_deployed_state_but_refuses_unmanaged_service(environment, monkeypatch):
     current = status()
     monkeypatch.setattr(update, "read_status", lambda user: current)

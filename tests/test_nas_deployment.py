@@ -59,6 +59,7 @@ def system(tmp_path, monkeypatch):
         claw["Mounts"].append(dict(Type="bind", RW=True, Destination=dest, Source=str(path)))
     monkeypatch.setattr(ops, "names", lambda: set(items))
     monkeypatch.setattr(ops, "inspect", lambda name: copy.deepcopy(items[name]))
+    monkeypatch.setattr(ops, "home_state", lambda installation: {"present": False})
     monkeypatch.setitem(sys.modules, "release", SimpleNamespace(healthy=lambda *a, **k: None))
     monkeypatch.setitem(sys.modules, "backup", SimpleNamespace())
     baseline = control.baseline()
@@ -623,6 +624,24 @@ def test_update_manifest_binds_old_and_new_artifacts(monkeypatch):
     monkeypatch.setattr(cli, "invoke", lambda settings, action: {"artifacts": dict(old)})
     assert cli.update_manifest({}, data)["old_matches_installed"] is True
     assert manifest["warnings"]
+
+
+def test_staged_update_decodes_the_bound_json_before_calling_update(monkeypatch):
+    files = {name: name.encode() for name in cli.INSTALLED_ARTIFACTS}
+    monkeypatch.setattr(cli, "release_files", lambda settings: files)
+    binding = {"generation": 22, "installation": "i", "platform": "p", "pending": None,
+               "containers": {"openclaw": "current"}}
+    data = cli.update_bundle({}, binding)
+    compile(data, "<nas-ops>", "exec")
+    # Execute the generated entry point, but replace the privileged function with a recorder.
+    module = ast.parse(data, feature_version=(3, 8))
+    invocation = ast.Module(body=module.body[-1:], type_ignores=[])
+    calls = []
+    exec(compile(invocation, "<nas-ops>", "exec"), {"json": json, "update": calls.append})
+    assert len(calls) == 1
+    assert calls[0]["binding"] == binding
+    assert calls[0]["old"] == cli.INSTALLED_ARTIFACTS
+    assert {name: base64.b64decode(value) for name, value in calls[0]["files"].items()} == files
 
 
 def test_cli_refuses_recipe_writes_until_admin_update(monkeypatch):

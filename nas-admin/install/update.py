@@ -216,6 +216,11 @@ def update(payload):
         baseline_path = BASE / "baseline.json"
         baseline = json.loads(baseline_path.read_bytes())
         verify_status(before, baseline)
+        if "binding" in payload:
+            binding = {name: before.get(name) for name in ("generation", "installation", "platform", "pending")}
+            binding["containers"] = {name: (row.get("current") or {}).get("id")
+                                     for name, row in before["services"].items()}
+            check(binding == payload["binding"], "NAS update status changed since approval")
         for name, expected in expected_old.items():
             path = BASE / name
             check(path.is_file() and not path.is_symlink() and path.lstat().st_uid == 0,

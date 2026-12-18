@@ -94,6 +94,45 @@ def test_filtered_inventory(env, view):
         assert result["expected"] == A and result["inherited"]
 
 
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-opus-5-5"])
+def test_native_claude_catalog_and_exact_approval_for_all_four_tools(env, model):
+    client, data, policy, writes = env
+    ref = "anthropic/" + model
+    cfg = data["config.get"]["sourceConfig"]
+    cfg["agents"]["defaults"]["models"][ref] = {"agentRuntime": {"id": "claude-cli"}}
+    cfg["plugins"] = {"entries": {"llm-task": {"enabled": True, "llm": {"allowModelOverride": True}}}}
+    data["models.list"]["models"].append({
+        "provider": "anthropic", "id": model, "available": True,
+        "thinkingLevels": [{"id": "low"}], "agentRuntime": {"id": "claude-cli"},
+    })
+    data["models.authStatus"]["providers"].append({"provider": "anthropic", "status": "ok", "profiles": []})
+    catalog = run(m.inventory(client, "catalog", "anthropic", ref, None, 0, 10, False, None))
+    assert catalog["models"][0]["runtime"] == "claude-cli"
+
+    def qualify():
+        return run(m.qualify(client, ref, "low", False, False, None))
+
+    def update():
+        return run(m.update(client, "r", {"primary": ref, "thinking": "low"}, "defaults", True, None))
+
+    def cron_update():
+        return run(client.cron_update(job_id="job-1", expected_config_revision="rev-1", dry_run=True,
+                                      patch={"payload": {"kind": "agentTurn", "model": ref, "thinking": "low"}}))
+
+    for operation in (qualify, update, cron_update):
+        with pytest.raises(OpenClawError, match="MODEL_APPROVAL"):
+            operation()
+    policy["approved"][ref] = {"runtime": "claude-cli", "tested": True, "costApproved": True}
+    assert qualify()["runtime"] == "claude-cli" and qualify()["inferenceTested"] is False
+    assert update()["wouldChange"] and cron_update()["valid"]
+    assert cfg["agents"]["defaults"]["model"] == BASE["agents"]["defaults"]["model"]
+    assert not writes
+    policy["approved"][ref]["runtime"] = "openclaw"
+    for operation in (qualify, update, cron_update):
+        with pytest.raises(OpenClawError, match="MODEL_APPROVAL"):
+            operation()
+
+
 @pytest.mark.parametrize(
     "target,change",
     [

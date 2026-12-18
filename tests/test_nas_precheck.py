@@ -283,8 +283,8 @@ def test_previous_mount_pin_survives_a_later_deploy(ck, monkeypatch):
     assert ck.items[CK]["Id"] == configured and service["managed"] and service["mounts_match"]
 
 
-def test_switch_allowlist_matches_the_precheck_target():
-    assert ops.ADDABLE_MOUNTS == {"ck-mcp": {resources.PRECHECK_TARGET}}
+def test_switch_allowlist_contains_only_the_two_ck_bind_targets():
+    assert ops.ADDABLE_BINDS == {"ck-mcp": {resources.PRECHECK_TARGET, ops.CLAW_POLICY_TARGET}}
 
 
 def test_failed_rollback_after_configure_stays_recoverable(ck, monkeypatch):
@@ -347,10 +347,13 @@ def test_stop_is_only_trusted_with_the_completion_proof(value, accepted):
 
 
 def test_update_is_bound_to_the_installed_release():
-    """The recorded old state must be the management release this branch starts from (main f31309f)."""
-    assert cli.INSTALLED_ARTIFACTS["control.py"].startswith("305a02f9")
-    assert cli.INSTALLED_ARTIFACTS["operations.py"].startswith("63235690")
-    assert cli.INSTALLED_ARTIFACTS["resources.py"].startswith("7011532a")
+    """Keep the live baseline fixed even as the new management files change."""
+    expected = {
+        "control.py": "bd5ab571c3555ed4ab983b2c00978e614dc3e5a6eaed4dfce0983188b7c70a75",
+        "operations.py": "4be534089a82c448cfc82025b1bb7fc109b3ac95f92fd23a1065929fe728c6eb",
+        "resources.py": "094ed410cf73cc80b904e51ac9a7178da74a65efcf2742d0bc2c47f55e55a8d0",
+    }
+    assert {name: cli.INSTALLED_ARTIFACTS[name] for name in expected} == expected
 
 
 @pytest.mark.parametrize("current, previous, converts", [

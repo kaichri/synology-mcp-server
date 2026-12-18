@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import tarfile
+from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 import operations as ops
@@ -32,6 +33,11 @@ PRECHECK_TARGET = "/run/secrets/worker_precheck_token"
 EXECUTE_TARGET = "/run/secrets/worker_mcp_token"
 PRECHECK_NAME = "worker_precheck_token"
 TOKEN_FILE_SIZE = (16, 1024)
+CLAW_MODEL_POLICY = {"approved": {
+    model: {"runtime": "claude-cli", "tested": True, "costApproved": True}
+    for model in ops.CLAW_MODELS
+}}
+SCOPED_PROFILES = {"openclaw": "claude_home", "ck-mcp": "claude_model_policy"}
 # Worker route configuration for the approved MVP providers. Every accepted
 # value is bound by the plan hash; no secret value is accepted here.
 WORKER_ROUTE_NAMES = ("qwen", "glm", "openrouter")
@@ -51,10 +57,11 @@ MODEL_ID = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?")
 USD_LIMIT = re.compile(r"(?:0|[1-9][0-9]{0,6})(?:\.[0-9]{1,12})?")
 SECRET_PATH = re.compile(r"/run/secrets(?:\.shared)?/[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 CONFIG_FILE_PATH = re.compile(r"/data/[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-READS = ("status", "diagnose", "backups", "profiles", "discover", "export-image")
+READS = ("status", "diagnose", "backups", "profiles", "discover", "export-image", "home-inventory")
+CLAUDE_ACTIONS = ("claude-login", "claude-models", "claude-models-rollback")
 CHANGES = ("build", "deploy", "promote", "configure", "start", "stop", "restart",
            "backup", "restore", "rollback", "recover", "requalify", "enroll",
-           "save-profile", "repair-permissions", "reconnect")
+           "save-profile", "repair-permissions", "reconnect", *CLAUDE_ACTIONS)
 
 
 def group(service):
@@ -185,6 +192,52 @@ def precheck_mount(service, item):
     host["Mounts"] = list(host.get("Mounts") or []) + [
         {"Type": "bind", "Source": source, "Target": PRECHECK_TARGET, "ReadOnly": True}]
     return PRECHECK_TARGET
+
+
+def claude_policy_file(create=False):
+    """Only these generated, immutable, non-secret bytes can enter the CK mount."""
+    path = ops.DATA / "claude-model-policy.json"
+    expected = ops.encode(CLAW_MODEL_POLICY)
+    if create and not path.exists():
+        with NamedTemporaryFile(dir=ops.DATA, prefix=".claude-policy-", delete=False) as stream:
+            stream.write(expected)
+            os.fchmod(stream.fileno(), 0o444)
+            stream.flush()
+            os.fsync(stream.fileno())
+        Path(stream.name).replace(path)
+        fd = os.open(str(ops.DATA), os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    require_file = path.resolve(strict=True) == path
+    with os.fdopen(os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        ops.require(require_file and stat.S_ISREG(info.st_mode) and info.st_uid == 0 and
+                    info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o444 and
+                    stream.read(len(expected) + 1) == expected, "unsafe Claude model policy file")
+    return path
+
+
+def claude_policy_mount(item):
+    path = claude_policy_file(create=True)
+    ops.require(not any(m["Destination"] == ops.CLAW_POLICY_TARGET for m in item["Mounts"]),
+                "Claude model policy already mounted")
+    item["Mounts"].append({"Type": "bind", "Source": str(path), "Destination": ops.CLAW_POLICY_TARGET,
+                           "Mode": "ro", "RW": False, "Propagation": "rprivate"})
+    host = item["HostConfig"]
+    host["Mounts"] = list(host.get("Mounts") or []) + [
+        {"Type": "bind", "Source": str(path), "Target": ops.CLAW_POLICY_TARGET, "ReadOnly": True}]
+
+
+def scoped_profile(service, changes):
+    key = SCOPED_PROFILES.get(service)
+    if not key or not isinstance(changes, dict) or changes.get(key) is not True:
+        return False
+    if set(changes) == {key}:
+        return True
+    return bool(service == "openclaw" and set(changes) == {key, "home_revision"} and
+                isinstance(changes["home_revision"], str) and re.fullmatch(r"[a-f0-9]{64}", changes["home_revision"]))
 
 
 def _catalog_probe(base_url, model):
@@ -580,6 +633,8 @@ def diagnose(service, item):
 
 
 def validate_overlay(service, changes):
+    if scoped_profile(service, changes):
+        return
     ops.require(isinstance(changes, dict) and changes and
                 set(changes) <= {"environment", "cpu_shares", "mem_limit"}, "unsupported Compose field")
     patch = changes.get("environment", {})
@@ -610,6 +665,8 @@ def validate_overlay(service, changes):
 def overlay(service, item, changes):
     """Translate a constrained Compose service overlay to the existing Engine spec."""
     validate_overlay(service, changes)
+    if scoped_profile(service, changes):
+        return
     env = environment(item)
     env.update({key: str(value) for key, value in changes.get("environment", {}).items()})
     for unit in ("OUTPUT_TOKENS", "TIMEOUT_MS"):
@@ -681,29 +738,73 @@ def restore(service, source_id, operation, launcher):
     """Verified, private recovery tree. Never extract into an existing live mount."""
     ops.require(any(row["id"] == source_id for row in backups(service)), "backup not found")
     folder = ops.DATA / source_id
-    archives = json.loads((folder / "verified.json").read_bytes())["archives"]
+    manifest = json.loads((folder / "verified.json").read_bytes())
+    archives = manifest["archives"]
+    targets = manifest.get("targets")
+    if targets is not None:
+        expected = {"data-%d.tar" % index: target for index, target in enumerate(ops.CLAW_DATA)}
+        if "data-3.tar" in targets:
+            expected["data-3.tar"] = ops.CLAW_HOME
+        ops.require(service == "openclaw" and targets == expected and set(targets) == set(archives),
+                    "invalid OpenClaw restore inventory")
+    for name, expected in archives.items():
+        ops.require(re.fullmatch(r"[a-z0-9_-]+\.tar", name) and not (folder / name).is_symlink() and
+                    launcher.digest(folder / name) == expected, "backup digest mismatch")
     destination = ops.DATA / ("restore-" + operation)
     destination.mkdir(mode=0o700)
-    for name, expected in archives.items():
-        ops.require(re.fullmatch(r"[a-z0-9_-]+\.tar", name) and
-                    launcher.digest(folder / name) == expected, "backup digest mismatch")
+    if targets:
+        with (destination / "targets.json").open("xb") as stream:
+            stream.write(ops.encode(targets))
+    for name in archives:
         root = destination / name[:-4]
         root.mkdir(mode=0o700)
+        seen = set()
+        links = []
         with tarfile.open(str(folder / name), "r:") as archive:
             for entry in archive:
-                path = Path(entry.name)
-                ops.require(path.parts and not path.is_absolute() and ".." not in path.parts and
-                            (entry.isfile() or entry.isdir()), "unsupported restore entry")
-                target = root / path
+                ops.archive_member(entry, links=targets is not None)
+                ops.require(entry.name not in seen and (not targets or entry.name.split("/")[0] ==
+                            targets[name].rsplit("/", 1)[-1]), "unexpected restore member")
+                seen.add(entry.name)
+                target = root.joinpath(*entry.name.split("/"))
                 if entry.isdir():
-                    target.mkdir(parents=True, exist_ok=True)
+                    target.mkdir(mode=0o700, parents=True, exist_ok=True)
+                elif entry.issym():
+                    links.append((target, entry.linkname))
                 else:
-                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     with archive.extractfile(entry) as src, target.open("xb") as dst:
+                        os.chmod(target, 0o600)
                         shutil.copyfileobj(src, dst)
                         dst.flush()
                         os.fsync(dst.fileno())
                 # Retain owner and mode metadata separately, not privileged bits on restored files.
                 with (destination / "metadata.jsonl").open("ab") as log:
                     log.write(ops.encode([name, entry.name, entry.uid, entry.gid, entry.mode]) + b"\n")
-    (destination / "complete").touch()
+        ops.require(seen, "empty restore archive")
+        link_paths = {target for target, _ in links}
+        ops.require(not any(link_paths.intersection(root.joinpath(*name.split("/")).parents) for name in seen),
+                    "archive member descends through a symlink")
+        for target, link in links:
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            target.symlink_to(link)
+    if hasattr(os, "O_DIRECTORY"):
+        for path in (destination / "metadata.jsonl", destination / "targets.json"):
+            if path.exists():
+                with path.open("rb") as stream:
+                    os.fsync(stream.fileno())
+        for parent, _, _ in os.walk(destination, topdown=False):
+            fd = os.open(parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    with (destination / "complete").open("xb") as stream:
+        os.fsync(stream.fileno())
+    if hasattr(os, "O_DIRECTORY"):
+        for directory in (destination, destination.parent):
+            fd = os.open(str(directory), os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)

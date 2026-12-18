@@ -34,13 +34,12 @@ ARCHIVED_RECIPES = {
     "ck-mcp": "299da8b6dd80edbe914048327913bb192f24c7a1d5c99b00b4c1df2d01be3db4",
     "worker-mcp": "2244e4499e2e3c7d96c81940802f95f0c26c31ef6b128d32bd44e06364eaa2c9",
 }
-# Hashes of the NAS-side files installed by the v0.0.6 administration update
-# (main f31309f), as reported by `nas status` on 18.12.2026. They bind the
-# one-shot administration update to exactly this known state.
+# The live, qualified NAS artifacts after the generation-24 administration
+# update (18.12.2026). Recipes and launchers are unchanged.
 INSTALLED_ARTIFACTS = {
-    "control.py": "305a02f911c913684fc1108ed99011864ec8fcea5a21308ee290ae7edd1bd32d",
-    "operations.py": "63235690c81fb07e9c5aeff073d90048e9ae2ff562a41a678627cdad7f29a67d",
-    "resources.py": "7011532a86cc92a757bbc602beda19a6b46bdb6829440b6c0f8b7dbd377c9b17",
+    "control.py": "bd5ab571c3555ed4ab983b2c00978e614dc3e5a6eaed4dfce0983188b7c70a75",
+    "operations.py": "4be534089a82c448cfc82025b1bb7fc109b3ac95f92fd23a1065929fe728c6eb",
+    "resources.py": "094ed410cf73cc80b904e51ac9a7178da74a65efcf2742d0bc2c47f55e55a8d0",
     "backup.py": LAUNCHERS["backup.py"],
     "release.py": LAUNCHERS["release.py"],
     "ck-mcp.Dockerfile": RECIPES["ck-mcp"],
@@ -78,7 +77,8 @@ def invoke(settings, action, data=b""):
     command = "/usr/bin/sudo -k -n -- /usr/local/lib/nas-ops/" + role
     data = ops.encode(dict(json.loads(data or b"{}"), action=action))
     ops.require(len(data) <= ops.MAX_REQUEST, "oversize request")
-    timeout = 900 if action == "export-image" else (150 if role == "read" else 7200)
+    timeout = 900 if action == "export-image" else (330 if action == "home-inventory" else (
+        150 if role == "read" else 7200))
     result = subprocess.run(ssh(settings, command), input=data, stdout=subprocess.PIPE,
                             timeout=timeout)
     if result.returncode:
@@ -144,14 +144,16 @@ def bundle(settings):
     return boot + b"\ninstall(" + ops.encode(encoded) + b")\n"
 
 
-def update_bundle(settings):
+def update_bundle(settings, binding=None):
     files = release_files(settings)
     new = {name: ops.digest(value) for name, value in files.items()}
     ops.require(set(files) == set(INSTALLED_ARTIFACTS), "unexpected update inventory")
     payload = {"files": {name: base64.b64encode(value).decode() for name, value in files.items()},
                "old": INSTALLED_ARTIFACTS, "new": new}
+    if binding is not None:
+        payload["binding"] = binding
     script = (HERE / "install/update.py").read_bytes()
-    return script + b"\nupdate(" + ops.encode(payload) + b")\n"
+    return script + f"\nupdate(json.loads({ops.encode(payload)!r}))\n".encode("ascii")
 
 
 def expected_artifacts(settings):
@@ -259,9 +261,16 @@ def install(settings, data):
     return invoke(settings, "status")
 
 
-def update_manifest(settings, data):
+def update_binding(status):
+    binding = {name: status.get(name) for name in ("generation", "installation", "platform", "pending")}
+    binding["containers"] = {name: (row.get("current") or {}).get("id") for name, row in status["services"].items()}
+    return binding
+
+
+def update_manifest(settings, data, status=None):
     new = {name: ops.digest(value) for name, value in release_files(settings).items()}
-    status = invoke(settings, "status")
+    if status is None:
+        status = invoke(settings, "status")
     return {
         "update": ops.digest(data), "bytes": len(data),
         # False means the NAS does not carry the files this update was bound to;
@@ -278,6 +287,18 @@ def update_manifest(settings, data):
 
 def update(settings, data):
     _run_privileged(settings, data)
+    return invoke(settings, "status")
+
+
+def claude_login_terminal(settings, packet):
+    # The only interpolation is a validated nonsecret plan digest in fixed JSON.
+    # The operator's TTY is independent of the request pipe.
+    command = "printf '%s' " + shlex.quote(packet.decode()) + " | /usr/bin/sudo -k -n -- /usr/local/lib/nas-ops/write"
+    if sys.platform != "win32":
+        ops.require(sys.stdin.isatty() and sys.stdout.isatty(), "Claude login needs a private operator terminal")
+    options = {"creationflags": subprocess.CREATE_NEW_CONSOLE} if sys.platform == "win32" else {}
+    result = subprocess.run(ssh(settings, command, True), **options)
+    ops.require(result.returncode == 0, "Claude login did not complete; read NAS status")
     return invoke(settings, "status")
 
 
@@ -301,9 +322,12 @@ def main():
         ops.require(args.approved == ops.digest(data), "review and approve installer digest first")
         return install(settings, data)
     if args.command == "update":
-        data = update_bundle(settings)
+        status = invoke(settings, "status")
+        data = update_bundle(settings, update_binding(status))
         if args.check:
-            return update_manifest(settings, data)
+            return update_manifest(settings, data, status)
+        ops.require(status.get("artifacts") == INSTALLED_ARTIFACTS and status["qualified"] and
+                    status["pending"] is None, "NAS update baseline changed")
         ops.require(args.approved == ops.digest(data), "review and approve update digest first")
         return update(settings, data)
     if args.command == "export-image":
@@ -346,10 +370,14 @@ def main():
         payload = args.target
     else:
         ops.require(not args.target, "target not applicable")
+    if args.action in resources.CLAUDE_ACTIONS:
+        ops.require(args.service == "openclaw", "Claude action is OpenClaw only")
     status = invoke(settings, "status")
     ops.require(args.action == "enroll" or args.service in status["services"], "service not enrolled")
     warnings = artifact_warnings(settings, status)
-    if args.command == "apply" and args.action in ("build", "deploy", "promote", "rollback"):
+    scoped = args.action == "configure" and resources.scoped_profile(args.service, payload)
+    if args.command == "apply" and (scoped or args.action in resources.CLAUDE_ACTIONS or
+                                    args.action in ("build", "deploy", "promote", "rollback")):
         ops.require(not warnings, "NAS administration or recipes outdated; prepare and approve the NAS update first: "
                     + "; ".join(warnings))
     plan = control.approval(status, args.action, args.service, payload)
@@ -364,6 +392,15 @@ def main():
     if args.action == "promote":
         ops.require(args.service in status["builds"], "no prepared image")
     if args.command == "plan":
+        if scoped and args.service == "openclaw" and "home_revision" in payload:
+            ops.require(not warnings, "install the inventory-capable NAS management release first")
+            ops.require(status["services"]["openclaw"]["claude_home"] == {"present": False},
+                        "a prior OpenClaw home volume must be reviewed")
+            inventory = invoke(settings, "home-inventory", ops.encode({"service": "openclaw"}))
+            gateway = status["services"]["openclaw"]["current"]
+            ops.require(inventory["ready"] and inventory["revision"] == payload["home_revision"] and
+                        inventory["container"] == gateway["id"] and inventory["image"] == gateway["image"],
+                        "OpenClaw home does not match the reviewed inventory")
         return {"plan": plan, "service": args.service, "action": args.action,
                 "target": payload.get("revision", payload) if isinstance(payload, dict) else payload,
                 "maintenance": resources.group(args.service) if args.action in
@@ -372,7 +409,10 @@ def main():
                 "includes_backup": args.action in ("backup", "deploy", "promote", "configure"),
                 "warnings": warnings,
                 "status": status}
-    return invoke(settings, args.action, ops.encode(dict(service=args.service, approval=plan, payload=payload)))
+    packet = dict(service=args.service, approval=plan, payload=payload)
+    if args.action == "claude-login":
+        return claude_login_terminal(settings, ops.encode(dict(packet, action=args.action)))
+    return invoke(settings, args.action, ops.encode(packet))
 
 
 if __name__ == "__main__":

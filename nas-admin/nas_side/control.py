@@ -109,6 +109,12 @@ def read_status():
         if service == "ck-mcp" and item:
             # Metadata only; binds a plan to the exact token file without reading it.
             services[service]["precheck_token"] = resources.precheck_file(item)
+        if service == "openclaw" and item:
+            services[service]["claude_home"] = ops.home_state(installation["installation"])
+            if pinned and item["State"]["Running"] and services[service]["managed"] and (
+                state.get("claude_models") or any(m["Destination"] == ops.CLAW_HOME for m in item["Mounts"])
+            ):
+                services[service]["claude_config"] = ops.claude_config_revision(item)
     valid = installation["files"] == inventory() and POLICY.read_bytes() == (ops.BASE / "policy").read_bytes()
     platform = platform_id()
     artifacts = {name: installation["files"].get(name) for name in ARTIFACTS}
@@ -124,6 +130,8 @@ def request(action, raw, status):
     data = json.loads(raw)
     ops.require(set(data) == {"service", "approval", "payload"}, "invalid fields")
     service = data["service"]
+    if action in resources.CLAUDE_ACTIONS:
+        ops.require(service == "openclaw", "Claude action is OpenClaw only")
     if action == "enroll":
         ops.require((resources.additional(service) or service == "openportfolio") and status["qualified"],
                     "unqualified enrollment")
@@ -180,6 +188,13 @@ def archive(name, suffix, expected):
         ops.docker("rename", expected, target + "-" + expected[:12])
 
 
+def is_scoped_replacement(current, pending):
+    return bool(current and pending.get("cutover") and
+                (current["Config"].get("Labels") or {}).get(ops.CUTOVER_LABEL) == pending["cutover"] and
+                current["Image"] == pending.get("candidate") and
+                ops.mount_identity(current) == pending.get("candidate_mounts"))
+
+
 def run(action, raw):
     import backup
     import release
@@ -193,6 +208,16 @@ def run(action, raw):
             service = json.loads(raw)["service"]
             ops.require(service in ("worker-mcp", "ck-mcp"), "unknown service")
             result = resources.image_export(service, status)
+        elif action == "home-inventory":
+            ops.require(json.loads(raw) == {"service": "openclaw"} and status["qualified"] and
+                        status["pending"] is None, "OpenClaw inventory requires qualified idle management")
+            profile = status["services"]["openclaw"]
+            ops.require(profile["managed"] and profile["mounts_match"] and profile["current"]["status"] == "running",
+                        "OpenClaw inventory requires the pinned running container")
+            current = ops.inspect(ops.SERVICES["openclaw"])
+            ops.require(current["Id"] == profile["current"]["id"], "OpenClaw changed since status")
+            ops.recipe("openclaw", current)
+            result = ops.openclaw_home_inventory(current)
         elif action != "status":
             service = json.loads(raw)["service"]
             ops.require(service in ops.SERVICES, "unknown service")
@@ -211,7 +236,13 @@ def run(action, raw):
     profile = status["services"].get(service, {"current": None})
     previous = state["previous"].get(service)
     current = ops.inspect(name) if profile["current"] else None
+    pending = state["pending"] or {}
     group = resources.group(service)
+    scoped = action == "configure" and resources.scoped_profile(service, payload)
+    home_migration = None
+    scope_recovery = action == "recover" and current and pending.get("return_id") == current["Id"] and (
+        ops.mount_identity(current) == pending.get("return_mounts"))
+    added = None
     if current:
         observed = dict(ops.summary(current), isolation=ops.isolation(current))
         ops.require(observed == profile["current"], "changed during preflight")
@@ -242,12 +273,30 @@ def run(action, raw):
             ops.recipe(member, ops.inspect(ops.SERVICES[member]))
         if action == "configure":
             resources.overlay(service, current, payload)
-            added = resources.precheck_mount(service, current)
+            if scoped and service == "openclaw" and "home_revision" in payload:
+                # This runs before the generation or service state is changed.
+                ops.require(profile["claude_home"] == {"present": False}, "a prior OpenClaw home volume must be reviewed")
+                home_migration = ops.openclaw_home_inventory(current)
+                ops.require(home_migration["ready"] and home_migration["revision"] == payload["home_revision"],
+                            "OpenClaw home does not match the approved migration inventory")
+                home_migration["installation"] = status["installation"]
+            elif not scoped:
+                added = resources.precheck_mount(service, current)
         if action == "promote":
             ops.require(service in status["builds"], "no prepared image")
         if service == "worker-mcp" and action != "backup":
             ops.require(resources.model_probe(resources.environment(current)) == "available",
                         "worker model unavailable")
+    elif action in resources.CLAUDE_ACTIONS:
+        ops.require(profile["managed"] and profile["mounts_match"] and
+                    profile["current"]["health"] == "healthy", "OpenClaw is not ready")
+        ops.require(profile.get("claude_config"), "OpenClaw Claude home not ready")
+        if action != "claude-models-rollback":
+            ops.claude_preflight(current, status["installation"])
+        if action == "claude-login":
+            ops.require(os.isatty(1), "Claude login needs a private operator terminal")
+        elif action == "claude-models":
+            ops.claude_auth(current)
     elif action in ("start", "stop", "restart", "build", "restore", "save-profile", "repair-permissions"):
         if action in ("start", "stop", "restart", "build"):
             ops.require(profile["managed"] and profile["mounts_match"], "service drift")
@@ -263,10 +312,10 @@ def run(action, raw):
         pinned = (state.get("previous_mounts", {}).get(service) or installation["mounts"].get(service)
                   or state["enrolled"][service]["mounts"])
         ops.require(ops.mount_identity(saved) == pinned, "predecessor mount drift")
-        ops.require(not current or profile["managed"] or
-                    (state["pending"] or {}).get("replacement") == current["Id"],
+        ops.require(not current or profile["managed"] or pending.get("replacement") == current["Id"] or
+                    is_scoped_replacement(current, pending),
                     "unexpected replacement")
-    else:
+    elif not scope_recovery:
         # Only resume known containers, never accept a new deployment baseline.
         for member in group:
             info = status["services"][member]
@@ -278,8 +327,11 @@ def run(action, raw):
           before=profile["current"], target=payload if isinstance(payload, str)
           else (payload or {}).get("revision"))
     state["generation"] += 1
-    pending = state["pending"] or {}
     state["pending"] = dict(pending, service=service, action=action, operation=operation)
+    if action == "rollback" and service in ("ck-mcp", "openclaw"):
+        state["pending"].update(return_id=saved["Id"], return_mounts=pinned)
+    if action == "claude-models":
+        state["claude_models"] = True
     save(state)
 
     def checkpoint(container_id):
@@ -316,6 +368,13 @@ def run(action, raw):
             release.healthy({"container": name}, current["Image"], wait=125)
     elif action == "backup":
         ops.backup(service, operation, backup, release)
+    elif action == "claude-login":
+        ops.claude_login(current)
+        ops.claude_auth(current)
+    elif action in ("claude-models", "claude-models-rollback"):
+        ops.claude_models(current, before=profile["claude_config"], undo=action == "claude-models-rollback")
+        if action == "claude-models-rollback":
+            state.pop("claude_models", None)
     elif action in ("deploy", "promote", "configure"):
         if action == "configure":
             image = current["Image"]
@@ -325,19 +384,54 @@ def run(action, raw):
         else:
             image = ops.candidate(service, payload, build)
         ops.require(action == "configure" or image != current["Image"], "already deployed")
-        ops.backup(service, operation, backup, release)
+        if scoped:
+            if service == "openclaw":
+                ops.require(ops.home_state(status["installation"]) == profile["claude_home"],
+                            "OpenClaw home plan changed")
+                ops.prepare_home(current, status["installation"], home_migration)
+            else:
+                claw = status["services"]["openclaw"]
+                ops.require(claw["managed"] and claw["mounts_match"] and claw.get("claude_config"),
+                            "OpenClaw Claude home is not qualified")
+                gateway = ops.inspect(ops.SERVICES["openclaw"])
+                ops.claude_preflight(gateway, status["installation"])
+                ops.claude_auth(gateway)
+                ops.claude_models(gateway, check_only=True)
+                resources.claude_policy_mount(current)
+            labels = dict(current["Config"].get("Labels") or {})
+            labels[ops.CUTOVER_LABEL] = operation
+            current["Config"]["Labels"] = labels
+        if home_migration is None:
+            ops.backup(service, operation, backup, release)
+        if scoped and previous:
+            state["pending"]["retired"] = previous
+            state["pending"]["retired_mounts"] = state.get("previous_mounts", {}).get(service)
+            save(state)
         archive(name, "-nas-previous", previous)
         state["previous"][service] = current["Id"]
         # The running container still carries the pinned mounts (checked in preflight).
         state.setdefault("previous_mounts", {})[service] = ops.mount_identity(ops.inspect(name))
         state["pending"]["candidate"] = image
+        if scoped:
+            state["pending"].update(cutover=operation, candidate_mounts=ops.mount_identity(current),
+                                    original=current["Id"])
         save(state)
         if action == "configure" and added:
             # Re-check the approved file right before and after the cutover (Docker binds at start).
             unchanged = lambda: (resources.precheck_file(current) or {}).get("identity") == \
                 profile["precheck_token"]["identity"] and resources.precheck_safe(resources.precheck_file(current))
             ops.require(unchanged(), "precheck token file changed")
-        ops.switch(service, image, current, release, checkpoint)
+        if home_migration is None:
+            ops.switch(service, image, current, release, checkpoint)
+        else:
+            ops.switch(service, image, current, release, checkpoint, home_migration, ops.DATA / operation)
+        if scoped:
+            replacement = ops.inspect(name)
+            if service == "openclaw":
+                ops.claude_preflight(replacement, status["installation"])
+                ops.claude_version(replacement)
+            else:
+                resources.claude_policy_file()
         if action == "configure" and added:
             ops.require(unchanged(), "precheck token file changed during cutover")
         if service == "ck-mcp":
@@ -351,6 +445,28 @@ def run(action, raw):
         save(state)
         ops.rollback(service, saved, current, release, checkpoint)
     else:
+        retired = pending.get("retired")
+        if retired and not scope_recovery:
+            retained = profile.get("previous")
+            if retained:
+                ops.require(retained["id"] == retired, "unrecognized retained predecessor")
+            else:
+                archived = name + "-nas-previous-" + retired[:12]
+                old = ops.inspect(archived)
+                ops.require(old["Id"] == retired and not old["State"]["Running"], "unrecognized archived predecessor")
+                ops.docker("rename", retired, name + "-nas-previous")
+            state["previous"][service] = retired
+            state.setdefault("previous_mounts", {})[service] = pending.get("retired_mounts")
+        if not retired and current and pending.get("original") == previous == current["Id"]:
+            state["previous"].pop(service, None)
+            state.get("previous_mounts", {}).pop(service, None)
+        if scope_recovery:
+            # The rename completed before state checkpointing. Trust only the saved predecessor ID and pin.
+            state["current"][service] = current["Id"]
+            state.setdefault("mounts", {})[service] = pending["return_mounts"]
+            state["previous"].pop(service, None)
+            state.get("previous_mounts", {}).pop(service, None)
+            save(state)
         for member in reversed(group):
             target = ops.SERVICES[member]
             item = ops.inspect(target)
