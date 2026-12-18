@@ -113,7 +113,7 @@ def enrollment(service, resource_id):
 
 
 def environment(item):
-    return dict(value.split("=", 1) for value in item["Config"]["Env"] if "=" in value)
+    return dict(value.split("=", 1) for value in item["Config"].get("Env") or [] if "=" in value)
 
 
 def _lstat(path):
@@ -123,7 +123,8 @@ def _lstat(path):
 def precheck_file(item):
     """Metadata of the only permitted precheck token source. Never reads its content."""
     execute = next((m for m in item.get("Mounts") or [] if m.get("Destination") == EXECUTE_TARGET), None)
-    if not execute or execute.get("Type") != "bind" or execute.get("RW") or not execute.get("Source"):
+    if (not execute or execute.get("Type") != "bind" or execute.get("RW") or not execute.get("Source")
+            or not Path(execute["Source"]).is_absolute()):
         return None
     token = Path(execute["Source"])
     source = token.parent / PRECHECK_NAME
@@ -141,11 +142,19 @@ def precheck_file(item):
         private=mode & 0o077 == 0 and mode & 0o400 == 0o400,
         owner=info.st_uid == reference.st_uid and info.st_gid == reference.st_gid,
         separate=(info.st_dev, info.st_ino) != (reference.st_dev, reference.st_ino),
+        # A second link could alias another secret (admin or read token) under this name.
+        single_link=info.st_nlink == 1,
         size=TOKEN_FILE_SIZE[0] <= info.st_size <= TOKEN_FILE_SIZE[1],
         # Binds the approved plan to this exact file without exposing its content.
         identity=ops.digest(ops.encode([info.st_dev, info.st_ino, info.st_mode, info.st_uid,
-                                        info.st_gid, info.st_size, info.st_mtime_ns])))
+                                        info.st_gid, info.st_size, info.st_mtime_ns,
+                                        info.st_ctime_ns, info.st_nlink])))
     return result
+
+
+def precheck_safe(report):
+    return bool(report and report["present"] and all(
+        report[key] for key in ("regular", "private", "owner", "separate", "single_link", "size")))
 
 
 def precheck_mount(service, item):
@@ -161,8 +170,7 @@ def precheck_mount(service, item):
     ops.require(report is not None, "execute token mount missing")
     source = str(Path(next(m["Source"] for m in item["Mounts"]
                            if m["Destination"] == EXECUTE_TARGET)).parent / PRECHECK_NAME)
-    ops.require(report["present"] and report["regular"] and report["private"] and report["owner"]
-                and report["separate"] and report["size"], "precheck token file unsafe or missing")
+    ops.require(precheck_safe(report), "precheck token file unsafe or missing")
     path = Path(source)
     ops.require(path.resolve(strict=True) == path, "redirected precheck token")
     existing = [m for m in item["Mounts"] if m["Destination"] == PRECHECK_TARGET]

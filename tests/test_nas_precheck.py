@@ -34,7 +34,8 @@ def ck(system, tmp_path, monkeypatch):
             raise FileNotFoundError(str(path))
         return SimpleNamespace(st_mode=entry["mode"], st_uid=entry.get("uid", 10001),
                                st_gid=entry.get("gid", 10001), st_dev=7, st_ino=entry["ino"],
-                               st_size=entry.get("size", os.path.getsize(str(path))), st_mtime_ns=0)
+                               st_size=entry.get("size", os.path.getsize(str(path))), st_mtime_ns=0,
+                               st_ctime_ns=0, st_nlink=entry.get("nlink", 1))
 
     monkeypatch.setattr(resources, "_lstat", fake_lstat)
     baseline = control.baseline()
@@ -154,7 +155,7 @@ def test_plan_is_bound_to_the_token_file(ck, monkeypatch):
     assert ("backup",) not in calls
 
 
-@pytest.mark.parametrize("problem", ["missing", "group-readable", "world-readable", "same-inode",
+@pytest.mark.parametrize("problem", ["missing", "group-readable", "world-readable", "same-inode", "hard-link",
                                      "foreign-owner", "not-regular", "too-small", "too-large"])
 def test_unsafe_precheck_file_is_rejected_before_any_change(ck, monkeypatch, problem):
     calls = []
@@ -168,6 +169,8 @@ def test_unsafe_precheck_file_is_rejected_before_any_change(ck, monkeypatch, pro
         entry["mode"] = 0o100604
     elif problem == "same-inode":
         entry["ino"] = 1
+    elif problem == "hard-link":
+        entry["nlink"] = 2
     elif problem == "foreign-owner":
         entry["uid"] = 0
     elif problem == "not-regular":
@@ -282,3 +285,50 @@ def test_previous_mount_pin_survives_a_later_deploy(ck, monkeypatch):
 
 def test_switch_allowlist_matches_the_precheck_target():
     assert ops.ADDABLE_MOUNTS == {"ck-mcp": {resources.PRECHECK_TARGET}}
+
+
+def test_failed_rollback_after_configure_stays_recoverable(ck, monkeypatch):
+    calls = []
+    engine(ck, monkeypatch, calls)
+    control.run("configure", packet("configure", "ck-mcp", PROFILE))
+    release = sys.modules["release"]
+    def unhealthy(*args, **kwargs):
+        raise TimeoutError
+    monkeypatch.setattr(release, "healthy", unhealthy)
+    with pytest.raises(TimeoutError):
+        control.run("rollback", packet("rollback"))
+    service = control.run("status", b"")["services"]["ck-mcp"]
+    assert service["managed"] and service["mounts_match"]
+    monkeypatch.setattr(release, "healthy", lambda *a, **k: None)
+    control.run("recover", packet("recover"))
+    assert not control.read_status()[0]["pending"]
+
+
+def test_token_file_swapped_during_cutover_is_detected(ck, monkeypatch):
+    calls = []
+    engine(ck, monkeypatch, calls)
+    original = ops.switch
+    def switch(*args, **kwargs):
+        ck.meta[str(ck.precheck)]["ino"] = 9
+        return original(*args, **kwargs)
+    monkeypatch.setattr(ops, "switch", switch)
+    with pytest.raises(ops.Rejected, match="precheck token file changed"):
+        control.run("configure", packet("configure", "ck-mcp", PROFILE))
+    assert control.read_status()[0]["pending"]["action"] == "configure"
+
+
+def test_token_file_swapped_before_cutover_stops_before_switch(ck, monkeypatch):
+    calls = []
+    engine(ck, monkeypatch, calls)
+    def backup(*args):
+        calls.append(("backup",))
+        ck.meta[str(ck.precheck)]["ino"] = 9
+    monkeypatch.setattr(ops, "backup", backup)
+    with pytest.raises(ops.Rejected, match="precheck token file changed"):
+        control.run("configure", packet("configure", "ck-mcp", PROFILE))
+    assert ("stop", "--time") not in calls
+
+
+def test_status_tolerates_a_container_without_environment(ck):
+    ck.items[CK]["Config"]["Env"] = None
+    assert control.run("status", b"")["services"]["ck-mcp"]["precheck_token"]["configured"] is False
