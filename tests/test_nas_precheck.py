@@ -334,23 +334,16 @@ def test_status_tolerates_a_container_without_environment(ck):
     assert control.run("status", b"")["services"]["ck-mcp"]["precheck_token"]["configured"] is False
 
 
-@pytest.mark.parametrize("environment, accepted", [
-    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "responses", "WORKER_ROUTE_QWEN_STOP_SEMANTICS": "distinct"}, True),
-    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "responses"}, True),
-    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "chat", "WORKER_ROUTE_QWEN_STOP_SEMANTICS": "ambiguous"}, True),
-    ({"WORKER_ROUTE_QWEN_STOP_SEMANTICS": "ambiguous"}, True),
-    ({"WORKER_ROUTE_QWEN_STOP_SEMANTICS": "distinct"}, False),
-    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "chat"}, False),
-    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "responses", "WORKER_ROUTE_GLM_STOP_SEMANTICS": "distinct"}, False),
-    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "other"}, False),
-    ({"WORKER_ROUTE_OPENROUTER_COMPLETION_API": "responses"}, False),
-])
-def test_trusted_stop_needs_the_completion_proof(environment, accepted):
+@pytest.mark.parametrize("value, accepted", [
+    ("responses", True), ("ambiguous", True), ("distinct", False), ("other", False)])
+def test_stop_is_only_trusted_with_the_completion_proof(value, accepted):
+    """A worker that does not know "responses" refuses to start, so the value fails closed."""
+    overlay = {"environment": {"WORKER_ROUTE_QWEN_STOP_SEMANTICS": value}}
     if accepted:
-        resources.validate_overlay("worker-mcp", {"environment": environment})
+        resources.validate_overlay("worker-mcp", overlay)
     else:
         with pytest.raises(ops.Rejected):
-            resources.validate_overlay("worker-mcp", {"environment": environment})
+            resources.validate_overlay("worker-mcp", overlay)
 
 
 def test_update_is_bound_to_the_installed_release():

@@ -1,0 +1,2 @@
+# nas_side files are compared by hash with the installed ones.
+nas-admin/** text eol=lf
