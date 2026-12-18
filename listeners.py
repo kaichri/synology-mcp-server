@@ -333,6 +333,8 @@ class ExternalAuthorization:
             return None, replay
         try:
             message = json.loads(body)
+            # An id that cannot be sent back takes the regular path.
+            json.dumps(message, ensure_ascii=False).encode()
         except (ValueError, RecursionError):
             return None, replay
         params = message.get("params") if isinstance(message, dict) else None

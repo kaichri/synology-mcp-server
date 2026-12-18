@@ -548,6 +548,14 @@ def test_step_up_replays_the_chunked_body_unchanged(size, found):
     assert replayed == expected
 
 
+def test_step_up_ignores_an_id_that_cannot_be_answered():
+    async def receive():
+        return {"type": "http.request", "more_body": False, "body":
+                b'{"jsonrpc":"2.0","id":"\\ud800","method":"tools/call","params":{"name":"worker_execute"}}'}
+
+    assert asyncio.run(ExternalAuthorization(None, None).peek_message(receive))[0] is None
+
+
 def test_claude_step_up_leaves_other_messages_and_clients_alone(apps, claude_cimd):
     _, public, _ = apps
     bindings = {"client_id": CLAUDE, "redirect_uri": CLAUDE_CALLBACK}
@@ -556,7 +564,8 @@ def test_claude_step_up_leaves_other_messages_and_clients_alone(apps, claude_cim
     large_read = call(public, headers, params={"name": "current_time", "arguments": {"unused": "x" * 200000}})
     assert large_read.status_code == 200
     for body in (b"{", b"[]", b"null", b"[" * 100000, b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]}',
-                 b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":["worker_execute"]}}'):
+                 b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":["worker_execute"]}}',
+                 b'{"jsonrpc":"2.0","id":true,"method":"tools/call","params":{"name":"worker_execute"}}'):
         response = public.post("/mcp", headers=headers | {"Content-Type": "application/json"}, content=body)
         assert response.status_code != 403 and response.status_code < 500, body[:60]
 
