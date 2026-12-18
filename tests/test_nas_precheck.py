@@ -332,3 +332,29 @@ def test_token_file_swapped_before_cutover_stops_before_switch(ck, monkeypatch):
 def test_status_tolerates_a_container_without_environment(ck):
     ck.items[CK]["Config"]["Env"] = None
     assert control.run("status", b"")["services"]["ck-mcp"]["precheck_token"]["configured"] is False
+
+
+@pytest.mark.parametrize("environment, accepted", [
+    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "responses", "WORKER_ROUTE_QWEN_STOP_SEMANTICS": "distinct"}, True),
+    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "responses"}, True),
+    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "chat", "WORKER_ROUTE_QWEN_STOP_SEMANTICS": "ambiguous"}, True),
+    ({"WORKER_ROUTE_QWEN_STOP_SEMANTICS": "ambiguous"}, True),
+    ({"WORKER_ROUTE_QWEN_STOP_SEMANTICS": "distinct"}, False),
+    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "chat"}, False),
+    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "responses", "WORKER_ROUTE_GLM_STOP_SEMANTICS": "distinct"}, False),
+    ({"WORKER_ROUTE_QWEN_COMPLETION_API": "other"}, False),
+    ({"WORKER_ROUTE_OPENROUTER_COMPLETION_API": "responses"}, False),
+])
+def test_trusted_stop_needs_the_completion_proof(environment, accepted):
+    if accepted:
+        resources.validate_overlay("worker-mcp", {"environment": environment})
+    else:
+        with pytest.raises(ops.Rejected):
+            resources.validate_overlay("worker-mcp", {"environment": environment})
+
+
+def test_update_is_bound_to_the_installed_release():
+    """The recorded old state must be the management release this branch starts from (main f31309f)."""
+    assert cli.INSTALLED_ARTIFACTS["control.py"].startswith("305a02f9")
+    assert cli.INSTALLED_ARTIFACTS["operations.py"].startswith("63235690")
+    assert cli.INSTALLED_ARTIFACTS["resources.py"].startswith("7011532a")

@@ -617,7 +617,9 @@ def test_update_manifest_binds_old_and_new_artifacts(monkeypatch):
     assert b"\nupdate(" in data
     assert manifest["update"] == ops.digest(data)
     assert manifest["old"] == old and manifest["new"] == new
-    assert manifest["installed_bundle"].startswith("492195ea")
+    assert manifest["old_matches_installed"] is False
+    monkeypatch.setattr(cli, "invoke", lambda settings, action: {"artifacts": dict(old)})
+    assert cli.update_manifest({}, data)["old_matches_installed"] is True
     assert manifest["warnings"]
 
 

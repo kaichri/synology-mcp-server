@@ -39,7 +39,7 @@ WORKER_ROUTE_KINDS = {"qwen": "local", "glm": "local", "openrouter": "openrouter
 WORKER_ROUTE_COMMON = {"KIND", "ENABLED", "POOL", "PRIORITY", "COST_RANK", "QUALITY"}
 WORKER_LOCAL_KEYS = WORKER_ROUTE_COMMON | {
     "BASE_URL", "MODEL", "CONTEXT_TOKENS", "MAX_OUTPUT_TOKENS", "CALL_TIMEOUT_MS",
-    "DIAL_TIMEOUT_MS", "STOP_SEMANTICS", "REASONING_EFFORT", "ALLOWED_REASONING_EFFORTS",
+    "DIAL_TIMEOUT_MS", "STOP_SEMANTICS", "COMPLETION_API", "REASONING_EFFORT", "ALLOWED_REASONING_EFFORTS",
 }
 WORKER_OPENROUTER_KEYS = WORKER_ROUTE_COMMON | {
     "OR_BASE_URL", "OR_API_KEY_FILE", "OR_MODEL", "OR_SUBPROVIDER",
@@ -347,6 +347,10 @@ def _validate_worker_setting(key, value):
         if not re.fullmatch(r"[1-9][0-9]{0,5}", value) or not 1 <= int(value) <= 210000:
             bad()
         return
+    if setting == "COMPLETION_API":
+        if value not in ("chat", "responses"):
+            bad()
+        return
     if setting == "STOP_SEMANTICS":
         if value not in ("distinct", "ambiguous"):
             bad()
@@ -600,6 +604,17 @@ def validate_overlay(service, changes):
             continue
         maximum = LIMITS.get(service, {}).get(key, 0)
         ops.require(type(value) is int and 0 < value <= maximum, "unsupported setting")
+    if service == "worker-mcp":
+        # A trusted "stop" needs the completion proof of the Responses API. Both
+        # settings belong to one approved change.
+        for route in ("QWEN", "GLM"):
+            prefix = "WORKER_ROUTE_" + route + "_"
+            proof = patch.get(prefix + "COMPLETION_API") == "responses"
+            ops.require(patch.get(prefix + "STOP_SEMANTICS") != "distinct" or proof,
+                        "distinct stop requires the responses completion api")
+            ops.require(patch.get(prefix + "COMPLETION_API") != "chat" or
+                        patch.get(prefix + "STOP_SEMANTICS") == "ambiguous",
+                        "chat completion api requires ambiguous stop")
     for key, low, high in (("cpu_shares", 2, 2048), ("mem_limit", 134217728, 2147483648)):
         if key in changes:
             ops.require(type(changes[key]) is int and low <= changes[key] <= high, "unsafe resource limit")

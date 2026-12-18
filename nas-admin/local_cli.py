@@ -31,18 +31,18 @@ ARCHIVED_RECIPES = {
     "ck-mcp": "299da8b6dd80edbe914048327913bb192f24c7a1d5c99b00b4c1df2d01be3db4",
     "worker-mcp": "2244e4499e2e3c7d96c81940802f95f0c26c31ef6b128d32bd44e06364eaa2c9",
 }
-# Hashes of the NAS-side files installed on 14.12.2026 from bundle
-# 492195ea2ae1c0db42aaa48e65d6fac3143969d56833707952904b5a11afb833.
-# They bind the one-shot administration update to that known state.
+# Hashes of the NAS-side files installed by the v0.0.6 administration update
+# (main f31309f), as reported by `nas status` on 18.12.2026. They bind the
+# one-shot administration update to exactly this known state.
 INSTALLED_ARTIFACTS = {
-    "control.py": "41da47ca1685ed3c1075b04de7bb62068c669fdf9b018f16e77a6cd69893c056",
-    "operations.py": "c6072f31025a2ad5990c89dd8faf5d5ddc4708636ac3f5200711f49506305f6f",
-    "resources.py": "7b0ee505be58e0e7280d617da42aa15fb77ecbd6dbd6fdb037f0af248ec9cdb7",
+    "control.py": "305a02f911c913684fc1108ed99011864ec8fcea5a21308ee290ae7edd1bd32d",
+    "operations.py": "63235690c81fb07e9c5aeff073d90048e9ae2ff562a41a678627cdad7f29a67d",
+    "resources.py": "7011532a86cc92a757bbc602beda19a6b46bdb6829440b6c0f8b7dbd377c9b17",
     "backup.py": LAUNCHERS["backup.py"],
     "release.py": LAUNCHERS["release.py"],
-    "ck-mcp.Dockerfile": "299da8b6dd80edbe914048327913bb192f24c7a1d5c99b00b4c1df2d01be3db4",
-    "worker-mcp.Dockerfile": "2244e4499e2e3c7d96c81940802f95f0c26c31ef6b128d32bd44e06364eaa2c9",
-    "openportfolio.Dockerfile": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
+    "ck-mcp.Dockerfile": RECIPES["ck-mcp"],
+    "worker-mcp.Dockerfile": RECIPES["worker-mcp"],
+    "openportfolio.Dockerfile": RECIPES["openportfolio"],
 }
 
 
@@ -260,7 +260,9 @@ def update_manifest(settings, data):
     status = invoke(settings, "status")
     return {
         "update": ops.digest(data), "bytes": len(data),
-        "installed_bundle": "492195ea2ae1c0db42aaa48e65d6fac3143969d56833707952904b5a11afb833",
+        # False means the NAS does not carry the files this update was bound to;
+        # the installer would refuse it.
+        "old_matches_installed": status.get("artifacts") == INSTALLED_ARTIFACTS,
         "old": INSTALLED_ARTIFACTS, "new": new,
         "installer": ops.digest(bundle(settings)),
         "status_snapshot": {key: status.get(key) for key in
