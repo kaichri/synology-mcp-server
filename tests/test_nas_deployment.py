@@ -618,6 +618,8 @@ def test_update_manifest_binds_old_and_new_artifacts(monkeypatch):
     assert manifest["update"] == ops.digest(data)
     assert manifest["old"] == old and manifest["new"] == new
     assert manifest["old_matches_installed"] is False
+    # The real function reads launchers that exist only on the operator's computer.
+    monkeypatch.setattr(cli, "expected_artifacts", lambda settings: new)
     monkeypatch.setattr(cli, "invoke", lambda settings, action: {"artifacts": dict(old)})
     assert cli.update_manifest({}, data)["old_matches_installed"] is True
     assert manifest["warnings"]
