@@ -3,19 +3,35 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
-## [Unreleased]
+## [0.3.2] - Unreleased
+
+Status: prepared, not released. The runtime of this version is in production
+since 2026-12-18 (`be12d2a`). `worker_execute` succeeded through Claude on the
+local route. The first cloud order through Claude reached the provider, which
+rejected it with a rate limit.
 
 ### Fixed
 
 - Claude custom connectors could never obtain `mcp:write`, because Claude asks
   for a missing scope only after HTTP 403 and CK MCP answered with a tool error.
   Write calls of the Claude client without `mcp:write` now receive that 403. The
-  owner still approves the wider grant on the consent page. Initial connections,
-  admin tools and ChatGPT are unchanged.
+  owner reconnects the connector and approves the wider grant on the consent
+  page. Admin tools and ChatGPT are unchanged.
 
 ### Changed
 
-- The consent page names all tool groups that `mcp:write` covers.
+- The consent page names all tool groups that `mcp:write` covers and points out
+  that Worker orders can cause cloud costs.
+
+### Added
+
+- `nas configure ck-mcp` can mount the separate Worker precheck token that
+  `worker_status` needs, read-only and pinned by file identity.
+- `nas configure worker-mcp` accepts the proven-completion setting for a local
+  Worker route. The unproven setting `distinct` is refused.
+- `nas update --check` reports whether the installed administration matches the
+  release that the update replaces.
+- A Worker rollback keeps the ledger schema when both images support it.
 
 ## [0.3.1] - 2026-12-18
 
