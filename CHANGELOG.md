@@ -6,9 +6,10 @@ Keep a Changelog and the project uses semantic versioning for public releases.
 ## [0.3.2] - Unreleased
 
 Status: prepared, not released. The runtime of this version is in production
-since 2026-12-18 (`be12d2a`). `worker_execute` succeeded through Claude on the
-local route. The first cloud order through Claude reached the provider, which
-rejected it with a rate limit.
+since 2026-12-18 (`be12d2a`) and live-verified with ChatGPT and Claude.
+`worker_execute` succeeded through Claude on the local and the cloud route. An
+earlier cloud order through Claude was rejected by the provider's rate limit and
+was not repeated. The existing ChatGPT connection works without reconnecting.
 
 ### Fixed
 
