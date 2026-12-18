@@ -3,13 +3,22 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
-## [0.3.2] - Unreleased
+## [0.3.2] - 2026-12-18
 
-Status: prepared, not released. The runtime of this version is in production
-since 2026-12-18 (`be12d2a`) and live-verified with ChatGPT and Claude.
+Status: released as v0.3.2 after maintainer approval and a green CI run. The
+runtime of this version is in production since 2026-12-18 (`be12d2a`) and
+live-verified with ChatGPT and Claude. No Docker images are published.
 `worker_execute` succeeded through Claude on the local and the cloud route. An
 earlier cloud order through Claude was rejected by the provider's rate limit and
 was not repeated. The existing ChatGPT connection works without reconnecting.
+
+Open verification: the operator's own Worker execute token logged in
+successfully when it was rotated on 2026-12-18. It has not been tested again
+since the final Worker restart and the v0.3.2 deployment.
+
+Upgrade note: existing Claude connections keep read access. To use write tools
+in Claude, reconnect the connector once and approve `mcp:write`. The README
+describes the steps. ChatGPT needs no reconnect.
 
 ### Fixed
 
