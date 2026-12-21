@@ -675,7 +675,7 @@ async def call_mcp(
     server_url: str,
     tool_name: str,
     arguments: dict
-) -> str:
+) -> str | tuple[str, ...]:
     async with Client(server_url) as client:
 
         result = await client.call_tool(
@@ -694,13 +694,16 @@ async def call_mcp(
                 "\n".join(texts)
             )
 
+        # Fetch must distinguish page text from adjacent source/error blocks.
+        if tool_name == "web_fetch_exa":
+            return tuple(texts)
         return "\n".join(texts)
 
 
 async def call_exa(
     tool_name: str,
     arguments: dict
-) -> str:
+) -> str | tuple[str, ...]:
     return await call_mcp(
         EXA_MCP_URL,
         tool_name,

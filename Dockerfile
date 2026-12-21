@@ -1,4 +1,4 @@
-FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+FROM python:3.14.11-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
 
 ARG VERSION=dev
 ARG SOURCE_SHA=unknown
@@ -20,7 +20,7 @@ COPY requirements.txt .
 RUN python -m pip install --require-hashes --no-cache-dir -r requirements.txt && \
     python -m pip check && \
     python -m pip uninstall -y pip && \
-    rm -rf /usr/local/lib/python3.13/ensurepip
+    rm -rf /usr/local/lib/python3.14/ensurepip
 
 COPY server.py .
 COPY listeners.py oauth_config.py oauth_server.py oauth_store.py oauth_admin.py ./

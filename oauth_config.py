@@ -171,7 +171,21 @@ def boolean_env(name: str, default: bool) -> bool:
 
 def secret(name: str) -> str:
     filename = os.environ.get(name + "_FILE")
-    return Path(filename).read_text(encoding="utf-8").strip() if filename else os.environ.get(name, "")
+    if not filename:
+        return os.environ.get(name, "")
+    try:
+        return Path(filename).read_text(encoding="utf-8").strip()
+    except OSError:
+        raise OSError(name + "_FILE cannot be read") from None
+    except UnicodeError:
+        raise ValueError(name + "_FILE must be UTF-8") from None
+
+
+def _seconds(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        raise ValueError(name + " must be an integer") from None
 
 
 _SEARCH_TOKEN_FORBIDDEN_SOURCES = (
@@ -216,11 +230,15 @@ class OAuthConfig:
     openclaw_search_token: str = field(default="", repr=False)
 
     def __post_init__(self):
-        parsed = urlsplit(self.public_base_url)
+        try:
+            parsed = urlsplit(self.public_base_url)
+            port = parsed.port
+        except ValueError:
+            raise ValueError("MCP_PUBLIC_BASE_URL is invalid") from None
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username
                 or parsed.password or parsed.query or parsed.fragment or parsed.path):
             raise ValueError("MCP_PUBLIC_BASE_URL must be an HTTPS origin without a trailing slash")
-        if parsed.port is not None and parsed.port != 443:
+        if port is not None and port != 443:
             raise ValueError("MCP_PUBLIC_BASE_URL must use the public HTTPS port 443")
         hostname = parsed.hostname.lower()
         if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
@@ -265,9 +283,9 @@ class OAuthConfig:
             username=secret("MCP_OAUTH_USERNAME"),
             password_hash=secret("MCP_OAUTH_PASSWORD_HASH"),
             database=os.environ.get("MCP_OAUTH_DATABASE", "data/oauth.sqlite3"),
-            access_seconds=int(os.environ.get("MCP_ACCESS_TOKEN_SECONDS", "3600")),
-            refresh_seconds=int(os.environ.get("MCP_REFRESH_TOKEN_SECONDS", "63072000")),
-            code_seconds=int(os.environ.get("MCP_AUTH_CODE_SECONDS", "120")),
+            access_seconds=_seconds("MCP_ACCESS_TOKEN_SECONDS", 3600),
+            refresh_seconds=_seconds("MCP_REFRESH_TOKEN_SECONDS", 63072000),
+            code_seconds=_seconds("MCP_AUTH_CODE_SECONDS", 120),
             lan_host=os.environ.get("MCP_LAN_HOST", "192.168.1.50"),
             legacy_token=secret("MCP_AUTH_TOKEN"),
             allow_legacy_token=boolean_env("MCP_ALLOW_LEGACY_TOKEN", True),

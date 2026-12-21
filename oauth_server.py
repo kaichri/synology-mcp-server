@@ -3,11 +3,13 @@
 CIMD is restricted to trusted ChatGPT and Claude client IDs.
 No DCR endpoint, implicit grant, password grant or bearer-token forwarding.
 """
+from contextlib import contextmanager
 import html
 import json
 import logging
 import re
 import secrets
+import threading
 import time
 from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit, parse_qsl, urlunsplit
@@ -228,6 +230,8 @@ class OAuthService(AuthorizationServer):
         self.config = config
         self.store = Store(config.database)
         self._last_cleanup = None
+        # Per-request client snapshot, resolved before any write transaction (A1 F2).
+        self._resolved = threading.local()
         self.register_grant(CodeGrant, [S256(required=True)])
         self.register_grant(RefreshGrant)
         self.register_token_generator("default", self.generate_bearer)
@@ -242,7 +246,26 @@ class OAuthService(AuthorizationServer):
             self._last_cleanup = now_monotonic
             self.store.cleanup()
 
+    @contextmanager
+    def resolved_client(self, client_id):
+        """Resolve CIMD once, outside SQLite write transactions and the store lock.
+
+        Inside the block, query_client on this thread answers only from the
+        snapshot and never performs network I/O. Code, token and revocation
+        state are still read and changed inside the caller's transaction.
+        """
+        client = self.query_client(client_id)
+        self._resolved.snapshot = (client_id, client)
+        try:
+            yield client
+        finally:
+            del self._resolved.snapshot
+
     def query_client(self, client_id):
+        snapshot = getattr(self._resolved, "snapshot", None)
+        if snapshot is not None:
+            # Fail closed for any other client ID instead of resolving it under the lock.
+            return snapshot[1] if client_id == snapshot[0] else None
         if not isinstance(client_id, str) or (
                 client_id != CLAUDE_CLIENT_ID and not CHATGPT_CLIENT_ID.fullmatch(client_id)):
             return None
@@ -473,6 +496,12 @@ Verbindung ohne erneute Anmeldung automatisch erneuern</label>
                 return self.error("access_denied", 403)
             user = self.config.username
         req = self.oauth_request("GET", "/oauth/authorize", pending_params)
+        with self.resolved_client(req.payload.client_id):
+            response = self._authorize_consent(req, form, user, pending_params)
+        response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+        return response
+
+    def _authorize_consent(self, req, form, user, pending_params):
         try:
             # Revalidate the stored original request before applying consent.
             # POST fields cannot replace resource scopes or protocol bindings.
@@ -494,7 +523,6 @@ Verbindung ohne erneute Anmeldung automatisch erneuern</label>
                 response = self.create_authorization_response(req, grant_user=user, grant=grant)
         except OAuth2Error as error:
             response = self.handle_error_response(req, error)
-        response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
         return response
 
     async def read_form(self, request):
@@ -524,8 +552,9 @@ Verbindung ohne erneute Anmeldung automatisch erneuern</label>
         self._maybe_cleanup()
         try:
             req = self.oauth_request("POST", "/oauth/token", pairs, headers)
-            # Serialize validation, issuance, code consumption and refresh rotation across processes.
-            with self.store.transaction():
+            # Client metadata I/O happens before the transaction; the transaction
+            # still serializes validation, issuance, code consumption and refresh rotation.
+            with self.resolved_client(req.payload.client_id), self.store.transaction():
                 return self.create_token_response(req)
         except OAuth2Error as error:
             return self.handle_error_response(req, error) if 'req' in locals() else self.error("invalid_request")

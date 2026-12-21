@@ -28,6 +28,157 @@ from oauth_server import (
 )
 
 
+# ------------------------------------------------------------
+# Logging safety (M2). Third-party SDK, HTTP and SSE loggers print session IDs,
+# full request URLs (incl. query and OAuth parameters), tool arguments, headers
+# and exception texts. Their records never reach a handler unchanged: each one
+# is rebuilt from a fixed allowlist of safe texts and forwarded to the root
+# handlers. Nothing of an unknown message is copied, so this is no regex redaction.
+# ------------------------------------------------------------
+_SANITIZED_LOGGERS = {
+    "mcp": logging.INFO,            # SDK server/client: session IDs, tool args at DEBUG
+    "httpx": logging.INFO,          # request line with full URL
+    "httpx2": logging.INFO,         # same, used by the MCP SDK client
+    "httpcore": logging.WARNING,    # raw headers/bodies at DEBUG
+    "httpcore2": logging.WARNING,
+    "sse_starlette": logging.WARNING,  # SSE chunks (tool results) at DEBUG
+    "urllib3": logging.WARNING,     # request paths incl. query at DEBUG
+    "uvicorn": logging.INFO,        # includes error children and preformatted lifespan tracebacks
+}
+_SAFE_FIXED_MESSAGES = frozenset({
+    "StreamableHTTP session manager started",
+    "StreamableHTTP session manager shutting down",
+    "Error handling POST request",
+    "Error in message router",
+    "Error in SSE writer",
+    "SSE response error",
+    "Error in standalone SSE writer",
+    "Error in standalone SSE response",
+    "Error replaying events",
+    "Stateless session crashed",
+    "Error parsing SSE message",
+    "request handler raised",
+    "Waiting for application startup.",
+    "Application startup complete.",
+    "Application startup failed. Exiting.",
+    "Waiting for application shutdown.",
+    "Application shutdown complete.",
+    "Application shutdown failed. Exiting.",
+    "Shutting down",
+    "Exception in ASGI application",
+})
+_UVICORN_EVENTS = {
+    "Started server process [%d]": "Started server process",
+    "Finished server process [%d]": "Finished server process",
+    "Uvicorn running on %s://%s:%d (Press CTRL+C to quit)": "Uvicorn listening",
+    "Cancel %s running task(s), timeout graceful shutdown exceeded": "Graceful shutdown timed out",
+    "Exception in ASGI application\n": "Exception in ASGI application",
+    "Exception in 'lifespan' protocol\n": "Exception in lifespan protocol",
+}
+# f-string messages of the SDK: only the fixed prefix decides, the variable rest is dropped.
+_SAFE_PREFIXES = (
+    ("Created new transport with session ID:", "MCP session created"),
+    ("Terminating session:", "MCP session terminated"),
+    ("Received session ID:", "Remote MCP session established"),
+    ("Rejected request with unknown or expired session ID:", "MCP request with unknown or expired session rejected"),
+    ("Refusing to open a new session:", "MCP session limit reached"),
+    ("GET stream not opened:", "Remote MCP GET stream not opened"),
+    ("GET stream disconnected, reconnecting", "Remote MCP GET stream disconnected, reconnecting"),
+    ("Unknown SSE event:", "Remote MCP sent an unknown SSE event"),
+)
+_SAFE_TOOL_TEMPLATES = {
+    "Tool %r failed: %r": "Tool %s failed",
+    "Tool %r rejected arguments: %r": "Tool %s rejected arguments",
+    "Tool %r raised an unexpected exception": "Tool %s raised an unexpected exception",
+}
+_HTTP_TEMPLATE = 'HTTP Request: %s %s "%s %d %s"'
+_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+
+
+def _exception_summary(exc_info) -> str:
+    """Exception class and code locations only; never the exception text or local values."""
+    if not exc_info or exc_info is True or not isinstance(exc_info, tuple) or exc_info[0] is None:
+        return ""
+    import os
+    import traceback
+    frames = traceback.extract_tb(exc_info[2])[-4:]
+    where = "; ".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in frames)
+    return f" [exception {exc_info[0].__name__}{' at ' + where if where else ''}]"
+
+
+def _safe_message(record: logging.LogRecord, tool_names: frozenset[str]) -> str:
+    template = record.msg if isinstance(record.msg, str) else ""
+    args = record.args if isinstance(record.args, tuple) else ()
+    if record.name.startswith("uvicorn."):
+        if template in _UVICORN_EVENTS:
+            return _UVICORN_EVENTS[template]
+        if record.name == "uvicorn.error.youtube":
+            if template == "YouTube fetch limited: stage=%s route=%s status=429 cooldown_seconds=%s":
+                return "YouTube fetch limited: status=429"
+            if (template == "YouTube tool: tool=%s outcome=%s queue_ms=%.0f fetch_ms=%.0f cache=%s"
+                    and len(args) == 5 and args[0] in tool_names
+                    and args[1] in ("cached", "cooldown", "queue_timeout", "returned", "cancelled", "error")
+                    and all(type(v) in (float, int) for v in args[2:4])
+                    and args[4] in ("hit", "miss", "not_applicable")):
+                return template % args
+    if template == _HTTP_TEMPLATE and len(args) == 5:
+        method = str(args[0]).upper()
+        status = args[3] if isinstance(args[3], int) else 0
+        return f"HTTP request {method if method in _HTTP_METHODS else 'OTHER'} -> {status}"
+    if template in _SAFE_TOOL_TEMPLATES and args:
+        name = args[0] if isinstance(args[0], str) and args[0] in tool_names else "<tool>"
+        return _SAFE_TOOL_TEMPLATES[template] % name
+    if not args:
+        if template in _SAFE_FIXED_MESSAGES:
+            return template
+        for prefix, text in _SAFE_PREFIXES:
+            if template.startswith(prefix):
+                return text
+        if template.startswith("Session ") and template.endswith(" idle timeout"):
+            return "MCP session idle timeout"
+        if template.startswith("Session ") and template.endswith(" crashed"):
+            return "MCP session crashed"
+    return "third-party log message suppressed"
+
+
+class _SanitizingForwarder(logging.Handler):
+    """Rebuild a third-party record from safe parts and hand it to the root handlers."""
+
+    def __init__(self, tool_names):
+        super().__init__()
+        self.tool_names = tool_names
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            safe = logging.LogRecord(record.name, record.levelno, "", 0,
+                                     _safe_message(record, self.tool_names) + _exception_summary(record.exc_info),
+                                     None, None)
+            safe.created, safe.msecs, safe.relativeCreated = record.created, record.msecs, record.relativeCreated
+            safe.thread, safe.threadName, safe.process = record.thread, record.threadName, record.process
+            root = logging.getLogger()
+            if root.isEnabledFor(safe.levelno):
+                root.handle(safe)
+        except Exception:
+            self.handleError(record)
+
+    def handleError(self, record):  # never print the original record
+        pass
+
+
+def install_log_safety(tool_names=()) -> None:
+    """Snapshot the local registry after Uvicorn config, before accepting requests."""
+    trusted = frozenset(tool_names)
+    for name, level in _SANITIZED_LOGGERS.items():
+        logger = logging.getLogger(name)
+        logger.setLevel(level)
+        logger.propagate = False
+        for handler in list(logger.handlers):
+            if not isinstance(handler, _SanitizingForwarder) or handler.tool_names != trusted:
+                logger.removeHandler(handler)
+        if not logger.handlers:
+            logger.addHandler(_SanitizingForwarder(trusted))
+
+
 WRITE_TOOLS = frozenset({
     "openrouter_update",
     "openclaw_models_update",
@@ -433,6 +584,8 @@ async def serve(mcp):
                                            proxy_headers=False, access_log=False, log_level="info",
                                            timeout_graceful_shutdown=15))
                for app, port in ((lan, 8000), (external, 8001))]
+    # After uvicorn.Config (dictConfig) and before the first request or upstream call.
+    install_log_safety(tool.name for tool in await mcp.list_tools())
     def stop(signum, frame):
         for server in servers:
             if server.should_exit:
@@ -465,8 +618,20 @@ async def serve(mcp):
                 signal.signal(sig, handler)
 
 
+_STARTUP_FIELDS = frozenset({
+    "MCP_PUBLIC_BASE_URL", "MCP_OAUTH_USERNAME", "MCP_OAUTH_PASSWORD_HASH", "MCP_OAUTH_DATABASE",
+    "MCP_ACCESS_TOKEN_SECONDS", "MCP_REFRESH_TOKEN_SECONDS", "MCP_AUTH_CODE_SECONDS",
+    "MCP_ALLOW_LEGACY_TOKEN", "MCP_OAUTH_USERNAME_FILE", "MCP_OAUTH_PASSWORD_HASH_FILE",
+    "MCP_AUTH_TOKEN_FILE", "OPENCLAW_SEARCH_CLIENT_TOKEN", "OPENCLAW_SEARCH_CLIENT_TOKEN_FILE",
+    "OPENCLAW_SEARCH_TOKEN_PATH",
+})
+
+
 def main(mcp):
     try:
         asyncio.run(serve(mcp))
     except (ValueError, OSError, sqlite3.Error) as exc:
-        raise SystemExit("MCP startup failed: " + str(exc)) from None
+        # SystemExit writes directly to stderr. Only emit a known field or fixed code.
+        field = exc.args[0].partition(" ")[0] if exc.args and isinstance(exc.args[0], str) else ""
+        code = "CK_DATABASE" if isinstance(exc, sqlite3.Error) else "CK_IO" if isinstance(exc, OSError) else "CK_CONFIG"
+        raise SystemExit("MCP startup failed: " + (field if field in _STARTUP_FIELDS else code)) from None
