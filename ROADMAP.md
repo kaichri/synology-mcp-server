@@ -10,15 +10,34 @@ Last updated: 2026-12-21. This is a living, tentative roadmap, not a release com
 
 ## v0.5.0 — Multi-Provider Search & Aggregation
 
-- [ ] Qualify Exa Direct and Remote MCP as the existing baseline; evaluate Tavily Keyless first, then DeepSeek Search, Parallel MCP and other suitable free candidates. Firecrawl Keyless and self-hosted SearXNG are optional later evaluations; no commitment to deploy them. Brave requires a suitable sustainable cost model.
-- [ ] Verify automated-use terms, durable free quotas, actual index independence, latency, quality, privacy, domain/date filtering and failure semantics. Exa Direct and Remote are not independent providers.
-- [ ] Implement a small deterministic provider router with capability checks, shared deadlines, bounded concurrency, circuit breakers and partial-result handling. No LLM routing or ranking.
-- [ ] Preserve backward compatibility: optional `mode` parameter (`auto`, `single`, `aggregate`); omitted mode means `auto`. `single` uses one provider with controlled fallback. `aggregate` requests eligible providers in parallel. Once qualified, enable free aggregation by default within `auto` via server-side policy, with an operator opt-out. Existing clients and scheduled jobs should benefit without prompt changes. Explicit mode support in the OpenClaw plugin is optional.
-- [ ] Start with at most three concurrent providers. Aggregate only when at least two suitable independent providers are available. Deduplicate canonical URLs conservatively, merge ranks using Reciprocal Rank Fusion (RRF), retain provenance and validate filters. Agreement is not proof of truth. Never silently weaken filters.
-- [ ] No new paid subscriptions, payment methods, paid proxies or automatic PAYGO/overages. Existing Exa/DeepSeek accounts are exceptions only within explicitly approved budgets. Additional paid aggregation calls are disabled by default. Free quotas fail closed; no quota circumvention. No reliance on temporary trial credits as a durable solution.
-- [ ] Enforce privacy and authorization before each provider dispatch. A model-supplied mode or public-data claim cannot override policy. DeepSeek is disabled until a trustworthy per-request public-data authorization mechanism and budget controls are qualified. No automatic DeepSeek dispatch for legacy/LAN/OpenClaw or time-critical financial queries without a separately approved policy and qualification.
-- [ ] Benchmark public synthetic queries for relevance, coverage, latency, filter correctness, cost and resource use. Enable providers and automatic aggregation only after qualification and explicit operator approval.
-- [ ] Resolve tool discovery/authorization consistency before expanding exposed tools.
+Status: locally qualified on the feature branch (M5.1/M5.2 complete: runtime, Unicode fix, M4-02 restore lock, Docker image, and local E8 NAS administration verified offline). Not yet deployed to production or publicly released; all new providers remain disabled by default.
+
+Implemented scope:
+
+- [x] New optional tool `web_search_multi`, off by default and hidden while off. The caller names one to three providers. There is no `mode` parameter: one provider is an explicit selection without fallback, two or three are aggregated.
+- [x] `web_search` keeps its schema and its default Exa behavior. It never aggregates by default. An operator may configure at most one free keyless provider as an additional fallback after a failed Exa chain; this list is empty by default, and paid providers are rejected in it.
+- [x] New providers require an authenticated OAuth identity with an operator grant per provider. LAN, OpenClaw and legacy bearer clients cannot reach them, directly or through fallback.
+- [x] Deterministic aggregation of independent index families: conservative URL deduplication, Reciprocal Rank Fusion (RRF, k = 60), retained provenance and explicit partial results. No LLM routing or ranking. Exa Direct and Remote are not independent of each other. Agreement is not proof of truth.
+- [x] Unsupported filters reject the call before dispatch. With a date filter, `web_search_multi` drops results without a verifiable publication date.
+- [x] Persistent request and cost limits with reservation before dispatch. Paid use starts locked and needs an explicit operator unlock. No automatic retries, top-ups or quota circumvention.
+- [x] Technical post-restore ledger lock (`search_usage.py restore-lock` and NAS restore integration) plus local Docker and E8 NAS administration integration.
+
+Provider status:
+
+| Provider | Status | Default |
+|---|---|---|
+| Exa Direct, Exa Remote MCP | Existing baseline | Unchanged in `web_search` |
+| DeepSeek Search (paid, prepaid credit) | Implemented, tested with synthetic responses only, not live-qualified | Disabled and locked |
+| Tavily Keyless | Experimental. Terms and exhaustion behavior unresolved, not live-qualified | Disabled |
+| Parallel Keyless (MCP) | Experimental. Response format confirmed with one synthetic query; terms, quality and limits not qualified | Disabled |
+
+Still open:
+
+- [ ] Separately approved production NAS administration update and v0.5.0 container deployment (M5.3), followed by public GitHub release.
+- [ ] Per provider: clarify terms and data handling, run a bounded live qualification of relevance, latency, filter correctness and cost, then activate by explicit operator approval.
+- [ ] No new paid subscriptions, payment methods, paid proxies or automatic PAYGO/overages. The server cannot recognize confidential query text, so grants stay narrow and clients should confirm calls to paid providers.
+
+Not part of v0.5.0: aggregation by default in `web_search`, Firecrawl Keyless, SearXNG, Brave, and new providers for OpenClaw or scheduled jobs. Each needs its own evaluation and approval.
 
 ## v0.5.1 — Specialized Research
 

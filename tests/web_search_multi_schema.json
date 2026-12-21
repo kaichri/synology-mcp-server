@@ -1,0 +1,94 @@
+{
+  "name": "web_search_multi",
+  "inputSchema": {
+    "properties": {
+      "query": {
+        "title": "Query",
+        "type": "string"
+      },
+      "providers": {
+        "items": {
+          "enum": [
+            "exa_direct",
+            "exa_remote_mcp",
+            "deepseek",
+            "tavily_keyless",
+            "parallel_keyless"
+          ],
+          "type": "string"
+        },
+        "maxItems": 3,
+        "minItems": 1,
+        "title": "Providers",
+        "type": "array"
+      },
+      "num_results": {
+        "default": 5,
+        "title": "Num Results",
+        "type": "integer"
+      },
+      "freshness": {
+        "default": "",
+        "enum": [
+          "",
+          "day",
+          "week",
+          "month",
+          "year"
+        ],
+        "title": "Freshness",
+        "type": "string"
+      },
+      "date_after": {
+        "default": "",
+        "title": "Date After",
+        "type": "string"
+      },
+      "date_before": {
+        "default": "",
+        "title": "Date Before",
+        "type": "string"
+      },
+      "domain_filter": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Domain Filter"
+      }
+    },
+    "required": [
+      "query",
+      "providers"
+    ],
+    "title": "web_search_multiArguments",
+    "type": "object"
+  },
+  "outputSchema": {
+    "properties": {
+      "result": {
+        "title": "Result",
+        "type": "string"
+      }
+    },
+    "required": [
+      "result"
+    ],
+    "title": "web_search_multiOutput",
+    "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+  }
+}

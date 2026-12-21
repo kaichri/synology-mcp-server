@@ -29,8 +29,8 @@ def ck(system, tmp_path, monkeypatch):
     meta = {str(execute): dict(ino=1, mode=0o100600), str(precheck): dict(ino=2, mode=0o100600)}
 
     def fake_lstat(path):
-        entry = meta[str(path)]
-        if not os.path.exists(str(path)):
+        entry = meta.get(str(path))
+        if entry is None or not os.path.exists(str(path)):
             raise FileNotFoundError(str(path))
         return SimpleNamespace(st_mode=entry["mode"], st_uid=entry.get("uid", 10001),
                                st_gid=entry.get("gid", 10001), st_dev=7, st_ino=entry["ino"],
@@ -284,7 +284,7 @@ def test_previous_mount_pin_survives_a_later_deploy(ck, monkeypatch):
 
 
 def test_switch_allowlist_contains_only_the_two_ck_bind_targets():
-    assert ops.ADDABLE_BINDS == {"ck-mcp": {resources.PRECHECK_TARGET, ops.CLAW_POLICY_TARGET}}
+    assert ops.ADDABLE_BINDS == {"ck-mcp": {resources.PRECHECK_TARGET, resources.DEEPSEEK_KEY_TARGET, ops.CLAW_POLICY_TARGET}}
 
 
 def test_failed_rollback_after_configure_stays_recoverable(ck, monkeypatch):
@@ -352,7 +352,7 @@ def test_update_is_bound_to_the_installed_release():
         "control.py": "bd5ab571c3555ed4ab983b2c00978e614dc3e5a6eaed4dfce0983188b7c70a75",
         "operations.py": "4be534089a82c448cfc82025b1bb7fc109b3ac95f92fd23a1065929fe728c6eb",
         "resources.py": "094ed410cf73cc80b904e51ac9a7178da74a65efcf2742d0bc2c47f55e55a8d0",
-        "ck-mcp.Dockerfile": "3d3fb285c7305c5569c89bdd487f40fca04cbe804a557a79cb62ef69042f775e",
+        "ck-mcp.Dockerfile": "119c5b7dd535e73db6f9ceb36b3bcbe5140ce945c996097a770e36eadb9a6af2",
     }
     assert {name: cli.INSTALLED_ARTIFACTS[name] for name in expected} == expected
 

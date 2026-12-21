@@ -109,6 +109,7 @@ def read_status():
         if service == "ck-mcp" and item:
             # Metadata only; binds a plan to the exact token file without reading it.
             services[service]["precheck_token"] = resources.precheck_file(item)
+            services[service]["deepseek_key"] = resources.deepseek_key_file(item)
         if service == "openclaw" and item:
             services[service]["claude_home"] = ops.home_state(installation["installation"])
             if pinned and item["State"]["Running"] and services[service]["managed"] and (
@@ -132,6 +133,8 @@ def request(action, raw, status):
     service = data["service"]
     if action in resources.CLAUDE_ACTIONS:
         ops.require(service == "openclaw", "Claude action is OpenClaw only")
+    if action in resources.SEARCH_LEDGER_ACTIONS:
+        ops.require(service == "ck-mcp", "search ledger action is CK MCP only")
     if action == "enroll":
         ops.require((resources.additional(service) or service == "openportfolio") and status["qualified"],
                     "unqualified enrollment")
@@ -155,6 +158,8 @@ def request(action, raw, status):
                     all(c in "0123456789abcdef" for c in payload), "invalid resource id")
     elif action in ("configure", "save-profile"):
         resources.validate_overlay(service, payload)
+    elif action in resources.SEARCH_LEDGER_ACTIONS:
+        resources.validate_search_ledger_payload(action, payload)
     elif action not in ("deploy", "build"):
         ops.require(payload is None, "unexpected payload")
     elif service == "openclaw":
@@ -224,6 +229,9 @@ def run(action, raw):
             if action == "diagnose":
                 ops.require(status["services"][service]["managed"], "unmanaged container")
                 result = resources.diagnose(service, ops.inspect(ops.SERVICES[service]))
+            elif action == "search-ledger":
+                ops.require(service == "ck-mcp" and status["services"][service]["managed"], "unmanaged container")
+                result = resources.ck_search_ledger_status(ops.inspect(ops.SERVICES[service]))
             elif action == "profiles":
                 result = resources.profiles(service)
             else:
@@ -243,6 +251,7 @@ def run(action, raw):
     scope_recovery = action == "recover" and current and pending.get("return_id") == current["Id"] and (
         ops.mount_identity(current) == pending.get("return_mounts"))
     added = None
+    added_deepseek = None
     if current:
         observed = dict(ops.summary(current), isolation=ops.isolation(current))
         ops.require(observed == profile["current"], "changed during preflight")
@@ -282,6 +291,7 @@ def run(action, raw):
                 home_migration["installation"] = status["installation"]
             elif not scoped:
                 added = resources.precheck_mount(service, current)
+                added_deepseek = resources.deepseek_key_mount(service, current)
         if action == "promote":
             ops.require(service in status["builds"], "no prepared image")
         if service == "worker-mcp" and action != "backup":
@@ -297,6 +307,9 @@ def run(action, raw):
             ops.require(os.isatty(1), "Claude login needs a private operator terminal")
         elif action == "claude-models":
             ops.claude_auth(current)
+    elif action in resources.SEARCH_LEDGER_ACTIONS:
+        ops.require(profile["managed"] and profile["mounts_match"], "service drift")
+        ops.recipe(service, current)
     elif action in ("start", "stop", "restart", "build", "restore", "save-profile", "repair-permissions"):
         if action in ("start", "stop", "restart", "build"):
             ops.require(profile["managed"] and profile["mounts_match"], "service drift")
@@ -359,6 +372,13 @@ def run(action, raw):
         state["platform"] = status["platform"]
     elif action == "restore":
         resources.restore(service, payload, operation, backup)
+    elif action == "search-ledger-lock":
+        if payload.get("mode") == "restore-lock":
+            ops.ck_search_ledger(current, "restore-lock", *payload.get("providers", ["deepseek"]))
+        else:
+            ops.ck_search_ledger(current, "lock", payload["provider"])
+    elif action == "search-ledger-unlock":
+        ops.ck_search_ledger(current, "unlock", payload["provider"], "--month-count", str(payload["month_count"]))
     elif action == "build":
         image = ops.candidate(service, payload, build)
         state.setdefault("builds", {})[service] = image
@@ -421,6 +441,10 @@ def run(action, raw):
             unchanged = lambda: (resources.precheck_file(current) or {}).get("identity") == \
                 profile["precheck_token"]["identity"] and resources.precheck_safe(resources.precheck_file(current))
             ops.require(unchanged(), "precheck token file changed")
+        if action == "configure" and added_deepseek:
+            ds_unchanged = lambda: (resources.deepseek_key_file(current) or {}).get("identity") == \
+                profile["deepseek_key"]["identity"] and resources.deepseek_key_safe(resources.deepseek_key_file(current))
+            ops.require(ds_unchanged(), "deepseek key file changed")
         if home_migration is None:
             ops.switch(service, image, current, release, checkpoint)
         else:
@@ -434,6 +458,8 @@ def run(action, raw):
                 resources.claude_policy_file()
         if action == "configure" and added:
             ops.require(unchanged(), "precheck token file changed during cutover")
+        if action == "configure" and added_deepseek:
+            ops.require(ds_unchanged(), "deepseek key file changed during cutover")
         if service == "ck-mcp":
             ops.require(resources.ck_probe() == [401, 200, 200], "OAuth acceptance failed")
         if action == "configure":

@@ -115,6 +115,22 @@ Docker Compose validates bounded configuration changes. The actual cutover uses 
 
 After an SSH interruption or timeout, first retrieve `status` and compare the operation ID with `last` or `pending`. A global lock and the existing launcher locks prevent concurrent writers. An interrupted call may continue running on the NAS. Wait if the lock is held. The agent never automatically repeats a write call. A pending operation blocks further regular changes. If container identity is uncertain, the predecessor is missing or data is incompatible, use emergency access. Root-private `audit.jsonl` documents start, outcome and rejections. Generation and pending operations reside in `state.json`. Local root administrators can modify these files.
 
+### CK search usage ledger after a restore
+
+Applies from v0.5.0, which stores request and cost counters in `/data/search-usage.sqlite3`. A restored older copy cannot be recognized as old: its counters and its unlocked state look valid, and usage since the backup is missing. `nas restore ck-mcp` automatically locks `deepseek` in any restored `search-usage.sqlite3` inside the isolated restore tree before writing its completion marker (and quarantines damaged ledger files together with `-wal` and `-shm`), and `rollback` keeps the current `/data` volume. When switching restored data into production:
+
+1. Keep CK stopped. Before its first start with restored data, run the fail-closed post-restore lock as the unprivileged container user (UID 10001), without network access: `python search_usage.py restore-lock` (or via `nas plan/apply search-ledger-lock ck-mcp` with `{"mode": "restore-lock", "providers": ["deepseek"]}`). This always locks `deepseek`, regardless of the state stored in the backup.
+2. If locking fails or the ledger is damaged/unwritable, `restore-lock` automatically moves `search-usage.sqlite3` and its `-wal` and `-shm` files aside so a missing ledger starts with `deepseek` locked. If quarantine also fails, `restore-lock` exits non-zero and CK must not start.
+3. Start CK and confirm with `nas search-ledger ck-mcp` (read-only) or `python search_usage.py status` (as UID 10001) that `deepseek` is locked.
+4. Determine this UTC month's usage as the highest value from the restored ledger, the provider dashboard and your own records. Allow for dashboard delay. If it cannot be determined reliably, leave DeepSeek locked until the next UTC month.
+5. Unlock only as a separate, explicitly approved operator decision (`nas plan/apply search-ledger-unlock ck-mcp` or `python search_usage.py unlock deepseek --month-count <N>`), never as part of a restore, recovery or rollback plan, and not before the next UTC day, because the daily counter is not reconstructed. A higher local count is never lowered.
+
+Run CLI commands as the container's default user (UID 10001), never as root. Even `status` creates a missing file, and a root-owned file would block the service (`nas search-ledger ck-mcp` reads SQLite in `mode=ro` with `PRAGMA query_only = ON` and never creates files).
+
+Copying a volume, snapshot or file back by hand bypasses this procedure. The provider may then spend the forgotten amount again. Only a prepaid balance without automatic top-up limits that loss.
+
+A successful `/healthz` response does not prove a working deployment. Also check an authenticated `tools/list`, one call of an existing tool and the LAN and OpenClaw tool lists.
+
 ## OpenClaw Claude subscription
 
 The approved route runs Anthropic's unchanged Claude Code 2.1.345 as the OpenClaw Gateway user. The Linux x64 executable is pinned to the SHA-256 from the verified Anthropic release manifest. NAS administration keeps the active OpenClaw image, all three nested mounts and the existing network and port bindings. The only new writable attachment is the local Docker volume named `openclaw-home` at `/home/node`. The volume must have the installation label, local driver and no driver options. It uses `NoCopy`. A later OpenClaw deployment made with NAS administration retains the mount. A Compose recreation outside NAS administration needs an equivalent reviewed mount declaration and a new mount-pin check. [OpenClaw Docker documentation](https://docs.openclaw.ai/install/docker/networking-and-storage#claude-cli-backend-in-docker) · [Anthropic release verification](https://code.claude.com/docs/en/setup#verify-the-manifest-signature)

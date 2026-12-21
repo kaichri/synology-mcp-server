@@ -9,6 +9,10 @@
 !healthcheck.py
 !x_public.py
 !exa_provider.py
+!search_usage.py
+!search_providers.py
+!search_router.py
+!search_merge.py
 !openclaw_client.py
 !openclaw_models.py
 !openrouter.py

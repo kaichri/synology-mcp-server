@@ -217,7 +217,8 @@ ADMIN_TOOLS = ADMIN_READ_TOOLS | ADMIN_WRITE_TOOLS
 # Worker MCP is a paid inference upstream and the worker admin surface is
 # operator territory: neither ever appears on the unauthenticated LAN listener.
 WORKER_TOOLS = frozenset({"worker_execute", "worker_status"}) | ADMIN_TOOLS
-OAUTH_ONLY = WORKER_TOOLS | {"openclaw_topics_get", "openclaw_topics_update"}
+SEARCH_MULTI_TOOLS = frozenset({"web_search_multi"})
+OAUTH_ONLY = WORKER_TOOLS | SEARCH_MULTI_TOOLS | {"openclaw_topics_get", "openclaw_topics_update"}
 
 
 def required_scope(name):
@@ -253,7 +254,7 @@ class ToolSecurityMetadata:
             params = ctx.params if isinstance(ctx.params, dict) else vars(ctx.params)
             if search_client and params.get("name") not in OPENCLAW_SEARCH_TOOLS:
                 return tool_error("This client is restricted to CK MCP web_search and web_fetch.")
-            if params.get("name") in OAUTH_ONLY - WORKER_TOOLS:
+            if params.get("name") in OAUTH_ONLY - WORKER_TOOLS - SEARCH_MULTI_TOOLS:
                 args = params.get("arguments") or {}
                 if not isinstance(args, dict) or set(args) & {"chat_id", "chatId", "bot_token", "token", "botToken"}:
                     return tool_error("Forum and bot are server-controlled")
@@ -285,6 +286,10 @@ class ToolSecurityMetadata:
                     continue
                 if not identity and tool.get("name") in OAUTH_ONLY:
                     continue
+                if tool.get("name") in SEARCH_MULTI_TOOLS:
+                    from search_router import search_multi_enabled
+                    if not search_multi_enabled():
+                        continue
                 if external:
                     # Admin tools are only advertised to grants that carry the
                     # matching admin scope; normal master clients never see them.
@@ -606,6 +611,11 @@ async def serve(mcp):
             try:
                 from exa_provider import close_shared_clients
                 await close_shared_clients()
+            except Exception:
+                pass
+            try:
+                from search_providers import close_shared_clients as close_search_clients
+                await close_search_clients()
             except Exception:
                 pass
             try:

@@ -21,7 +21,7 @@ LAUNCHERS = {
     "release.py": "08053864061241086fbfb73d31df34d12728c7d1b29f090fc804f5ee3b4ff28a",
 }
 RECIPES = {
-    "ck-mcp": "119c5b7dd535e73db6f9ceb36b3bcbe5140ce945c996097a770e36eadb9a6af2",
+    "ck-mcp": "7c1375446b3f25a4c501404a3a6e3ca5dcb461d38c99211a7432a6bac0fecfc9",
     "worker-mcp": "05ea2026e0b17603250af37b0634e5c3c86c345c822cefd9751db8e2573e3bf8",
     "openportfolio": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
 }
@@ -34,15 +34,15 @@ ARCHIVED_RECIPES = {
     "ck-mcp": "299da8b6dd80edbe914048327913bb192f24c7a1d5c99b00b4c1df2d01be3db4",
     "worker-mcp": "2244e4499e2e3c7d96c81940802f95f0c26c31ef6b128d32bd44e06364eaa2c9",
 }
-# The live, qualified NAS artifacts after the generation-24 administration
-# update (18.12.2026). Recipes and launchers are unchanged.
+# The live, qualified NAS artifacts on production (verified via read-only
+# `nas status` at generation 31; ck-mcp.Dockerfile is the live v0.4.0 recipe).
 INSTALLED_ARTIFACTS = {
     "control.py": "bd5ab571c3555ed4ab983b2c00978e614dc3e5a6eaed4dfce0983188b7c70a75",
     "operations.py": "4be534089a82c448cfc82025b1bb7fc109b3ac95f92fd23a1065929fe728c6eb",
     "resources.py": "094ed410cf73cc80b904e51ac9a7178da74a65efcf2742d0bc2c47f55e55a8d0",
     "backup.py": LAUNCHERS["backup.py"],
     "release.py": LAUNCHERS["release.py"],
-    "ck-mcp.Dockerfile": "3d3fb285c7305c5569c89bdd487f40fca04cbe804a557a79cb62ef69042f775e",
+    "ck-mcp.Dockerfile": "119c5b7dd535e73db6f9ceb36b3bcbe5140ce945c996097a770e36eadb9a6af2",
     "worker-mcp.Dockerfile": RECIPES["worker-mcp"],
     "openportfolio.Dockerfile": RECIPES["openportfolio"],
 }
@@ -365,6 +365,10 @@ def main():
         else:
             payload = json.loads(Path(args.target).read_bytes())
         resources.validate_overlay(args.service, payload)
+    elif args.action in resources.SEARCH_LEDGER_ACTIONS:
+        ops.require(args.target, "provide a search ledger payload JSON file")
+        payload = json.loads(Path(args.target).read_bytes())
+        resources.validate_search_ledger_payload(args.action, payload)
     elif args.action in ("restore", "enroll"):
         ops.require(args.target and re.fullmatch("[0-9a-f]{64}", args.target), "provide resource id")
         payload = args.target
@@ -372,11 +376,14 @@ def main():
         ops.require(not args.target, "target not applicable")
     if args.action in resources.CLAUDE_ACTIONS:
         ops.require(args.service == "openclaw", "Claude action is OpenClaw only")
+    if args.action in resources.SEARCH_LEDGER_ACTIONS:
+        ops.require(args.service == "ck-mcp", "search ledger action is CK MCP only")
     status = invoke(settings, "status")
     ops.require(args.action == "enroll" or args.service in status["services"], "service not enrolled")
     warnings = artifact_warnings(settings, status)
     scoped = args.action == "configure" and resources.scoped_profile(args.service, payload)
     if args.command == "apply" and (scoped or args.action in resources.CLAUDE_ACTIONS or
+                                    args.action in resources.SEARCH_LEDGER_ACTIONS or
                                     args.action in ("build", "deploy", "promote", "rollback")):
         ops.require(not warnings, "NAS administration or recipes outdated; prepare and approve the NAS update first: "
                     + "; ".join(warnings))

@@ -3,6 +3,58 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
+## [0.5.0] - Unreleased (locally qualified)
+
+**v0.5.0 – Multi-Provider Search & Aggregation**
+
+See the [v0.5.0 release notes](docs/releases/v0.5.0.md) and the
+[multi-provider search architecture](docs/architecture/search-providers-v0.5.0.md).
+No Docker images are published as part of this release. All new search providers
+and `web_search_multi` remain disabled by default.
+
+### Added
+
+- Optional OAuth-only `web_search_multi` tool (`SEARCH_MULTI_ENABLED=false` by
+  default) supporting explicit single-provider selection and deterministic
+  2–3 provider aggregation (`SEARCH_AGGREGATION_ENABLED=false` by default) using
+  conservative URL deduplication and exact-fraction Reciprocal Rank Fusion
+  (`k = 60`) with full per-source provenance (`search_router.py`,
+  `search_providers.py`, `search_merge.py`).
+- Per-identity OAuth provider grants (`SEARCH_PROVIDER_GRANTS`) and optional
+  single keyless auto-fallback list (`SEARCH_AUTO_FALLBACKS`, empty by default;
+  paid providers rejected). LAN, OpenClaw and legacy static bearer clients are
+  excluded from all new providers.
+- Fail-closed SQLite usage and budget ledger (`/data/search-usage.sqlite3`,
+  `search_usage.py`) with atomic pre-dispatch reservations (`BEGIN IMMEDIATE`,
+  `PRAGMA synchronous = FULL`), per-minute/daily/monthly/USD ceilings, operator
+  CLI (`status`, `lock`, `unlock`, `restore-lock`), and post-restore lock
+  enforcement (always locking `deepseek` on restore and quarantining damaged
+  ledger files with `-wal`/`-shm`).
+- Bounded NAS administration support (`nas-admin`) for v0.5.0 search settings,
+  pinned read-only DeepSeek key mount, post-restore ledger locking, and separate
+  operator-approved `search-ledger-lock` / `search-ledger-unlock` actions.
+- Public multi-provider search architecture doc and v0.5.0 release notes.
+
+### Changed
+
+- `Dockerfile` and `.dockerignore` include `search_usage.py`,
+  `search_providers.py`, `search_router.py`, `search_merge.py` and default
+  `SEARCH_USAGE_DATABASE=/data/search-usage.sqlite3`.
+- Existing MCP tool schemas (`tests/tool_schemas.json`), `web_search` default
+  Exa behavior, OAuth scopes/tables, Worker MCP and OpenClaw contracts remain
+  unchanged when `SEARCH_MULTI_ENABLED=false` (39 registered / 33 normal OAuth /
+  29 LAN tools; 40 / 34 / 29 when enabled).
+
+### Fixed
+
+- Lone UTF-16 surrogates from upstream providers are replaced with `U+FFFD` in
+  `web_search`, `web_fetch`, `web_deep_search`, `web_search_and_fetch`, and
+  `web_search_multi`, preventing UTF-8 serialization failures.
+- Out-of-range provider date values in `exa_provider.py` (`_instant`) are
+  treated as unverifiable instead of raising `OverflowError`.
+- Compressed provider responses (gzip/deflate) are decoded in 64 KiB increments
+  and aborted at 2 MiB to bound memory usage.
+
 ## [0.4.0] - 2026-12-21
 
 **v0.4.0 – Search Reliability & Security**

@@ -48,7 +48,8 @@ CLAW_MODEL_ENTRY = {"agentRuntime": {"id": "claude-cli"}, "params": {"fastMode":
 CLAW_AUTH_ENV = ("ANTHROPIC_", "OPENCLAW_LIVE_ANTHROPIC_KEY", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_TOKEN",
                  "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR")
 CUTOVER_LABEL = "io.ck.nas-ops.cutover"
-ADDABLE_BINDS = {"ck-mcp": {"/run/secrets/worker_precheck_token", CLAW_POLICY_TARGET}}
+DEEPSEEK_KEY_TARGET = "/run/secrets/deepseek_search_api_key"
+ADDABLE_BINDS = {"ck-mcp": {"/run/secrets/worker_precheck_token", DEEPSEEK_KEY_TARGET, CLAW_POLICY_TARGET}}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SOURCE = {
     "ck-mcp": re.compile(r"(?:[a-z][a-z0-9_]*\.py|requirements\.txt)"),
@@ -891,7 +892,8 @@ def context(service, payload):
             re.fullmatch("[0-9a-f]{40}", payload["revision"]), "invalid source revision")
     files = payload["files"]
     require(isinstance(files, dict) and 0 < len(files) <= 512, "invalid source inventory")
-    required = {"ck-mcp": {"requirements.txt", "server.py"},
+    required = {"ck-mcp": {"requirements.txt", "server.py", "search_usage.py",
+                           "search_providers.py", "search_router.py", "search_merge.py"},
                 "worker-mcp": {"go.mod", "go.sum", "cmd/worker-mcp/main.go"},
                 "openportfolio": {"go.mod", "go.sum", "web/embed.go", "frontend/package.json"}}[service]
     require(required <= set(files), "incomplete source")
@@ -1215,6 +1217,30 @@ def downgrade_worker_ledger(current, previous):
                   "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m",
                   "--volume", data["Source"] + ":/data",
                   current["Image"], "downgrade", database, timeout=300)
+
+
+def ck_search_ledger(item, subcommand, *extra_args):
+    """Run one bounded search_usage.py command as unprivileged UID 10001 without network."""
+    require(subcommand in ("status", "lock", "restore-lock", "unlock"), "unsupported ledger command")
+    data = next((m for m in item["Mounts"]
+                 if m["Destination"] == "/data" and m["Type"] == "volume"), None)
+    require(data and data.get("Source"), "ck-mcp data volume missing")
+    env = dict(entry.split("=", 1) for entry in item["Config"].get("Env") or []
+               if "=" in entry)
+    database = env.get("SEARCH_USAGE_DATABASE", "/data/search-usage.sqlite3")
+    require(database == "/data/search-usage.sqlite3" or
+            (database.startswith("/data/") and ".." not in Path(database).parts),
+            "unsupported search ledger path")
+    user = item["Config"].get("User", "")
+    require(user and user.split(":")[0] not in ("", "root", "0"),
+            "ck-mcp container must run unprivileged")
+    raw = docker("run", "--rm", "--network", "none", "--read-only",
+                 "--security-opt", "no-new-privileges", "--user", user,
+                 "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m",
+                 "--volume", data["Source"] + ":/data",
+                 item["Image"], "python", "search_usage.py", "--db", database,
+                 subcommand, *extra_args, timeout=120)
+    return json.loads(raw) if raw else {}
 
 
 def rollback(service, previous, current, release, checkpoint):

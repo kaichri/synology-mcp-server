@@ -32,6 +32,11 @@ PRECHECK_ENV = "WORKER_MCP_PRECHECK_TOKEN_FILE"
 PRECHECK_TARGET = "/run/secrets/worker_precheck_token"
 EXECUTE_TARGET = "/run/secrets/worker_mcp_token"
 PRECHECK_NAME = "worker_precheck_token"
+DEEPSEEK_KEY_ENV = "DEEPSEEK_SEARCH_API_KEY_FILE"
+DEEPSEEK_KEY_TARGET = ops.DEEPSEEK_KEY_TARGET
+DEEPSEEK_KEY_NAME = "deepseek_search_api_key"
+SEARCH_LEDGER_PROVIDERS = ("deepseek", "tavily_keyless", "parallel_keyless")
+SEARCH_KEYLESS_PROVIDERS = ("tavily_keyless", "parallel_keyless")
 TOKEN_FILE_SIZE = (16, 1024)
 CLAW_MODEL_POLICY = {"approved": {
     model: {"runtime": "claude-cli", "tested": True, "costApproved": True}
@@ -57,11 +62,12 @@ MODEL_ID = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?")
 USD_LIMIT = re.compile(r"(?:0|[1-9][0-9]{0,6})(?:\.[0-9]{1,12})?")
 SECRET_PATH = re.compile(r"/run/secrets(?:\.shared)?/[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 CONFIG_FILE_PATH = re.compile(r"/data/[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-READS = ("status", "diagnose", "backups", "profiles", "discover", "export-image", "home-inventory")
+READS = ("status", "diagnose", "backups", "profiles", "discover", "export-image", "home-inventory", "search-ledger")
 CLAUDE_ACTIONS = ("claude-login", "claude-models", "claude-models-rollback")
+SEARCH_LEDGER_ACTIONS = ("search-ledger-lock", "search-ledger-unlock")
 CHANGES = ("build", "deploy", "promote", "configure", "start", "stop", "restart",
            "backup", "restore", "rollback", "recover", "requalify", "enroll",
-           "save-profile", "repair-permissions", "reconnect", *CLAUDE_ACTIONS)
+           "save-profile", "repair-permissions", "reconnect", *CLAUDE_ACTIONS, *SEARCH_LEDGER_ACTIONS)
 
 
 def group(service):
@@ -192,6 +198,233 @@ def precheck_mount(service, item):
     host["Mounts"] = list(host.get("Mounts") or []) + [
         {"Type": "bind", "Source": source, "Target": PRECHECK_TARGET, "ReadOnly": True}]
     return PRECHECK_TARGET
+
+
+def deepseek_key_file(item):
+    """Metadata of the only permitted DeepSeek API key source. Never reads its content."""
+    execute = next((m for m in item.get("Mounts") or [] if m.get("Destination") == EXECUTE_TARGET), None)
+    if (not execute or execute.get("Type") != "bind" or execute.get("RW") or not execute.get("Source")
+            or not Path(execute["Source"]).is_absolute()):
+        return None
+    token = Path(execute["Source"])
+    source = token.parent / DEEPSEEK_KEY_NAME
+    mounted = [m for m in item.get("Mounts") or [] if m.get("Destination") == DEEPSEEK_KEY_TARGET]
+    result = {"configured": environment(item).get(DEEPSEEK_KEY_ENV) == DEEPSEEK_KEY_TARGET,
+              "mounted": bool(mounted), "present": False}
+    try:
+        info = _lstat(source)
+        reference = _lstat(token)
+    except OSError:
+        return result
+    mode = stat.S_IMODE(info.st_mode)
+    result.update(
+        present=True, regular=stat.S_ISREG(info.st_mode), mode=oct(mode),
+        private=mode & 0o077 == 0 and mode & 0o400 == 0o400,
+        owner=info.st_uid == reference.st_uid and info.st_gid == reference.st_gid,
+        separate=(info.st_dev, info.st_ino) != (reference.st_dev, reference.st_ino),
+        single_link=info.st_nlink == 1,
+        size=TOKEN_FILE_SIZE[0] <= info.st_size <= TOKEN_FILE_SIZE[1],
+        identity=ops.digest(ops.encode([info.st_dev, info.st_ino, info.st_mode, info.st_uid,
+                                        info.st_gid, info.st_size, info.st_mtime_ns,
+                                        info.st_ctime_ns, info.st_nlink])))
+    return result
+
+
+def deepseek_key_safe(report):
+    return precheck_safe(report)
+
+
+def deepseek_key_mount(service, item):
+    """Add the read-only DeepSeek key mount to a ck-mcp spec that requests it."""
+    if service != "ck-mcp" or DEEPSEEK_KEY_ENV not in environment(item):
+        return None
+    ops.require(environment(item)[DEEPSEEK_KEY_ENV] == DEEPSEEK_KEY_TARGET, "invalid deepseek key path")
+    report = deepseek_key_file(item)
+    ops.require(report is not None, "execute token mount missing")
+    source = str(Path(next(m["Source"] for m in item["Mounts"]
+                           if m["Destination"] == EXECUTE_TARGET)).parent / DEEPSEEK_KEY_NAME)
+    ops.require(deepseek_key_safe(report), "deepseek key file unsafe or missing")
+    path = Path(source)
+    ops.require(path.resolve(strict=True) == path, "redirected deepseek key")
+    existing = [m for m in item["Mounts"] if m["Destination"] == DEEPSEEK_KEY_TARGET]
+    if existing:
+        ops.require(len(existing) == 1 and existing[0]["Type"] == "bind" and
+                    existing[0]["Source"] == source and not existing[0]["RW"],
+                    "unexpected deepseek key mount")
+        return None
+    item["Mounts"].append({"Type": "bind", "Source": source, "Destination": DEEPSEEK_KEY_TARGET,
+                           "Mode": "ro", "RW": False, "Propagation": "rprivate"})
+    host = item["HostConfig"]
+    host["Mounts"] = list(host.get("Mounts") or []) + [
+        {"Type": "bind", "Source": source, "Target": DEEPSEEK_KEY_TARGET, "ReadOnly": True}]
+    return DEEPSEEK_KEY_TARGET
+
+
+def _validate_ck_search_setting(key, value):
+    """Validate bounded v0.5.0 multi-provider search settings (Architecture §11)."""
+    def bad():
+        raise ops.Rejected("unsupported search setting")
+    if key in ("SEARCH_MULTI_ENABLED", "SEARCH_AGGREGATION_ENABLED"):
+        if type(value) is not str or value not in ("true", "false"):
+            bad()
+        return
+    if key == "SEARCH_PROVIDER_GRANTS":
+        if type(value) is not str:
+            bad()
+        if value == "":
+            return
+        seen = set()
+        for entry in value.split(","):
+            if not re.fullmatch(r"(deepseek|tavily_keyless|parallel_keyless):[0-9a-f]{64}", entry) or entry in seen:
+                bad()
+            seen.add(entry)
+        return
+    if key == "SEARCH_AUTO_FALLBACKS":
+        if type(value) is not str or (value != "" and value not in SEARCH_KEYLESS_PROVIDERS):
+            bad()
+        return
+    if key == DEEPSEEK_KEY_ENV:
+        if type(value) is not str or value != DEEPSEEK_KEY_TARGET:
+            bad()
+        return
+    if key == "DEEPSEEK_SEARCH_DAILY_LIMIT":
+        raw = str(value) if type(value) is int else value
+        if type(raw) is not str or not re.fullmatch(r"[1-9][0-9]{0,2}", raw) or not 1 <= int(raw) <= 100:
+            bad()
+        return
+    if key == "DEEPSEEK_SEARCH_MONTHLY_LIMIT":
+        raw = str(value) if type(value) is int else value
+        if type(raw) is not str or not re.fullmatch(r"[1-9][0-9]{0,3}", raw) or not 1 <= int(raw) <= 3000:
+            bad()
+        return
+    if key == "SEARCH_PAID_MONTHLY_LIMIT_USD":
+        if type(value) is not str or not USD_LIMIT.fullmatch(value) or not 0 < float(value) <= 2.25:
+            bad()
+        return
+    if key == "SEARCH_USAGE_DATABASE":
+        if type(value) is not str or value != "/data/search-usage.sqlite3":
+            bad()
+        return
+    bad()
+
+
+def validate_search_ledger_payload(action, payload):
+    """Validate bounded operator payload for search-ledger-lock and search-ledger-unlock."""
+    ops.require(isinstance(payload, dict), "invalid search ledger payload")
+    if action == "search-ledger-lock":
+        mode = payload.get("mode", "lock")
+        if mode == "restore-lock":
+            providers = payload.get("providers", ["deepseek"])
+            ops.require(set(payload) <= {"mode", "providers"} and isinstance(providers, list) and
+                        bool(providers) and len(providers) <= len(SEARCH_LEDGER_PROVIDERS) and
+                        all(isinstance(p, str) and p in SEARCH_LEDGER_PROVIDERS for p in providers) and
+                        len(set(providers)) == len(providers), "invalid restore-lock providers")
+            return
+        ops.require(set(payload) <= {"mode", "provider"} and mode == "lock" and
+                    payload.get("provider") in SEARCH_LEDGER_PROVIDERS, "invalid lock provider")
+        return
+    if action == "search-ledger-unlock":
+        count = payload.get("month_count")
+        ops.require(set(payload) == {"provider", "month_count"} and
+                    payload.get("provider") in SEARCH_LEDGER_PROVIDERS and
+                    type(count) is int and 0 <= count <= 1000000, "invalid unlock payload")
+        return
+    raise ops.Rejected("unsupported ledger action")
+
+
+def ck_search_ledger_status(item):
+    """Read-only aggregate status of /data/search-usage.sqlite3 (never creates or writes as root)."""
+    try:
+        env = environment(item)
+        raw = env.get("SEARCH_USAGE_DATABASE", "/data/search-usage.sqlite3").strip()
+        if not raw.startswith("/data/"):
+            return {"available": False}
+        relative = raw[len("/data/"):]
+        if not relative or ".." in Path(relative).parts:
+            return {"available": False}
+        mount = next((m for m in item.get("Mounts") or []
+                      if m.get("Destination") == "/data" and m.get("Source")), None)
+        if not mount:
+            return {"available": False}
+        target = Path(mount["Source"]) / relative
+        if target.is_symlink() or not target.is_file():
+            return {"available": False, "present": False}
+        conn = sqlite3.connect("file:" + target.as_posix() + "?mode=ro", uri=True, timeout=2)
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if not {"state", "usage"} <= tables:
+                return {"available": False, "present": True}
+            states = {str(r[0]): {"locked": bool(r[1]), "last_reserved_at": int(r[2])}
+                      for r in conn.execute("SELECT provider, locked, last_reserved_at FROM state")}
+            usage = {}
+            for prov, per, cnt, cost in conn.execute(
+                    "SELECT provider, period, count, cost_microusd FROM usage"):
+                usage.setdefault(str(prov), {})[str(per)] = {"count": int(cnt), "cost_microusd": int(cost)}
+            return {"available": True, "present": True, "state": states, "usage": usage}
+        finally:
+            conn.close()
+    except (OSError, ValueError, sqlite3.Error):
+        return {"available": False}
+
+
+def _lock_restored_ck_ledger(ledger_path):
+    """Enforce R1-R3 on an extracted CK search ledger before marking restore complete."""
+    base = str(ledger_path)
+    sidecars = (ledger_path, Path(base + "-wal"), Path(base + "-shm"))
+    for path in sidecars:
+        ops.require(not path.is_symlink(), "restored search ledger symlink rejected")
+    if not ledger_path.exists():
+        return "absent"
+    conn = None
+    try:
+        conn = sqlite3.connect(str(ledger_path), timeout=2, isolation_level=None)
+        conn.execute("PRAGMA busy_timeout = 2000")
+        conn.execute("PRAGMA synchronous = FULL")
+        conn.execute("BEGIN IMMEDIATE")
+        check = conn.execute("PRAGMA quick_check").fetchall()
+        if check != [("ok",)]:
+            raise sqlite3.DatabaseError("quick_check_failed")
+        conn.execute("CREATE TABLE IF NOT EXISTS state (provider TEXT PRIMARY KEY, "
+                     "locked INTEGER NOT NULL, last_reserved_at INTEGER NOT NULL)")
+        conn.execute("INSERT INTO state(provider, locked, last_reserved_at) VALUES ('deepseek', 1, 0) "
+                     "ON CONFLICT(provider) DO UPDATE SET locked = 1")
+        conn.execute("COMMIT")
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+        row = conn.execute("SELECT locked FROM state WHERE provider = 'deepseek'").fetchone()
+        if not row or int(row[0]) != 1:
+            raise sqlite3.DatabaseError("lock_verification_failed")
+        return "locked"
+    except (sqlite3.Error, OSError):
+        if conn is not None:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+            conn = None
+        for path in sidecars:
+            if path.exists():
+                target = path.with_name(path.name + ".quarantine-restore")
+                try:
+                    os.replace(path, target)
+                except OSError:
+                    raise ops.Rejected("restored search ledger lock failed")
+        ops.require(not any(p.exists() for p in sidecars), "restored search ledger lock failed")
+        return "quarantined"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
 
 
 def claude_policy_file(create=False):
@@ -629,6 +862,9 @@ def diagnose(service, item):
         details["oauth_status"] = ck_probe()
         precheck = precheck_file(item)
         details["precheck_token"] = precheck and {k: v for k, v in precheck.items() if k != "identity"}
+        ds_key = deepseek_key_file(item)
+        details["deepseek_key"] = ds_key and {k: v for k, v in ds_key.items() if k != "identity"}
+        details["search_ledger"] = ck_search_ledger_status(item)
     return details
 
 
@@ -650,6 +886,13 @@ def validate_overlay(service, changes):
             continue
         if service == "ck-mcp" and key == PRECHECK_ENV:
             ops.require(value == PRECHECK_TARGET, "invalid precheck token path")
+            continue
+        if service == "ck-mcp" and key in (
+                "SEARCH_MULTI_ENABLED", "SEARCH_AGGREGATION_ENABLED", "SEARCH_PROVIDER_GRANTS",
+                "SEARCH_AUTO_FALLBACKS", DEEPSEEK_KEY_ENV, "DEEPSEEK_SEARCH_DAILY_LIMIT",
+                "DEEPSEEK_SEARCH_MONTHLY_LIMIT", "SEARCH_PAID_MONTHLY_LIMIT_USD",
+                "SEARCH_USAGE_DATABASE"):
+            _validate_ck_search_setting(key, value)
             continue
         if service == "worker-mcp" and key == "WORKER_LOCAL_MODEL":
             ops.require(isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,126}", value),
@@ -788,6 +1031,9 @@ def restore(service, source_id, operation, launcher):
         for target, link in links:
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             target.symlink_to(link)
+    if "ck-mcp" in group(service):
+        for candidate in destination.rglob("search-usage.sqlite3"):
+            _lock_restored_ck_ledger(candidate)
     if hasattr(os, "O_DIRECTORY"):
         for path in (destination / "metadata.jsonl", destination / "targets.json"):
             if path.exists():

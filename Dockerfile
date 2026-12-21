@@ -27,6 +27,7 @@ COPY listeners.py oauth_config.py oauth_server.py oauth_store.py oauth_admin.py 
 COPY healthcheck.py ./
 COPY x_public.py ./
 COPY exa_provider.py ./
+COPY search_usage.py search_providers.py search_router.py search_merge.py ./
 COPY openclaw_client.py openclaw_models.py openrouter.py ./
 COPY openclaw_resources.py ./
 COPY worker_client.py worker_admin.py ./
@@ -39,6 +40,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV HOME=/tmp
 ENV MCP_OAUTH_DATABASE=/data/oauth.sqlite3
 ENV MCP_X_CACHE_PATH=/data/x-public.sqlite3
+ENV SEARCH_USAGE_DATABASE=/data/search-usage.sqlite3
 USER mcp
 
 EXPOSE 8000 8001
