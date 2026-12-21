@@ -3,6 +3,61 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
+## [0.4.0] - 2026-12-21
+
+**v0.4.0 – Search Reliability & Security**
+
+See the [v0.4.0 release notes](docs/releases/v0.4.0.md), the
+[search reliability architecture](docs/architecture/search-reliability-v0.4.0.md)
+and the [public release checklist](docs/public-release-checklist.md). No Docker
+images are published as part of this release.
+
+### Added
+
+- Structured `filter_validation` and `result_validation` reporting for
+  `web_search`, including counts for removed rows and
+  `unverified_published_date`, plus explicit `SEARCH_FILTER_UNVERIFIABLE` and
+  malformed-response errors.
+- Fetch response validation and source-attribution checks for Exa Direct and
+  Remote Exa MCP, retaining validated pages on partial failures.
+- Deterministic regression coverage for search filters, Direct/Remote fetch
+  mapping and hardening, OAuth transaction concurrency, logging safety and
+  unchanged MCP tool schemas; Node contract tests for the OpenClaw search
+  integration are included in CI.
+- Public architecture overview and v0.4.0 release notes.
+
+### Changed
+
+- `web_search` uses a 50-second monotonic total budget with per-attempt limits;
+  attempts with insufficient remaining time are skipped without being sent or
+  counted. The Direct quota/rate breaker allows one controlled half-open probe.
+  Filtered requests never fall back to Remote Exa.
+- `web_fetch` accepts only validated public HTTP(S) URLs and requires a unique
+  URL/ID match for each result; Remote plain text is accepted only for one
+  block and one requested URL.
+- OAuth client-metadata resolution now runs before SQLite write transactions
+  with a per-request client snapshot. Request-time validation of secret files,
+  integer lifetimes and the public HTTPS origin/port format is stricter.
+- Third-party logs are rebuilt from a fixed allowlist of safe messages;
+  exception summaries contain only class and source location, and startup
+  failures emit only known field names or fixed codes.
+- Runtime moves to Python 3.14.11 with refreshed Debian packages and
+  hash-pinned Python dependencies; CI uses Python 3.14.11 and Node 24.24.0.
+- No MCP tool schemas, OAuth scopes, OAuth database tables or OpenClaw plugin
+  contracts are changed.
+
+### Fixed
+
+- OAuth client-metadata fetches no longer run inside the database write
+  transaction; concurrent authorization, code consumption and refresh rotation
+  remain serialized.
+- Search rows that provably violate active filters are dropped and reported,
+  and inconsistent fetch URL/ID mappings or response blocks no longer produce
+  unattributed pages.
+- Sensitive values such as session IDs, request URLs, tool arguments, provider
+  payloads, credentials and raw exception tracebacks no longer reach
+  formatted third-party log output.
+
 ## [0.3.2] - 2026-12-18
 
 Status: released as v0.3.2 after maintainer approval and a green CI run. The

@@ -268,28 +268,47 @@ dependencies and no install scripts.
   `freshness` maps to Exa `startPublishedDate` in UTC (rolling 24 h/7 d,
   previous month clamped to month end, previous year with OpenClaw/JS
   normalization, matching OpenClaw's Exa provider);
-  `date_after` maps to `00:00:00.000Z` that day (inclusive);
-  `date_before` maps to `00:00:00.000Z` that day (exclusive, matching
-  "published before"); `freshness` and `date_*` are mutually exclusive;
+  `date_after` maps to `00:00:00.000Z` that day; `date_before` maps to
+  `00:00:00.000Z` that day. The native Exa request is unchanged; CK's additional
+  local check is deliberately conservative and day-precision tolerant.
+  `freshness` and `date_*` are mutually exclusive;
   `domain_filter` maps to Exa `includeDomains` and is **include-only**:
   hostnames, hostname/path prefixes, or pure `*.` wildcard subdomains
   (wildcard plus path and `-domain` denylist entries are rejected explicitly;
   Exa's `excludeDomains` is not exposed through the core `domain_filter`
   argument).
-- These filters are applied **only** by Direct Exa. The Exa Remote MCP tool
-  `web_search_exa` advertises only `query`, `objective` and `numResults`;
-  CK MCP therefore never forwards filters to Remote and never falls back to
-  Remote for a filtered request. If Direct is unavailable or fails, the call
-  returns `EXA_INVALID_REQUEST: filters_require_direct` (or the Direct error);
-  the model can retry without filters. No filter is silently ignored.
+- These filters are sent **only** to Direct Exa, which enforces them natively.
+  The Exa Remote MCP tool `web_search_exa` advertises only `query`, `objective`
+  and `numResults`; CK MCP therefore never forwards filters to Remote and never
+  falls back to Remote for a filtered request. If Direct is unavailable or fails,
+  the call returns `EXA_INVALID_REQUEST: filters_require_direct` (or the Direct
+  error); the model can retry without filters. No filter is silently ignored.
+  CK additionally removes only results with a provably violating domain/URL or
+  publication date. This is **not** a guarantee of complete local filter validation.
   The plugin additionally requires CK MCP's `filters` echo whenever it sent a
   filter; an older CK MCP that ignores unknown tool arguments is detected and
   rejected with `filters_not_applied` instead of returning unfiltered results.
   Remaining core arguments (`country`, `language`, `search_lang`, `ui_lang`,
   `max_tokens`, ...) are still rejected with `unsupported_filters`.
-  CK MCP's structured `web_search` responses include an additive `filters`
-  object when filters were used; the text rendering is unchanged. The
-  OpenClaw provider mapping keeps the standard OpenClaw result fields.
+  CK MCP's structured `web_search` responses include the additive `filters` echo
+  when filters were used. `filter_validation` is additive only when rows were
+  dropped or publication dates could not be verified. Missing, invalid or
+  offset-less dates remain in the results and are counted as
+  `unverified_published_date`; they are not silently treated as locally verified.
+  If a non-empty Direct list is dropped in full, CK MCP returns
+  `SEARCH_FILTER_UNVERIFIABLE` (`all_results_failed_filter_validation`) instead of
+  a successful empty result. A genuine empty provider list remains `results: []`.
+  A non-empty Direct list without any usable row is `EXA_UNAVAILABLE`
+  (`malformed_response`), not an empty result.
+  The unchanged OpenClaw plugin maps the former to `provider_error` and the latter
+  to `no_results`; it does not validate individual rows locally. The standard
+  OpenClaw result fields and text rendering remain unchanged.
+- For time-critical finance/news searches, native filtering plus the conservative
+  local check does not guarantee that every returned row has a verifiable
+  publication date or satisfies every filter locally. Clients requiring hard
+  freshness must inspect the structured CK MCP `filter_validation` and
+  `published_at` values; the OpenClaw mapping currently exposes only the standard
+  result fields.
 - No search cache is added: repeated or filtered searches always reach CK
   MCP/Exa, so time-critical price data is not served from a stale cache.
 - Empty CK MCP results are returned as a `no_results` provider error, not as a
@@ -328,7 +347,14 @@ CK MCP tests cover the dedicated token endpoint, tool isolation, structured
 search output, filter validation/mapping and the Direct-only filter rule:
 
 ```bash
-python -m pytest -q tests/test_openclaw_search.py tests/test_business_regression.py
+python -m pytest -q tests/test_search_reliability.py tests/test_openclaw_search.py tests/test_business_regression.py
+```
+
+The unchanged-plugin contract regression for the new error code, genuine empty
+results and partial validated rows is deliberately kept outside the plugin:
+
+```bash
+node --test tests/test_openclaw_search_contract.mjs
 ```
 
 Live qualification must also cover GPT-6 Luna, GPT-6.1 Sol and DeepSeek through

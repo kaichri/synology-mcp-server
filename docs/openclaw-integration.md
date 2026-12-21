@@ -7,7 +7,7 @@ Native, optional integration between **Synology MCP Server** and a self-hosted o
 ### Chosen Architecture
 
 ```text
-ChatGPT -> Synology MCP Server (Python 3.13 / httpx) -> OpenClaw admin-http-rpc (POST /api/v1/admin/rpc, private LAN) -> Native OpenClaw Cron Scheduler -> Telegram
+ChatGPT -> Synology MCP Server (Python 3.14.11 / httpx) -> OpenClaw admin-http-rpc (POST /api/v1/admin/rpc, private LAN) -> Native OpenClaw Cron Scheduler -> Telegram
 ```
 
 - **OpenClaw version:** `v2026.10.8` (no upgrade or state migration required; the bundled `admin-http-rpc` plugin has shipped with OpenClaw since May 2026 and is already present in `v2026.10.8`).

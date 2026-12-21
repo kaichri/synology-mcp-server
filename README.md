@@ -26,21 +26,21 @@ Synology MCP Server is a self-hosted integration gateway for NAS operators and h
 
 - **Integrations:** Exa, public YouTube and X retrieval, OpenRouter, optional OpenClaw administration, and bounded inference delegation via [Worker MCP](https://github.com/kaichri/worker-mcp).
 - **Authentication:** separate HTTP listeners for trusted LAN access and authenticated Internet access using OAuth 2.1 / PKCE. The LAN listener is unauthenticated: restrict it to a trusted network and never expose it publicly.
-- **Development:** Python 3.13 and an isolated virtual environment. Follow [Setup and venv](#setup-and-venv), then run `python -m pytest -q` for offline verification.
+- **Development:** Python 3.14.11 and an isolated virtual environment. Follow [Setup and venv](#setup-and-venv), then run `python -m pytest -q` for offline verification.
 - **Deployment:** follow [Configure OAuth](#configure-oauth) and [Docker](#docker) in an isolated test environment first. Never reuse live credentials or production volumes in development. Keep optional write integrations disabled until deliberately configured.
 
 Contributions are welcome: [contribution guidelines](CONTRIBUTING.md), [security policy](SECURITY.md), [license](LICENSE), [release notes](CHANGELOG.md), and [public release checklist](docs/public-release-checklist.md).
 
 ## Local quick start
 
-Use a fresh directory, Python 3.13, Git, Docker Engine and Compose v2 or later.
+Use a fresh directory, Python 3.14.11, Git, Docker Engine and Compose v2 or later.
 These commands use a POSIX shell and bind both published ports to loopback.
 Run them only on a development machine with ports 8000 and 8001 available.
 
 ~~~bash
 git clone https://github.com/kaichri/synology-mcp-server.git
 cd synology-mcp-server
-python3.13 -m venv .venv
+python3.14 -m venv .venv
 . .venv/bin/activate
 python -m pip install --require-hashes -r requirements-dev.txt
 python -m pytest -q
@@ -63,7 +63,7 @@ Choose a disposable test password. The `sudo chown` and `sudo chmod` lines are n
 
 ## Setup and venv
 
-Use Python 3.13. A virtual environment isolates local dependencies and is never committed.
+Use Python 3.14.11. A virtual environment isolates local dependencies and is never committed.
 
 Windows PowerShell:
 
@@ -76,7 +76,7 @@ python -m pip install -r requirements-dev.txt
 Linux / macOS:
 
 ```bash
-python3.13 -m venv .venv
+python3.14 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 ```
@@ -614,13 +614,65 @@ from the query. Contents sends `urls=[url]` for single reads and a URL array for
 batches. The API supports up to 100 URLs; the combined tool fetches at most five.
 
 Search is capped at 20 results, individual Contents text at 20,000 characters,
-combined search/fetch text at 50,000 characters. Calls are bounded to 25 seconds,
-Deep to 65 seconds, and the combined workflow to 90 seconds. Error classifications
-include authentication, quota, rate limit, timeout, availability, invalid request
-and unknown failure. In `auto`, eligible failures use Remote; invalid requests
-and content-policy rejections do not. Quota and rate failures open separate
-configurable cooldowns shared by Direct Search and Contents in each process.
-They do not predict monthly credit reset dates.
+combined search/fetch text at 50,000 characters. Standalone `web_fetch` attempts
+remain bounded to 25 seconds, Deep to 65 seconds, and the combined workflow to
+90 seconds. Error classifications include authentication, quota, rate limit,
+timeout, availability, invalid request and unknown failure. In `auto`, eligible
+failures use Remote; invalid requests and content-policy rejections do not. Quota
+and rate failures open separate configurable cooldowns shared by Direct Search and
+Contents in each process. They do not predict monthly credit reset dates.
+
+### v0.4.0 search reliability: filters, fetch and deadlines
+
+v0.4.0 uses only **Exa Direct and Remote Exa MCP** as search providers.
+DeepSeek, Tavily, Firecrawl and multi-provider aggregation are not included;
+they remain deferred to v0.5.0 and later. See the [v0.4.0 release notes](docs/releases/v0.4.0.md)
+and the [search reliability architecture](docs/architecture/search-reliability-v0.4.0.md).
+
+- **Exa Fetch validation** checks the source, status and usable text or
+  highlights for each structured result. Direct and Remote require a unique
+  matching URL. A URL-shaped `id` can supply a missing URL and must agree with
+  a supplied URL. A single result alone cannot prove a redirect. Changes to
+  the scheme, `www`, path or query can therefore cause a fetch error.
+- The server keeps Remote MCP text blocks separate. It renders validated
+  structured fields as text and accepts plain page text only for one block
+  and one requested URL. These checks validate consistency in the provider's response. Invalid
+  separate envelopes can leave valid pages from other blocks intact. Remote
+  plain text can conservatively reject legitimate footnotes, JSON code blocks
+  and status lines. In `auto`, eligible
+  failures can add one Remote batch for the affected URLs, with possible
+  additional latency and cost.
+- **Filters:** CK passes filters to Exa Direct and additionally drops
+  only results with provably violating URL/domain or publication-date metadata;
+  provider metadata and actual publication dates remain externally supplied. Results without a
+  verifiable publication date remain and are counted as
+  `unverified_published_date`. `filter_validation` appears only when rows are dropped
+  or dates are unverifiable. A non-empty list dropped in full returns
+  `SEARCH_FILTER_UNVERIFIABLE` (`all_results_failed_filter_validation`) as the
+  existing JSON error string; a genuine empty provider result remains `results: []`.
+  A non-empty Direct list without any usable row (an object with a URL) is a
+  provider error, `EXA_UNAVAILABLE` (`malformed_response`), never an empty result;
+  rows dropped from a mixed list are counted in the additive `result_validation`.
+  Identical start/end dates retain their existing behavior. Filtered requests never
+  fall back to Remote Exa. Time-critical finance/news clients must not treat native
+  filtering or the partial local check as a guarantee; inspect structured
+  `filter_validation` and publication dates where hard freshness is required.
+- **Deadline and breaker:** `web_search` has a monotonic 50-second total budget and
+  each Exa attempt receives the remaining time. After a full 25-second Direct
+  timeout, Remote has at most 23 seconds. Attempts with insufficient remaining time
+  are skipped without being sent or counted as errors; cancellation is not counted
+  either. The Direct quota/rate breaker allows one controlled half-open probe. Public
+  MCP tool schemas are unchanged. Deadlines are cooperative. Synchronous
+  parsing, rendering, transport and cancellation cleanup can extend the observed
+  response time.
+- **OpenClaw compatibility:** the unchanged plugin maps the new error to
+  `provider_error`; genuine empty results remain `no_results`. The plugin does not
+  perform per-result filter validation itself. An invalid search URL can appear
+as `no_results` in OpenClaw. The [release notes](docs/releases/v0.4.0.md) and
+[architecture overview](docs/architecture/search-reliability-v0.4.0.md) describe
+the filter, fetch and OAuth behavior and known limitations. OAuth client-metadata
+resolution runs outside the write transaction; the transaction and concurrency
+changes are covered by offline tests against Authlib 1.9.11.
 
 Remote MCP is a limited technical fallback, **not guaranteed unlimited or free**.
 If it also fails, tools report a structured error. An optional `HTTPReader`

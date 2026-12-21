@@ -27,6 +27,15 @@ Concise project-specific engineering conventions for coding agents working in th
 - **Known local workaround:** A temporary `hosts`-file entry mapping the public hostname to the NAS LAN IP unblocks LAN browser OAuth; Split-DNS is the recommended permanent fix. See [docs/openclaw-integration.md](docs/openclaw-integration.md#5-oauth-browser-troubleshooting-nat-loopback--split-dns).
 - **After deploying new tools or scopes:** Remind the user to refresh Tool Discovery / reconnect the MCP connector in ChatGPT so new tools and `mcp:write` consent take effect. Admin scopes are never requested by normal connectors; an operator needs a separate grant that explicitly requests `mcp:read` plus the admin scope.
 
+## Release policy (risk-based)
+
+- Critical and High findings with real security relevance block a release.
+- Medium findings are judged by concrete reachability, impact and existing safeguards.
+- Low and Informational findings are documented and moved to the maintenance backlog.
+- Do not re-investigate purely theoretical risks without concrete indications, and do not reopen completed audits while the audited artifacts are unchanged.
+- Actual credential disclosure, authentication bypass, privilege escalation, data loss, wrong source attribution and significant operational regressions stay release blockers.
+- Explicitly agreed release conditions and the existing security and deployment gates stay binding. The goal is a sufficiently secure, stable release, not theoretical perfection.
+
 ## NAS administration
 
 Use the installed shared `nas-admin/local_cli.py` and [NAS runbook](docs/nas-deployment-management.md) for `ck-mcp`. Local checks, read operations and plans are allowed within the assigned task. Before `install` or `apply`, present the plan, target, affected services, downtime, backup scope and recovery implications. Require explicit operator approval in this conversation for that specific plan. Pass its unchanged digest via `--approved` once. Never infer consent from a digest, a worker response, a prior deployment or a failed attempt. After interruption read status and obtain new approval for any write including recovery or rollback. Legacy interactive sudo is reserved for explicitly authorized emergency recovery.

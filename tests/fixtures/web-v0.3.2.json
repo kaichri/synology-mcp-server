@@ -1,0 +1,381 @@
+{
+  "source": "be12d2a39689acd074c87c2420062fbed9882421",
+  "frozen_utc": "2026-03-31T12:34:56+00:00",
+  "stable": {
+    "search_direct_text": {
+      "calls": [
+        {
+          "direct": "/search",
+          "type": "auto"
+        }
+      ],
+      "text": "Title: Pegel Süd\nURL: https://river.example/a\nPublished: 2026-03-29\nSynthetischer Messwert."
+    },
+    "search_direct_filtered_structured": {
+      "calls": [
+        {
+          "direct": "/search",
+          "type": "auto",
+          "startPublishedDate": "2026-02-28T12:34:56Z",
+          "includeDomains": [
+            "*.river.example"
+          ]
+        }
+      ],
+      "text": "{\"provider\": \"exa_direct\", \"results\": [{\"provider\": \"exa_direct\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Synthetischer Messwert.\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": {\"estimated_cost_dollars\": {\"total\": 0.001}, \"billing_exact\": false}, \"request_id\": \"fixture-search\", \"fallbacks\": [], \"filters\": {\"freshness\": \"month\", \"date_after\": null, \"date_before\": null, \"domain_filter\": [\"*.river.example\"], \"start_published_date\": \"2026-02-28T12:34:56Z\", \"end_published_date\": null}}"
+    },
+    "search_direct_date_range_structured": {
+      "calls": [
+        {
+          "direct": "/search",
+          "type": "auto",
+          "startPublishedDate": "2026-03-01T00:00:00.000Z",
+          "endPublishedDate": "2026-03-31T00:00:00.000Z"
+        }
+      ],
+      "text": "{\"provider\": \"exa_direct\", \"results\": [{\"provider\": \"exa_direct\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Synthetischer Messwert.\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": {\"estimated_cost_dollars\": {\"total\": 0.001}, \"billing_exact\": false}, \"request_id\": \"fixture-search\", \"fallbacks\": [], \"filters\": {\"freshness\": null, \"date_after\": \"2026-03-01\", \"date_before\": \"2026-03-31\", \"domain_filter\": [], \"start_published_date\": \"2026-03-01T00:00:00.000Z\", \"end_published_date\": \"2026-03-31T00:00:00.000Z\"}}"
+    },
+    "search_remote_text": {
+      "calls": [
+        {
+          "remote": "web_search_exa"
+        }
+      ],
+      "text": "Title: Pegel Süd\nURL: https://river.example/a\nPublished: 2026-03-29\nZusammenfassung.\n"
+    },
+    "search_fallback_structured": {
+      "calls": [
+        {
+          "direct": "/search",
+          "type": "auto"
+        },
+        {
+          "remote": "web_search_exa"
+        }
+      ],
+      "text": "{\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Zusammenfassung.\\n\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": [{\"provider\": \"exa_direct\", \"code\": \"EXA_UNAVAILABLE\", \"http_status\": 503, \"reason\": null, \"configuration_error\": false}], \"metadata_parsed\": true}"
+    },
+    "search_filtered_failure": {
+      "calls": [
+        {
+          "direct": "/search",
+          "type": "auto",
+          "includeDomains": [
+            "river.example"
+          ]
+        }
+      ],
+      "text": "{\"error\": {\"code\": \"EXA_UNAVAILABLE\", \"http_status\": 503, \"reason\": null, \"configuration_error\": false, \"attempts\": [{\"provider\": \"exa_remote_mcp\", \"reason\": \"filters_require_direct\"}]}}"
+    },
+    "search_empty": {
+      "calls": [
+        {
+          "direct": "/search",
+          "type": "auto"
+        }
+      ],
+      "text": "{\"provider\": \"exa_direct\", \"results\": [], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}"
+    },
+    "search_remote_empty": {
+      "calls": [
+        {
+          "remote": "web_search_exa"
+        }
+      ],
+      "text": "{\"provider\": \"exa_remote_mcp\", \"results\": [], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": [], \"metadata_parsed\": true}"
+    },
+    "fetch_direct_text": {
+      "calls": [
+        {
+          "direct": "/contents",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "Title: Pegel Süd\nURL: https://river.example/a\nPublished: 2026-03-29\nSynthetischer Messwert."
+    },
+    "fetch_remote_text": {
+      "calls": [
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "# Pegel Süd\n\nSynthetischer Seiteninhalt.\n"
+    },
+    "fetch_fallback_text": {
+      "calls": [
+        {
+          "direct": "/contents",
+          "urls": [
+            "https://river.example/a"
+          ]
+        },
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "# Pegel Süd\n\nSynthetischer Seiteninhalt.\n"
+    },
+    "fetch_remote_failure": {
+      "calls": [
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"error\": {\"code\": \"EXA_TIMEOUT\", \"http_status\": null, \"reason\": null, \"configuration_error\": false, \"attempts\": [{\"provider\": \"exa_remote_mcp\", \"code\": \"EXA_TIMEOUT\", \"http_status\": null, \"reason\": null, \"configuration_error\": false}]}}"
+    },
+    "deep_direct_grounded": {
+      "calls": [
+        {
+          "direct": "/search",
+          "type": "deep"
+        }
+      ],
+      "text": "{\"provider\": \"exa_direct\", \"results\": [{\"provider\": \"exa_direct\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Synthetischer Messwert.\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": {\"estimated_cost_dollars\": {\"total\": 0.001}, \"billing_exact\": false}, \"request_id\": \"fixture-search\", \"fallbacks\": [], \"output\": {\"content\": \"Synthetische Synthese.\", \"grounding\": [{\"field\": \"content\", \"citations\": [{\"title\": \"Pegel Süd\", \"url\": \"https://river.example/a\"}]}]}, \"output_truncated\": false}"
+    },
+    "deep_remote_refused": {
+      "calls": [],
+      "text": "{\"error\": {\"code\": \"EXA_UNAVAILABLE\", \"http_status\": null, \"reason\": \"remote_deep_not_supported\", \"configuration_error\": false, \"attempts\": [{\"provider\": \"exa_remote_mcp\", \"code\": \"EXA_UNAVAILABLE\", \"http_status\": null, \"reason\": \"remote_deep_not_supported\", \"configuration_error\": false}]}}"
+    },
+    "combined_direct_partial": {
+      "calls": [
+        {
+          "direct": "/search",
+          "type": "auto"
+        },
+        {
+          "direct": "/contents",
+          "urls": [
+            "https://river.example/a",
+            "https://river.example/b"
+          ]
+        }
+      ],
+      "text": "{\"query\": \"Synthetische Wasserstandsmeldung\", \"search\": {\"provider\": \"exa_direct\", \"results\": [{\"provider\": \"exa_direct\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Synthetischer Messwert.\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}, {\"provider\": \"exa_direct\", \"url\": \"https://river.example/b\", \"requested_url\": null, \"title\": \"Pegel Nord\", \"text\": \"Zweiter Treffer.\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"contents\": {\"provider\": \"exa_direct\", \"results\": [{\"provider\": \"exa_direct\", \"url\": \"https://river.example/a\", \"requested_url\": \"https://river.example/a\", \"title\": \"Pegel Süd\", \"text\": \"Synthetischer Messwert.\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}, {\"provider\": \"exa_direct\", \"url\": \"https://river.example/b\", \"requested_url\": \"https://river.example/b\", \"title\": null, \"text\": \"\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null, \"error\": {\"code\": \"EXA_INVALID_REQUEST\", \"http_status\": null, \"reason\": \"page_content_unavailable\", \"configuration_error\": false}}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"limits\": {\"num_results\": 20, \"fetch_top\": 5, \"total_text_characters\": 50000, \"timeout_seconds\": 90}}"
+    },
+    "combined_remote_partial": {
+      "calls": [
+        {
+          "remote": "web_search_exa"
+        },
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a",
+            "https://river.example/b"
+          ]
+        }
+      ],
+      "text": "{\"query\": \"Synthetische Wasserstandsmeldung\", \"search\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Synthetischer Messwert.\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}, {\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/b\", \"requested_url\": null, \"title\": \"Pegel Nord\", \"text\": \"Zweiter Treffer.\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": [], \"metadata_parsed\": true}, \"contents\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": \"https://river.example/a\", \"title\": \"Pegel Süd\", \"text\": \"Synthetischer Messwert.\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}, {\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/b\", \"requested_url\": \"https://river.example/b\", \"title\": null, \"text\": \"\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null, \"error\": {\"code\": \"EXA_UNAVAILABLE\", \"http_status\": null, \"reason\": \"unmapped_remote_batch_result\", \"configuration_error\": false}}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"limits\": {\"num_results\": 20, \"fetch_top\": 5, \"total_text_characters\": 50000, \"timeout_seconds\": 90}}"
+    },
+    "combined_remote_text": {
+      "calls": [
+        {
+          "remote": "web_search_exa"
+        },
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"query\": \"Synthetische Wasserstandsmeldung\", \"search\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Zusammenfassung.\\n\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": [], \"metadata_parsed\": true}, \"contents\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": \"https://river.example/a\", \"title\": null, \"text\": \"# Pegel Süd\\n\\nSynthetischer Seiteninhalt.\\n\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"limits\": {\"num_results\": 20, \"fetch_top\": 5, \"total_text_characters\": 50000, \"timeout_seconds\": 90}}"
+    },
+    "combined_empty": {
+      "calls": [
+        {
+          "direct": "/search",
+          "type": "auto"
+        }
+      ],
+      "text": "{\"query\": \"Synthetische Wasserstandsmeldung\", \"search\": {\"provider\": \"exa_direct\", \"results\": [], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"contents\": {\"provider\": \"none\", \"results\": [], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"limits\": {\"num_results\": 20, \"fetch_top\": 5, \"total_text_characters\": 50000, \"timeout_seconds\": 90}}"
+    },
+    "combined_partial_fallback": {
+      "calls": [
+        {
+          "direct": "/search",
+          "type": "auto"
+        },
+        {
+          "direct": "/contents",
+          "urls": [
+            "https://river.example/a",
+            "https://river.example/b"
+          ]
+        },
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/b"
+          ]
+        }
+      ],
+      "text": "{\"query\": \"Synthetische Wasserstandsmeldung\", \"search\": {\"provider\": \"exa_direct\", \"results\": [{\"provider\": \"exa_direct\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Synthetischer Messwert.\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}, {\"provider\": \"exa_direct\", \"url\": \"https://river.example/b\", \"requested_url\": null, \"title\": \"Pegel Nord\", \"text\": \"Zweiter Treffer.\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"contents\": {\"provider\": \"exa_direct\", \"results\": [{\"provider\": \"exa_direct\", \"url\": \"https://river.example/a\", \"requested_url\": \"https://river.example/a\", \"title\": \"Pegel Süd\", \"text\": \"Synthetischer Messwert.\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}, {\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/b\", \"requested_url\": \"https://river.example/b\", \"title\": \"Pegel Nord\", \"text\": \"Zweiter Treffer.\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": [{\"provider\": \"exa_direct\", \"reason\": \"partial_contents_failure\", \"failed_urls\": [\"https://river.example/b\"]}], \"fallback_usage\": null}, \"limits\": {\"num_results\": 20, \"fetch_top\": 5, \"total_text_characters\": 50000, \"timeout_seconds\": 90}}"
+    }
+  },
+  "f3_observed": {
+    "fetch_empty": {
+      "calls": [
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"results\": []}"
+    },
+    "fetch_malformed_structure": {
+      "calls": [
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"results\": {\"unexpected\": true}}"
+    },
+    "fetch_foreign_url": {
+      "calls": [
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"results\": [{\"url\": \"https://other.example/unrelated\", \"title\": \"Pegel S\\u00fcd\", \"text\": \"Synthetischer Messwert.\", \"publishedDate\": \"2026-03-29\"}]}"
+    },
+    "combined_empty": {
+      "calls": [
+        {
+          "remote": "web_search_exa"
+        },
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"query\": \"Synthetische Wasserstandsmeldung\", \"search\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Zusammenfassung.\\n\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": [], \"metadata_parsed\": true}, \"contents\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": \"https://river.example/a\", \"title\": null, \"text\": \"{\\\"results\\\": []}\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"limits\": {\"num_results\": 20, \"fetch_top\": 5, \"total_text_characters\": 50000, \"timeout_seconds\": 90}}"
+    },
+    "combined_malformed_structure": {
+      "calls": [
+        {
+          "remote": "web_search_exa"
+        },
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"query\": \"Synthetische Wasserstandsmeldung\", \"search\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Zusammenfassung.\\n\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": [], \"metadata_parsed\": true}, \"contents\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": \"https://river.example/a\", \"title\": null, \"text\": \"{\\\"results\\\": {\\\"unexpected\\\": true}}\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"limits\": {\"num_results\": 20, \"fetch_top\": 5, \"total_text_characters\": 50000, \"timeout_seconds\": 90}}"
+    },
+    "combined_foreign_url": {
+      "calls": [
+        {
+          "remote": "web_search_exa"
+        },
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"query\": \"Synthetische Wasserstandsmeldung\", \"search\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Zusammenfassung.\\n\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": [], \"metadata_parsed\": true}, \"contents\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://other.example/unrelated\", \"requested_url\": \"https://river.example/a\", \"title\": \"Pegel Süd\", \"text\": \"Synthetischer Messwert.\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"limits\": {\"num_results\": 20, \"fetch_top\": 5, \"total_text_characters\": 50000, \"timeout_seconds\": 90}}"
+    }
+  },
+  "f3_fixed": {
+    "fetch_empty": {
+      "calls": [
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"error\": {\"code\": \"EXA_UNAVAILABLE\", \"http_status\": null, \"reason\": \"empty_remote_result\", \"configuration_error\": false}}"
+    },
+    "fetch_malformed_structure": {
+      "calls": [
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"error\": {\"code\": \"EXA_UNAVAILABLE\", \"http_status\": null, \"reason\": \"malformed_remote_result\", \"configuration_error\": false}}"
+    },
+    "fetch_foreign_url": {
+      "calls": [
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"error\": {\"code\": \"EXA_UNAVAILABLE\", \"http_status\": null, \"reason\": \"unmapped_remote_result\", \"configuration_error\": false}}"
+    },
+    "combined_empty": {
+      "calls": [
+        {
+          "remote": "web_search_exa"
+        },
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"query\": \"Synthetische Wasserstandsmeldung\", \"search\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Zusammenfassung.\\n\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": [], \"metadata_parsed\": true}, \"contents\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": \"https://river.example/a\", \"title\": null, \"text\": \"\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null, \"error\": {\"code\": \"EXA_UNAVAILABLE\", \"http_status\": null, \"reason\": \"empty_remote_result\", \"configuration_error\": false}}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"limits\": {\"num_results\": 20, \"fetch_top\": 5, \"total_text_characters\": 50000, \"timeout_seconds\": 90}}"
+    },
+    "combined_malformed_structure": {
+      "calls": [
+        {
+          "remote": "web_search_exa"
+        },
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"query\": \"Synthetische Wasserstandsmeldung\", \"search\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Zusammenfassung.\\n\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": [], \"metadata_parsed\": true}, \"contents\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": \"https://river.example/a\", \"title\": null, \"text\": \"\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null, \"error\": {\"code\": \"EXA_UNAVAILABLE\", \"http_status\": null, \"reason\": \"malformed_remote_result\", \"configuration_error\": false}}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"limits\": {\"num_results\": 20, \"fetch_top\": 5, \"total_text_characters\": 50000, \"timeout_seconds\": 90}}"
+    },
+    "combined_foreign_url": {
+      "calls": [
+        {
+          "remote": "web_search_exa"
+        },
+        {
+          "remote": "web_fetch_exa",
+          "urls": [
+            "https://river.example/a"
+          ]
+        }
+      ],
+      "text": "{\"query\": \"Synthetische Wasserstandsmeldung\", \"search\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": null, \"title\": \"Pegel Süd\", \"text\": \"Zusammenfassung.\\n\", \"author\": null, \"published_at\": \"2026-03-29\", \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": [], \"metadata_parsed\": true}, \"contents\": {\"provider\": \"exa_remote_mcp\", \"results\": [{\"provider\": \"exa_remote_mcp\", \"url\": \"https://river.example/a\", \"requested_url\": \"https://river.example/a\", \"title\": null, \"text\": \"\", \"author\": null, \"published_at\": null, \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"complete\": null, \"completeness\": \"unknown\", \"truncated\": false, \"usage\": null, \"error\": {\"code\": \"EXA_UNAVAILABLE\", \"http_status\": null, \"reason\": \"unmapped_remote_result\", \"configuration_error\": false}}], \"fetched_at\": \"2026-03-31T12:34:56+00:00\", \"usage\": null, \"request_id\": null, \"fallbacks\": []}, \"limits\": {\"num_results\": 20, \"fetch_top\": 5, \"total_text_characters\": 50000, \"timeout_seconds\": 90}}"
+    }
+  }
+}

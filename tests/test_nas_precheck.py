@@ -352,8 +352,14 @@ def test_update_is_bound_to_the_installed_release():
         "control.py": "bd5ab571c3555ed4ab983b2c00978e614dc3e5a6eaed4dfce0983188b7c70a75",
         "operations.py": "4be534089a82c448cfc82025b1bb7fc109b3ac95f92fd23a1065929fe728c6eb",
         "resources.py": "094ed410cf73cc80b904e51ac9a7178da74a65efcf2742d0bc2c47f55e55a8d0",
+        "ck-mcp.Dockerfile": "3d3fb285c7305c5569c89bdd487f40fca04cbe804a557a79cb62ef69042f775e",
     }
     assert {name: cli.INSTALLED_ARTIFACTS[name] for name in expected} == expected
+
+
+def test_ck_recipe_matches_canonical_dockerfile():
+    recipe = (cli.HERE.parent / "Dockerfile").read_bytes().replace(b"\r\n", b"\n")
+    assert ops.digest(recipe) == cli.RECIPES["ck-mcp"]
 
 
 @pytest.mark.parametrize("current, previous, converts", [

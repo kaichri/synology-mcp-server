@@ -21,7 +21,7 @@ LAUNCHERS = {
     "release.py": "08053864061241086fbfb73d31df34d12728c7d1b29f090fc804f5ee3b4ff28a",
 }
 RECIPES = {
-    "ck-mcp": "3d3fb285c7305c5569c89bdd487f40fca04cbe804a557a79cb62ef69042f775e",
+    "ck-mcp": "119c5b7dd535e73db6f9ceb36b3bcbe5140ce945c996097a770e36eadb9a6af2",
     "worker-mcp": "05ea2026e0b17603250af37b0634e5c3c86c345c822cefd9751db8e2573e3bf8",
     "openportfolio": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
 }
@@ -42,7 +42,7 @@ INSTALLED_ARTIFACTS = {
     "resources.py": "094ed410cf73cc80b904e51ac9a7178da74a65efcf2742d0bc2c47f55e55a8d0",
     "backup.py": LAUNCHERS["backup.py"],
     "release.py": LAUNCHERS["release.py"],
-    "ck-mcp.Dockerfile": RECIPES["ck-mcp"],
+    "ck-mcp.Dockerfile": "3d3fb285c7305c5569c89bdd487f40fca04cbe804a557a79cb62ef69042f775e",
     "worker-mcp.Dockerfile": RECIPES["worker-mcp"],
     "openportfolio.Dockerfile": RECIPES["openportfolio"],
 }

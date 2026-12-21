@@ -143,9 +143,10 @@ def test_direct_contents_uses_urls_and_maps_reordered_results(urls):
 
 
 def test_canonicalized_single_contents_and_bounded_text():
-    provider = direct_with(lambda r: httpx.Response(200, json={"results": [{"url": URL2, "text": "x" * 21000}]}))
+    variant = "https://EXAMPLE.org:443/a/#fragment"
+    provider = direct_with(lambda r: httpx.Response(200, json={"results": [{"url": variant, "text": "x" * 21000}]}))
     result = run(provider.contents([URL]))["results"][0]
-    assert result["url"] == URL2 and result["requested_url"] == URL
+    assert result["url"] == variant and result["requested_url"] == URL
     assert len(result["text"]) == 20000 and result["truncated"]
     assert result["complete"] is None
 
@@ -339,6 +340,24 @@ def test_remote_unmapped_batch_does_not_attribute_other_pages_content():
         return "Opaque content without source URLs"
     result = run(exa.RemoteExaMcpProvider(call).contents([URL, URL2]))
     assert all(p["text"] == "" and p["error"]["code"] == "EXA_UNAVAILABLE" for p in result["results"])
+
+
+def test_remote_single_fetch_never_renders_unrequested_pages():
+    foreign = "https://other.example/x"
+    responses = {
+        "structured_extra": json.dumps({"results": [{"url": URL + "/", "text": "Own"},
+                                                    {"url": foreign, "text": "Foreign"}]}),
+        "text_foreign": f"# Other\nURL: {foreign}\n\nForeign content",
+    }
+    async def call(tool, args):
+        return responses[kind]
+    kind = "structured_extra"
+    result = run(exa.RemoteExaMcpProvider(call).contents([URL]))
+    assert result["results"][0]["text"] == "Own" and "error" not in result["results"][0]
+    assert result["raw_text"] is None and "Foreign" not in exa.render(result)
+    kind = "text_foreign"
+    [value] = run(exa.RemoteExaMcpProvider(call).contents([URL]))["results"]
+    assert value["text"] == "" and value["error"]["reason"] == "unmapped_remote_result"
 
 
 def test_no_fake_deep_fallback():

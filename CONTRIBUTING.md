@@ -6,7 +6,7 @@ Contributions and reproducible bug reports are welcome. For substantial changes,
 
 Read [AGENTS.md](AGENTS.md) and [SECURITY.md](SECURITY.md) before changing code.
 
-Use Python 3.13 and an isolated virtual environment as documented in the README. Install development dependencies and run the offline suite:
+Use Python 3.14.11 and an isolated virtual environment as documented in the README. Install development dependencies and run the offline suite:
 
 ```bash
 python -m pip install -r requirements-dev.txt
