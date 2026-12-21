@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
+## [Unreleased]
+
+### Added
+
+- Optional OpenPortfolio REST integration (`openportfolio_client.py`, OpenPortfolio M6): 15 OAuth-only
+  `openportfolio_*` tools (overview, master data, positions, transactions, performance, income, cash,
+  credit, collateral, read-only credit simulation, import/sync status, operation status; proposals,
+  cancellation and import previews). Writes are proposals that the OpenPortfolio owner approves in the
+  OpenPortfolio UI. Operator allowlist, separate read/write keys, HTTPS with verification, no redirects or
+  retries, bounded responses. Not deployed; awaiting independent review.
+
 ## [0.5.0] - 2026-12-22
 
 **v0.5.0 – Multi-Provider Search & Aggregation**

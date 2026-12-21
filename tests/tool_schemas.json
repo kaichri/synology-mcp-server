@@ -1508,5 +1508,621 @@
       "title": "youtube_transcriptOutput",
       "type": "object"
     }
+  },
+  "openportfolio_overview": {
+    "inputSchema": {
+      "properties": {
+        "scope": {
+          "default": "all",
+          "title": "Scope",
+          "type": "string"
+        },
+        "as_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Of"
+        },
+        "facility_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Facility Id"
+        }
+      },
+      "type": "object",
+      "title": "openportfolio_overviewArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_master_data": {
+    "inputSchema": {
+      "properties": {
+        "view": {
+          "default": "accounts",
+          "title": "View",
+          "type": "string"
+        },
+        "item_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Item Id"
+        }
+      },
+      "type": "object",
+      "title": "openportfolio_master_dataArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_positions": {
+    "inputSchema": {
+      "properties": {
+        "scope": {
+          "default": "all",
+          "title": "Scope",
+          "type": "string"
+        },
+        "as_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Of"
+        },
+        "instrument_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Instrument Id"
+        },
+        "limit": {
+          "default": 50,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "title": "openportfolio_positionsArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_transactions": {
+    "inputSchema": {
+      "properties": {
+        "activity_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Activity Id"
+        },
+        "scope": {
+          "default": "all",
+          "title": "Scope",
+          "type": "string"
+        },
+        "account_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Account Id"
+        },
+        "instrument_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Instrument Id"
+        },
+        "from_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From Date"
+        },
+        "to_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To Date"
+        },
+        "limit": {
+          "default": 50,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "title": "openportfolio_transactionsArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_performance": {
+    "inputSchema": {
+      "properties": {
+        "view": {
+          "default": "performance",
+          "title": "View",
+          "type": "string"
+        },
+        "scope": {
+          "default": "all",
+          "title": "Scope",
+          "type": "string"
+        },
+        "as_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Of"
+        },
+        "from_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From Date"
+        },
+        "to_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To Date"
+        }
+      },
+      "type": "object",
+      "title": "openportfolio_performanceArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_income": {
+    "inputSchema": {
+      "properties": {
+        "scope": {
+          "default": "all",
+          "title": "Scope",
+          "type": "string"
+        },
+        "as_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Of"
+        }
+      },
+      "type": "object",
+      "title": "openportfolio_incomeArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_cash": {
+    "inputSchema": {
+      "properties": {
+        "account_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Account Id"
+        }
+      },
+      "type": "object",
+      "title": "openportfolio_cashArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_credit": {
+    "inputSchema": {
+      "properties": {
+        "view": {
+          "default": "overview",
+          "title": "View",
+          "type": "string"
+        },
+        "scope": {
+          "default": "all",
+          "title": "Scope",
+          "type": "string"
+        },
+        "as_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Of"
+        },
+        "facility_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Facility Id"
+        },
+        "from_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From Date"
+        },
+        "to_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To Date"
+        }
+      },
+      "type": "object",
+      "title": "openportfolio_creditArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_collateral": {
+    "inputSchema": {
+      "properties": {
+        "view": {
+          "default": "collateral",
+          "title": "View",
+          "type": "string"
+        },
+        "as_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Of"
+        },
+        "facility_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Facility Id"
+        }
+      },
+      "type": "object",
+      "title": "openportfolio_collateralArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_credit_simulation": {
+    "inputSchema": {
+      "properties": {
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "request": {
+          "additionalProperties": true,
+          "title": "Request",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "request"
+      ],
+      "type": "object",
+      "title": "openportfolio_credit_simulationArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_imports": {
+    "inputSchema": {
+      "properties": {
+        "view": {
+          "default": "batches",
+          "title": "View",
+          "type": "string"
+        },
+        "batch_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Batch Id"
+        }
+      },
+      "type": "object",
+      "title": "openportfolio_importsArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_operations": {
+    "inputSchema": {
+      "properties": {
+        "operation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Operation Id"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        },
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "title": "openportfolio_operationsArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_operation_prepare": {
+    "inputSchema": {
+      "properties": {
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "body": {
+          "additionalProperties": true,
+          "title": "Body",
+          "type": "object"
+        },
+        "target_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Id"
+        },
+        "expected_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Version"
+        }
+      },
+      "required": [
+        "kind",
+        "request_id",
+        "body"
+      ],
+      "type": "object",
+      "title": "openportfolio_operation_prepareArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_operation_cancel": {
+    "inputSchema": {
+      "properties": {
+        "operation_id": {
+          "title": "Operation Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id"
+      ],
+      "type": "object",
+      "title": "openportfolio_operation_cancelArguments"
+    },
+    "outputSchema": null
+  },
+  "openportfolio_import_preview": {
+    "inputSchema": {
+      "properties": {
+        "source_type": {
+          "title": "Source Type",
+          "type": "string"
+        },
+        "target_account_id": {
+          "title": "Target Account Id",
+          "type": "string"
+        },
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "content_base64": {
+          "title": "Content Base64",
+          "type": "string"
+        },
+        "cash_account_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cash Account Id"
+        },
+        "cutover_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cutover Date"
+        }
+      },
+      "required": [
+        "source_type",
+        "target_account_id",
+        "filename",
+        "content_base64"
+      ],
+      "type": "object",
+      "title": "openportfolio_import_previewArguments"
+    },
+    "outputSchema": null
   }
 }

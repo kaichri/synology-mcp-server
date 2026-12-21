@@ -49,6 +49,11 @@ Not part of v0.5.0: aggregation by default in `web_search`, Firecrawl Keyless, S
 - [ ] Extend deep research with validated aggregation and fetch, source provenance and optional ranking improvements while preserving existing contracts.
 - [ ] Evaluate quota-aware caching only where appropriate; avoid stale time-critical financial data.
 
+## OpenPortfolio integration (OpenPortfolio M6, unreleased)
+
+- [x] Optional OAuth-only, operator-allowlisted REST client for OpenPortfolio with 12 read tools and 3 proposal tools; owner approval happens in OpenPortfolio. Implemented and tested locally on 2026-12-21.
+- [ ] Independent functional and security review, then a separately approved release and deployment (keys, extra_hosts mapping, reverse proxy check). No deployment before approval.
+
 ## Separate maintenance backlog
 
 - [ ] Continue dependency updates and risk-based security qualification, including native dependencies and documented residual-risk decisions.

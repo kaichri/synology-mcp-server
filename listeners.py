@@ -192,6 +192,28 @@ WRITE_TOOLS = frozenset({
     "worker_execute",
     "worker_provider_update",
     "worker_config_update",
+    "openportfolio_operation_prepare",
+    "openportfolio_operation_cancel",
+    "openportfolio_import_preview",
+})
+
+# OpenPortfolio (M6) exposes private financial data: OAuth listener only, operator allowlist on top.
+OPENPORTFOLIO_TOOLS = frozenset({
+    "openportfolio_overview",
+    "openportfolio_master_data",
+    "openportfolio_positions",
+    "openportfolio_transactions",
+    "openportfolio_performance",
+    "openportfolio_income",
+    "openportfolio_cash",
+    "openportfolio_credit",
+    "openportfolio_collateral",
+    "openportfolio_credit_simulation",
+    "openportfolio_imports",
+    "openportfolio_operations",
+    "openportfolio_operation_prepare",
+    "openportfolio_operation_cancel",
+    "openportfolio_import_preview",
 })
 
 # Dedicated CK-MCP search client used by the OpenClaw provider adapter. It is
@@ -218,7 +240,12 @@ ADMIN_TOOLS = ADMIN_READ_TOOLS | ADMIN_WRITE_TOOLS
 # operator territory: neither ever appears on the unauthenticated LAN listener.
 WORKER_TOOLS = frozenset({"worker_execute", "worker_status"}) | ADMIN_TOOLS
 SEARCH_MULTI_TOOLS = frozenset({"web_search_multi"})
-OAUTH_ONLY = WORKER_TOOLS | SEARCH_MULTI_TOOLS | {"openclaw_topics_get", "openclaw_topics_update"}
+OAUTH_ONLY = (
+    WORKER_TOOLS
+    | SEARCH_MULTI_TOOLS
+    | OPENPORTFOLIO_TOOLS
+    | {"openclaw_topics_get", "openclaw_topics_update"}
+)
 
 
 def required_scope(name):
@@ -254,7 +281,9 @@ class ToolSecurityMetadata:
             params = ctx.params if isinstance(ctx.params, dict) else vars(ctx.params)
             if search_client and params.get("name") not in OPENCLAW_SEARCH_TOOLS:
                 return tool_error("This client is restricted to CK MCP web_search and web_fetch.")
-            if params.get("name") in OAUTH_ONLY - WORKER_TOOLS - SEARCH_MULTI_TOOLS:
+            if params.get("name") in (
+                OAUTH_ONLY - WORKER_TOOLS - SEARCH_MULTI_TOOLS - OPENPORTFOLIO_TOOLS
+            ):
                 args = params.get("arguments") or {}
                 if not isinstance(args, dict) or set(args) & {"chat_id", "chatId", "bot_token", "token", "botToken"}:
                     return tool_error("Forum and bot are server-controlled")

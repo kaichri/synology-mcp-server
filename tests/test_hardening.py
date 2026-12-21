@@ -28,7 +28,7 @@ def test_security_metadata_is_request_local(apps):
         lan_tools, _ = lan_future.result()
         public_tools, _ = public_future.result()
     assert not {t["name"] for t in lan_tools} & listeners.OAUTH_ONLY
-    assert len(public_tools) == 39 and len(lan_tools) == 29
+    assert len(public_tools) == 54 and len(lan_tools) == 29
     assert [t["name"] for t in public_tools if t["name"] in listeners.WORKER_TOOLS] == [
         "worker_execute", "worker_status", "worker_providers_list", "worker_config_get",
         "worker_usage_get", "worker_history", "worker_provider_update", "worker_config_update"]
@@ -40,7 +40,7 @@ def test_security_metadata_is_request_local(apps):
         assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"] == [{"type": "noauth"}]
     # A normal master grant sees neither administrative Worker tool.
     normal_tools, _ = tools_list(public, tokens(public, scope="mcp:read mcp:write offline_access")["access_token"])
-    assert len(normal_tools) == 33
+    assert len(normal_tools) == 48
     assert not ({t["name"] for t in normal_tools} & listeners.ADMIN_TOOLS)
 
 

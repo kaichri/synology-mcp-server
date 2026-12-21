@@ -137,7 +137,7 @@ def test_admin_tools_are_hidden_on_lan_and_scoped(apps):
     normal_names = [tool["name"] for tool in normal_tools]
     read_names = [tool["name"] for tool in read_tools]
     write_names = [tool["name"] for tool in write_tools]
-    assert (len(normal_tools), len(read_tools), len(write_tools)) == (33, 37, 35)
+    assert (len(normal_tools), len(read_tools), len(write_tools)) == (48, 52, 50)
     for name in sorted(listeners.WORKER_TOOLS):
         assert name not in lan_names
     # Normal master clients never see the administrative tools.
