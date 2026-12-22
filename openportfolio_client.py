@@ -41,7 +41,8 @@ _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{8,128}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SCOPE = re.compile(r"all|flatex|coinbase|view:[A-Za-z0-9_-]{1,64}")
-_SOURCE_TYPES = frozenset({"FLATEX_PDF", "PARQET_SYNTHETIC_EXAMPLE_V0"})
+# OpenPortfolio's sourceType enum. PARQET_SYNTHETIC_EXAMPLE_V0 is the CSV format marker inside the file.
+_SOURCE_TYPES = frozenset({"FLATEX_PDF", "PARQET_HISTORICAL_SYNTHETIC"})
 MAX_RESPONSE_BYTES = 2 << 20
 MAX_REQUEST_BYTES = 64 << 10
 MAX_IMPORT_BYTES = 10 << 20
@@ -89,10 +90,15 @@ class _ResponseBudget:
 
 def _secret(path):
     file = Path(path)
-    check(not file.is_symlink() and file.is_file(), "SECRET_MODE")
-    # NTFS carries no POSIX permission bits; the deployed container always runs on Linux.
-    check(os.name == "nt" or file.stat().st_mode & 0o077 == 0, "SECRET_MODE")
-    value = file.read_text(encoding="utf-8").strip()
+    try:
+        check(not file.is_symlink() and file.is_file(), "SECRET_MODE")
+        # NTFS carries no POSIX permission bits; the deployed container always runs on Linux.
+        check(os.name == "nt" or file.stat().st_mode & 0o077 == 0, "SECRET_MODE")
+        value = file.read_text(encoding="utf-8").strip()
+    except Fault:
+        raise
+    except (OSError, UnicodeError):
+        raise Fault("SECRET_MODE") from None
     check(_TOKEN.fullmatch(value), "SECRET_FORMAT")
     return value
 
@@ -106,14 +112,29 @@ def _operators():
     return set(entries)
 
 
+def _base_url(url):
+    # HTTPS only: the existing reverse proxy terminates TLS; verification is never disabled.
+    # Reject query/fragment/trailing delimiters explicitly: urlsplit reports an empty query for
+    # "https://host?" and an empty fragment for "https://host#", which would corrupt the API path.
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in url) or "?" in url or "#" in url:
+        raise Fault("CONFIG")
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+        port = parts.port
+    except ValueError:
+        raise Fault("CONFIG") from None
+    check(parts.scheme == "https" and hostname and "@" not in parts.netloc
+          and not parts.username and not parts.password and parts.path in ("", "/")
+          and (port is None or 1 <= port <= 65535), "CONFIG")
+    return url.rstrip("/")
+
+
 def from_env():
     url = os.environ.get("OPENPORTFOLIO_URL", "").strip()
     if not url:
         return None
-    parts = urlsplit(url)
-    # HTTPS only: the existing reverse proxy terminates TLS; verification is never disabled.
-    check(parts.scheme == "https" and parts.hostname and not parts.username and not parts.password
-          and not parts.query and not parts.fragment and parts.path in ("", "/"), "CONFIG")
+    base_url = _base_url(url)
     read_file = os.environ.get("OPENPORTFOLIO_READ_TOKEN_FILE", "").strip()
     check(read_file, "CONFIG")
     write_file = os.environ.get("OPENPORTFOLIO_WRITE_TOKEN_FILE", "").strip()
@@ -129,7 +150,7 @@ def from_env():
     read_token = _secret(read_file)
     write_token = _secret(write_file) if write_file else None
     check(write_token is None or not hmac.compare_digest(read_token, write_token), "CONFIG")
-    return Config(url.rstrip("/"), read_token, write_token, float(timeout), ca_file)
+    return Config(base_url, read_token, write_token, float(timeout), ca_file)
 
 
 def _authorize():
@@ -147,7 +168,11 @@ def _authorize():
 def _verify(config):
     # Default trust store, or an operator-provided CA bundle. Never verify=False.
     if config.ca_file:
-        return ssl.create_default_context(cafile=config.ca_file)
+        try:
+            return ssl.create_default_context(cafile=config.ca_file)
+        except (OSError, ValueError):
+            # Never echo the path or the parser/SSL text; invalid configuration fails closed.
+            raise Fault("CONFIG") from None
     return True
 
 
@@ -284,17 +309,28 @@ async def transactions(activity_id, scope, account_id, instrument_id, from_date,
         "to": _date(to_date, "to_date"), "limit": limit, "offset": offset})}
 
 
-async def performance(view, scope, as_of, from_date, to_date):
+async def performance(view, scope, as_of, from_date, to_date, account_id=None):
     _choice(view, ("performance", "allocation", "costs"), "view")
+    account_id = _ident(account_id, "account_id")
     if view == "performance":
+        check(account_id is None, "ARGUMENT", field="account_id", reason="only for view=costs")
+        check(as_of in (None, ""), "ARGUMENT", field="as_of", reason="not supported for view=performance")
         params = {"scope": _scope(scope), "from": _date(from_date, "from_date"), "to": _date(to_date, "to_date")}
         return {"data": await _request("GET", "/api/v1/performance", params=params)}
     if view == "allocation":
+        check(account_id is None, "ARGUMENT", field="account_id", reason="only for view=costs")
+        check(from_date in (None, ""), "ARGUMENT", field="from_date", reason="not supported for view=allocation")
+        check(to_date in (None, ""), "ARGUMENT", field="to_date", reason="not supported for view=allocation")
         return {"data": await _request("GET", "/api/v1/allocation", params={"scope": _scope(scope),
                                                                              "asOf": _date(as_of, "as_of")})}
-    return {"data": await _request("GET", "/api/v1/costs", params={"scope": _scope(scope),
-                                                                    "from": _date(from_date, "from_date"),
-                                                                    "to": _date(to_date, "to_date")})}
+    # OpenPortfolio /api/v1/costs supports only the optional accountId filter; it has no scope
+    # or date filter and returns totalFeesEur, totalTaxesEur and netCashDeltaEur. Reject unsupported
+    # filters instead of silently returning global values as if they were filtered.
+    check(scope == "all", "ARGUMENT", field="scope", reason="only scope=all is supported for view=costs")
+    check(as_of in (None, ""), "ARGUMENT", field="as_of", reason="not supported for view=costs")
+    check(from_date in (None, ""), "ARGUMENT", field="from_date", reason="not supported for view=costs")
+    check(to_date in (None, ""), "ARGUMENT", field="to_date", reason="not supported for view=costs")
+    return {"data": await _request("GET", "/api/v1/costs", params={"accountId": account_id})}
 
 
 async def income(scope, as_of):
@@ -314,7 +350,11 @@ async def cash(account_id):
     try:
         async with asyncio.timeout(config.timeout):
             accounts = await _request("GET", "/api/v1/accounts", response_budget=budget)
-            items = accounts.get("items") if isinstance(accounts, dict) else None
+            check(isinstance(accounts, dict) and "items" in accounts, "RESPONSE")
+            items = accounts.get("items")
+            # The Go API serialises a nil slice as null; a fresh OpenPortfolio has no accounts.
+            if items is None:
+                items = []
             check(isinstance(items, list), "RESPONSE")
             cash_accounts = [a for a in items if isinstance(a, dict) and a.get("accountType") == "CASH"]
             out = []
@@ -389,6 +429,36 @@ async def operations(operation_id, status, limit, offset):
 # ----------------------------------------------------------------------------- proposals (mcp:write)
 
 
+def _approval_for(op):
+    status = op.get("status") if isinstance(op, dict) else None
+    if status == "PENDING":
+        return {
+            "required": True,
+            "where": "OpenPortfolio UI → Freigaben" + (" (" + op["approvalPath"] + ")" if isinstance(op, dict)
+                                                      and isinstance(op.get("approvalPath"), str) else ""),
+            "note": "Nothing was booked. Only the owner can approve this exact payload in OpenPortfolio; "
+                    "then check the status with openportfolio_operations.",
+        }
+    if status == "EXECUTING":
+        return {"required": False, "status": status,
+                "note": "This operation is currently executing; wait for a terminal status with "
+                        "openportfolio_operations. Do not approve or resend it."}
+    if status == "SUCCEEDED":
+        return {"required": False, "status": status,
+                "note": "This operation already SUCCEEDED; no approval is needed. The reused request_id "
+                        "returned the existing operation."}
+    if status == "OUTCOME_UNKNOWN":
+        return {"required": False, "status": status,
+                "note": "The outcome is unknown; do not resend blindly. Check the ledger and "
+                        "openportfolio_operations (operation_id or listed requestId) for this operation."}
+    if status in ("FAILED", "REJECTED", "CANCELLED", "EXPIRED"):
+        return {"required": False, "status": status,
+                "note": f"This operation is already finished with status {status}; it cannot be approved "
+                        "again. Use a fresh request_id only for a new intended write."}
+    return {"required": False, "status": status or "UNKNOWN",
+            "note": "Check the operation status with openportfolio_operations; do not resend blindly."}
+
+
 async def operation_prepare(kind, request_id, body, target_id, expected_version):
     _choice(kind, OPERATION_KINDS, "kind")
     check(isinstance(request_id, str) and _REQUEST_ID.fullmatch(request_id), "ARGUMENT", field="request_id",
@@ -407,13 +477,7 @@ async def operation_prepare(kind, request_id, body, target_id, expected_version)
     owner = actor.get() or ""
     _log.warning("openportfolio proposal kind=%s actor=%s", kind, owner[:12])
     op = await _request("POST", "/api/v1/operations", write=True, json_body=proposal)
-    return {"data": op, "approval": {
-        "required": True,
-        "where": "OpenPortfolio UI → Freigaben" + (" (" + op["approvalPath"] + ")" if isinstance(op, dict)
-                                                  and isinstance(op.get("approvalPath"), str) else ""),
-        "note": "Nothing was booked. Only the owner can approve this exact payload in OpenPortfolio; "
-                "then check the status with openportfolio_operations.",
-    }}
+    return {"data": op, "approval": _approval_for(op)}
 
 
 async def operation_cancel(operation_id):
@@ -448,6 +512,24 @@ async def import_preview(source_type, target_account_id, filename, content_base6
                                    "resolutions?}; the owner must approve it in OpenPortfolio."}
 
 
+_TIMEOUT_HINTS = {
+    "operation_prepare": (
+        "OpenPortfolio did not answer in time. A proposal may exist: list openportfolio_operations and match "
+        "the same requestId before resending (there is no request_id filter); repeating the same requestId "
+        "with an identical body is idempotent. Do not assume the write failed."
+    ),
+    "operation_cancel": (
+        "OpenPortfolio did not answer in time. The cancellation may or may not have been applied: check "
+        "openportfolio_operations with the operation_id before retrying. Do not assume the write failed."
+    ),
+    "import_preview": (
+        "OpenPortfolio did not answer in time. An import preview batch may exist: check openportfolio_imports "
+        "(view=batches) before uploading again. The preview never changes the ledger; do not assume the "
+        "upload failed."
+    ),
+}
+
+
 async def dispatch(operation, *args):
     try:
         return {"ok": True, **(await operation(*args))}
@@ -461,6 +543,9 @@ async def dispatch(operation, *args):
         elif fault.code == "FORBIDDEN":
             error["detail"] = "This OAuth identity is not an allowlisted OpenPortfolio operator."
         elif fault.code == "TIMEOUT" and fault.details.get("dispatch") == "possibly_sent":
-            error["detail"] = ("OpenPortfolio did not answer in time. A proposal may exist: check "
-                               "openportfolio_operations with the same request_id instead of resending blindly.")
+            error["detail"] = _TIMEOUT_HINTS.get(getattr(operation, "__name__", ""), (
+                "OpenPortfolio did not answer in time. A write may have been received: check the matching "
+                "status tool (openportfolio_operations or openportfolio_imports) before resending. Do not "
+                "assume the write failed."
+            ))
         return {"ok": False, "error": error}

@@ -893,7 +893,8 @@ def context(service, payload):
     files = payload["files"]
     require(isinstance(files, dict) and 0 < len(files) <= 512, "invalid source inventory")
     required = {"ck-mcp": {"requirements.txt", "server.py", "search_usage.py",
-                           "search_providers.py", "search_router.py", "search_merge.py"},
+                           "search_providers.py", "search_router.py", "search_merge.py",
+                           "openportfolio_client.py"},
                 "worker-mcp": {"go.mod", "go.sum", "cmd/worker-mcp/main.go"},
                 "openportfolio": {"go.mod", "go.sum", "web/embed.go", "frontend/package.json"}}[service]
     require(required <= set(files), "incomplete source")

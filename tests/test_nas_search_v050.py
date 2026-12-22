@@ -80,6 +80,7 @@ def test_e8_context_requires_all_four_v050_search_modules(system):
             "search_providers.py": "eA==",
             "search_router.py": "eA==",
             "search_merge.py": "eA==",
+            "openportfolio_client.py": "eA==",
         },
     )
     archive = ops.context("ck-mcp", {"revision": "a" * 40, "files": full_files})

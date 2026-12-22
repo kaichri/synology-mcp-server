@@ -21,7 +21,7 @@ LAUNCHERS = {
     "release.py": "08053864061241086fbfb73d31df34d12728c7d1b29f090fc804f5ee3b4ff28a",
 }
 RECIPES = {
-    "ck-mcp": "7c1375446b3f25a4c501404a3a6e3ca5dcb461d38c99211a7432a6bac0fecfc9",
+    "ck-mcp": "6520642b922d65a9d78f131e4cbdf576bddc9f8478a8dd7986a7c0a0906e1c74",
     "worker-mcp": "05ea2026e0b17603250af37b0634e5c3c86c345c822cefd9751db8e2573e3bf8",
     "openportfolio": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
 }

@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import ssl
 
 import httpx2
@@ -14,11 +15,17 @@ import pytest
 
 import listeners
 import openportfolio_client as op
+import server
 from openclaw_models import actor
-from test_oauth import apps, config, password_hash, tokens, tools_list  # noqa: F401 (fixtures)
+from test_oauth import (  # noqa: F401 (fixtures)
+    CLIENT, META, REDIRECT, apps, authorize, config, exchange, password_hash, rpc_response, tokens, tools_list,
+)
 
 ACTOR = hashlib.sha256(b"synthetic-owner").hexdigest()
 OTHER = hashlib.sha256(b"someone-else").hexdigest()
+OWNER_A = hashlib.sha256(json.dumps(["owner", CLIENT]).encode()).hexdigest()
+OTHER_CLIENT = "https://chatgpt.com/oauth/other/client.json"
+OTHER_REDIRECT = "https://chatgpt.com/connector/oauth/other"
 READ_TOKEN = "opk_" + "R" * 43
 WRITE_TOKEN = "opk_" + "W" * 43
 BASE = "https://openportfolio.example.test"
@@ -140,6 +147,15 @@ def test_secret_files_are_validated(wired, monkeypatch, tmp_path):
     (op.master_data, ("users", None), "view"),
     (op.credit, ("delete", "all", None, None, None, None), "view"),
     (op.imports, ("batch", None), "batch_id"),
+    (op.performance, ("costs", "flatex", None, None, None, None), "scope"),
+    (op.performance, ("costs", "all", "2026-12-20", None, None, None), "as_of"),
+    (op.performance, ("costs", "all", None, "2026-01-01", None, None), "from_date"),
+    (op.performance, ("costs", "all", None, None, "2026-01-02", None), "to_date"),
+    (op.performance, ("performance", "all", "2026-12-20", None, None, None), "as_of"),
+    (op.performance, ("performance", "all", None, None, None, "acc1"), "account_id"),
+    (op.performance, ("allocation", "all", None, "2026-01-01", None, None), "from_date"),
+    (op.performance, ("allocation", "all", None, None, "2026-01-02", None), "to_date"),
+    (op.performance, ("allocation", "all", None, None, None, "acc1"), "account_id"),
     (op.operation_prepare, ("ledger.delete_all", "request-0001", {}, None, None), "kind"),
     (op.operation_prepare, ("activity.create", "short", {}, None, None), "request_id"),
     (op.operation_prepare, ("activity.create", "request-0001", [], None, None), "body"),
@@ -152,6 +168,64 @@ def test_argument_validation_happens_before_any_request(wired, operation, args, 
     result = run(operation, *args)
     assert result["ok"] is False and result["error"]["code"] == "ARGUMENT" and result["error"]["field"] == field
     assert wired.requests == []
+
+
+@pytest.mark.parametrize("url", [
+    "https://[::1",
+    "https://openportfolio.example.test:bad",
+    "https://openportfolio.example.test?",
+    "https://openportfolio.example.test#",
+    "https://openportfolio.example.test:0",
+])
+def test_invalid_openportfolio_url_is_a_structured_config_error(wired, monkeypatch, url):
+    monkeypatch.setenv("OPENPORTFOLIO_URL", url)
+    result = run(op.overview, "all", None, None)
+    assert result == {"ok": False, "error": {"code": "CONFIG"}}
+    assert wired.requests == []
+    assert url not in json.dumps(result)
+
+
+def test_invalid_ca_file_is_a_structured_config_error_without_leaking_values(wired, monkeypatch, tmp_path):
+    ca = tmp_path / "malformed-ca.pem"
+    ca.write_text("not a certificate\n", encoding="utf-8")
+    monkeypatch.setenv("OPENPORTFOLIO_CA_FILE", str(ca))
+    result = run(op.overview, "all", None, None)
+    assert result == {"ok": False, "error": {"code": "CONFIG"}}
+    assert wired.requests == []
+    serialized = json.dumps(result)
+    assert str(ca) not in serialized and "not a certificate" not in serialized
+
+
+def test_costs_view_maps_only_the_supported_account_id_filter(wired):
+    summary = {"totalFeesEur": "1.00", "totalTaxesEur": "0.00", "netCashDeltaEur": "10.00"}
+    wired.responder = lambda r: httpx2.Response(200, json=summary)
+
+    result = run(op.performance, "costs", "all", None, None, None, "acc1")
+    assert result == {"ok": True, "data": summary}
+    (request,) = wired.requests
+    assert request.method == "GET" and request.url.path == "/api/v1/costs"
+    assert dict(request.url.params) == {"accountId": "acc1"}
+    assert request.headers["authorization"] == "Bearer " + READ_TOKEN
+
+    wired.requests.clear()
+    result = run(op.performance, "costs", "all", None, None, None, None)
+    assert result == {"ok": True, "data": summary}
+    (request,) = wired.requests
+    assert request.url.path == "/api/v1/costs" and dict(request.url.params) == {}
+
+    doc = server.openportfolio_performance.__doc__
+    assert "account_id" in doc and "total fees" in doc.lower() and "net cash" in doc.lower()
+    assert "fees, taxes and interest" not in doc.lower() and "in the date range" not in doc.lower()
+
+
+def test_performance_and_allocation_keep_their_supported_parameters(wired):
+    wired.responder = lambda r: httpx2.Response(200, json={"ok": True})
+    run(op.performance, "performance", "flatex", None, "2026-01-01", "2026-02-01", None)
+    assert dict(wired.requests[-1].url.params) == {
+        "scope": "flatex", "from": "2026-01-01", "to": "2026-02-01",
+    }
+    run(op.performance, "allocation", "all", "2026-12-20", None, None, None)
+    assert dict(wired.requests[-1].url.params) == {"scope": "all", "asOf": "2026-12-20"}
 
 
 def test_upstream_problems_are_structured_and_not_retried(wired):
@@ -185,7 +259,9 @@ def test_timeouts_and_connection_errors_report_dispatch_state(wired):
     wired.responder = timeout
     assert run(op.overview, "all", None, None)["error"] == {"code": "TIMEOUT", "dispatch": "unknown"}
     error = run(op.operation_prepare, "account.create", "request-0002", {"name": "x"}, None, None)["error"]
-    assert error["code"] == "TIMEOUT" and error["dispatch"] == "possibly_sent" and "request_id" in error["detail"]
+    assert error["code"] == "TIMEOUT" and error["dispatch"] == "possibly_sent"
+    assert "openportfolio_operations" in error["detail"] and "requestId" in error["detail"]
+    assert "with the same request_id" not in error["detail"]
 
     def refused(request):
         raise httpx2.ConnectError("connect to https://openportfolio.example.test failed", request=request)
@@ -194,6 +270,57 @@ def test_timeouts_and_connection_errors_report_dispatch_state(wired):
     error = run(op.overview, "all", None, None)["error"]
     assert error == {"code": "UNAVAILABLE", "cause": "ConnectError", "dispatch": "unknown"}
     assert "example.test" not in json.dumps(error)
+
+
+def test_write_timeout_hints_match_the_available_status_queries(wired):
+    def timeout(request):
+        raise httpx2.ReadTimeout("synthetic", request=request)
+
+    wired.responder = timeout
+    prepare = run(op.operation_prepare, "account.create", "request-0004", {"name": "x"}, None, None)["error"]
+    assert prepare["code"] == "TIMEOUT" and prepare["dispatch"] == "possibly_sent"
+    assert "openportfolio_operations" in prepare["detail"] and "requestId" in prepare["detail"]
+    assert "with the same request_id" not in prepare["detail"]
+
+    cancel = run(op.operation_cancel, "op_1")["error"]
+    assert cancel["code"] == "TIMEOUT" and cancel["dispatch"] == "possibly_sent"
+    assert "openportfolio_operations" in cancel["detail"] and "operation_id" in cancel["detail"]
+
+    content = base64.b64encode(b"format_marker;external_id\n").decode()
+    preview = run(op.import_preview, "PARQET_HISTORICAL_SYNTHETIC", "acc1", "synthetic.csv",
+                  content, None, None)["error"]
+    assert preview["code"] == "TIMEOUT" and preview["dispatch"] == "possibly_sent"
+    assert "openportfolio_imports" in preview["detail"] and "batches" in preview["detail"]
+    assert "proposal may exist" not in preview["detail"].lower()
+    assert len(wired.requests) == 3  # writes are never retried
+
+
+@pytest.mark.parametrize("status, required, phrase", [
+    ("PENDING", True, "Nothing was booked"),
+    ("SUCCEEDED", False, "already SUCCEEDED"),
+    ("FAILED", False, "already finished"),
+    ("REJECTED", False, "already finished"),
+    ("CANCELLED", False, "already finished"),
+    ("EXPIRED", False, "already finished"),
+    ("EXECUTING", False, "currently executing"),
+    ("OUTCOME_UNKNOWN", False, "outcome is unknown"),
+])
+def test_proposal_replay_approval_reflects_the_actual_operation_status(wired, status, required, phrase):
+    wired.responder = lambda r: httpx2.Response(200, json={
+        "id": "op_1", "status": status, "approvalPath": "/approvals?operation=op_1",
+    })
+    result = run(op.operation_prepare, "activity.create", "request-0005", {"eventType": "DEPOSIT"}, None, None)
+    assert result["ok"] and result["data"]["status"] == status
+    approval = result["approval"]
+    assert approval["required"] is required
+    assert phrase in approval["note"]
+    if required:
+        assert "where" in approval
+    else:
+        assert "where" not in approval
+        assert "Only the owner can approve" not in approval["note"]
+        assert "Nothing was booked" not in approval["note"]
+    assert len(wired.requests) == 1
 
 
 def test_tls_verification_is_always_enabled(wired, monkeypatch, tmp_path):
@@ -243,6 +370,14 @@ def test_cash_tool_aggregates_only_cash_accounts(wired):
     assert [r.url.path for r in wired.requests] == ["/api/v1/accounts", "/api/v1/accounts/c1/balance"]
 
 
+def test_cash_tool_treats_a_null_account_list_from_openportfolio_as_empty(wired):
+    # OpenPortfolio's Go handler serialises a nil slice as {"items": null} when no account exists.
+    wired.responder = lambda r: httpx2.Response(200, json={"items": None})
+    result = run(op.cash, None)
+    assert result == {"ok": True, "data": {"items": [], "truncated": False}}
+    assert [r.url.path for r in wired.requests] == ["/api/v1/accounts"]
+
+
 def test_cash_aggregation_uses_one_shared_response_budget(wired):
     accounts = {"items": [
         {"id": "c1", "accountType": "CASH"},
@@ -279,15 +414,31 @@ def test_cash_aggregation_uses_one_shared_deadline(wired, monkeypatch):
 
 def test_import_preview_sends_multipart_with_write_key(wired):
     wired.responder = lambda r: httpx2.Response(202, json={"id": "batch1", "version": 1, "status": "PREVIEW"})
-    content = base64.b64encode(b"format_marker;external_id\n").decode()
-    result = run(op.import_preview, "PARQET_SYNTHETIC_EXAMPLE_V0", "acc1", "synthetic.csv", content, "cash1", "2026-04-30")
+    content = base64.b64encode(
+        b"format_marker;external_id\nPARQET_SYNTHETIC_EXAMPLE_V0;E1;2026-01-02;2026-01-04;BUY;X;X;ETF;1;10;EUR;;10;0;0;-10;EUR\n"
+    ).decode()
+    result = run(op.import_preview, "PARQET_HISTORICAL_SYNTHETIC", "acc1", "synthetic.csv", content, "cash1", "2026-04-30")
     assert result["ok"] and result["data"]["id"] == "batch1" and "ledger is unchanged" in result["next"]
     (request,) = wired.requests
     assert request.url.path == "/api/v1/imports" and request.headers["authorization"] == "Bearer " + WRITE_TOKEN
     raw = request.content
-    for part in (b'name="sourceType"', b"PARQET_SYNTHETIC_EXAMPLE_V0", b'name="targetAccountId"', b'name="cashAccountId"',
+    for part in (b'name="sourceType"', b"PARQET_HISTORICAL_SYNTHETIC", b'name="targetAccountId"', b'name="cashAccountId"',
                  b'name="cutoverDate"', b'filename="synthetic.csv"', b"format_marker;external_id"):
         assert part in raw
+    assert re.search(rb'name="sourceType"\r?\n\r?\nPARQET_HISTORICAL_SYNTHETIC', raw)
+    assert not re.search(rb'name="sourceType"\r?\n\r?\nPARQET_SYNTHETIC_EXAMPLE_V0', raw)
+    assert b"PARQET_SYNTHETIC_EXAMPLE_V0;E1" in raw  # the CSV format marker is document content, not sourceType
+    doc = server.openportfolio_import_preview.__doc__
+    assert "PARQET_HISTORICAL_SYNTHETIC" in doc
+    assert "PARQET_SYNTHETIC_EXAMPLE_V0" in doc and "format marker" in doc.lower()
+
+
+def test_import_preview_rejects_the_csv_format_marker_as_source_type(wired):
+    content = base64.b64encode(b"format_marker;external_id\n").decode()
+    result = run(op.import_preview, "PARQET_SYNTHETIC_EXAMPLE_V0", "acc1", "synthetic.csv", content, None, None)
+    assert result["ok"] is False and result["error"]["code"] == "ARGUMENT"
+    assert result["error"]["field"] == "source_type"
+    assert wired.requests == []
 
 
 def test_simulation_is_read_only_and_bounded(wired):
@@ -299,9 +450,31 @@ def test_simulation_is_read_only_and_bounded(wired):
     assert run(op.credit_simulation, "trade", huge)["error"]["field"] == "request"
 
 
-def test_operation_kinds_match_the_openportfolio_registry():
-    assert len(set(op.OPERATION_KINDS)) == len(op.OPERATION_KINDS) == 13
-    assert all(kind.count(".") == 1 for kind in op.OPERATION_KINDS)
+def test_credit_simulation_description_matches_the_openportfolio_contract():
+    doc = server.openportfolio_credit_simulation.__doc__
+    for field in (
+        "facilityId", "asOf", "scenarioName", "globalDropPct", "assetClassDrops", "instrumentDrops",
+        "globalLendingReductionPct", "instrumentLendingFactorsPct", "creditDeltaEur", "interestRateDeltaPct",
+        "side", "instrumentId", "grossAmountEur", "feeEur", "fundingSource", "overrideLendingPct",
+    ):
+        assert field in doc
+    for obsolete in ("lendingHaircuts", "rateChange"):
+        assert obsolete not in doc
+    assert not re.search(r"\bcreditDelta\b", doc)
+    assert "decimal string" in doc and "object" in doc
+
+
+def test_operation_kinds_match_the_openportfolio_registry_exactly():
+    assert op.OPERATION_KINDS == (
+        "account.create", "portfolio.create", "portfolio.update", "instrument.create",
+        "credit_facility.create", "credit_facility.assign_collateral", "lending_factor.upsert",
+        "credit_rate.upsert", "activity.create", "activity.revise", "transfer.create", "transfer.revise",
+        "import.commit",
+    )
+    assert op.OPERATION_STATUSES == (
+        "PENDING", "EXECUTING", "SUCCEEDED", "FAILED", "REJECTED", "CANCELLED", "EXPIRED",
+        "OUTCOME_UNKNOWN",
+    )
 
 
 def test_openportfolio_tools_are_oauth_only_scoped_and_hidden_on_lan(apps):
@@ -321,3 +494,57 @@ def test_openportfolio_tools_are_oauth_only_scoped_and_hidden_on_lan(apps):
             assert tool["annotations"]["destructiveHint"] is False
     # Parqet stays a separate connector: CK MCP defines no Parqet tools and no colliding names.
     assert not [n for n in names if n.startswith("parqet")]
+
+
+def _call_tool(client, headers, name, arguments):
+    response = client.post("/mcp", headers=headers, json={
+        "jsonrpc": "2.0", "id": 41, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    })
+    return rpc_response(response)["result"]
+
+
+def test_operator_allowlist_is_enforced_end_to_end_over_mcp_transport(apps, monkeypatch, tmp_path):
+    """F-07: the real ck_owner identity must pass the allowlist, not only a test ContextVar."""
+    lan, public, oauth = apps
+    monkeypatch.setenv("OPENPORTFOLIO_URL", BASE)
+    monkeypatch.setenv("OPENPORTFOLIO_READ_TOKEN_FILE", secret(tmp_path, "read.token", READ_TOKEN))
+    monkeypatch.setenv("OPENPORTFOLIO_WRITE_TOKEN_FILE", secret(tmp_path, "write.token", WRITE_TOKEN))
+    monkeypatch.setenv("OPENPORTFOLIO_OPERATORS", OWNER_A)
+    monkeypatch.delenv("OPENPORTFOLIO_CA_FILE", raising=False)
+    monkeypatch.delenv("OPENPORTFOLIO_TIMEOUT_SECONDS", raising=False)
+    upstream = Upstream()
+    monkeypatch.setattr(op, "_transport", httpx2.MockTransport(upstream))
+    token = tokens(public, scope="mcp:read mcp:write offline_access")["access_token"]
+    _, headers = tools_list(public, token)
+
+    upstream.responder = lambda r: httpx2.Response(200, json={"netEur": "1.00"})
+    result = _call_tool(public, headers, "openportfolio_overview", {})
+    assert result.get("isError") is not True
+    assert json.loads(result["content"][0]["text"]) == {"ok": True, "data": {"netEur": "1.00"}}
+    assert [r.url.path for r in upstream.requests] == ["/api/v1/summary"]
+    assert upstream.requests[0].headers["authorization"] == "Bearer " + READ_TOKEN
+
+    # A second valid OAuth client identity has a different derived ck_owner digest. It must
+    # receive FORBIDDEN while OWNER_A remains allowlisted and never reach the upstream.
+    oauth.store.cache_client(OTHER_CLIENT, dict(META, client_id=OTHER_CLIENT, redirect_uris=[OTHER_REDIRECT]))
+    other_code = authorize(public, client_id=OTHER_CLIENT, redirect_uri=OTHER_REDIRECT)
+    other_token = exchange(public, other_code, client_id=OTHER_CLIENT,
+                           redirect_uri=OTHER_REDIRECT).json()["access_token"]
+    _, other_headers = tools_list(public, other_token)
+    assert hashlib.sha256(json.dumps(["owner", OTHER_CLIENT]).encode()).hexdigest() != OWNER_A
+    upstream.requests.clear()
+    result = _call_tool(public, other_headers, "openportfolio_overview", {})
+    assert result.get("isError") is not True
+    body = json.loads(result["content"][0]["text"])
+    assert body["ok"] is False and body["error"]["code"] == "FORBIDDEN"
+    assert upstream.requests == []
+
+    # Unauthenticated LAN and legacy static tokens stay outside the OAuth-only surface.
+    for client, token in ((lan, None), (public, "test-only-legacy-token")):
+        listed, legacy_headers = tools_list(client, token)
+        assert not ({tool["name"] for tool in listed} & listeners.OPENPORTFOLIO_TOOLS)
+        result = _call_tool(client, legacy_headers, "openportfolio_overview", {})
+        assert result.get("isError") is True
+        assert "authenticated OAuth listener" in result["content"][0]["text"]
+    assert upstream.requests == []

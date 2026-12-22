@@ -129,6 +129,20 @@ Run CLI commands as the container's default user (UID 10001), never as root. Eve
 
 Copying a volume, snapshot or file back by hand bypasses this procedure. The provider may then spend the forgotten amount again. Only a prepaid balance without automatic top-up limits that loss.
 
+### CK MCP OpenPortfolio runtime configuration (prepared, not implemented)
+
+The M6.1a work updates the pinned CK MCP recipe and build-context requirement for `openportfolio_client.py`; the
+image can be built and rolled out dormant. The installed `nas-admin` profile validator does **not yet** allow
+`OPENPORTFOLIO_URL`, `OPENPORTFOLIO_OPERATORS`, `OPENPORTFOLIO_TIMEOUT_SECONDS`, the two fixed OpenPortfolio
+token mounts or the container-local `extra_hosts` mapping. A manual Compose recreation is not a safe shortcut:
+it produces an unmanaged container and blocks the managed update/deploy/configure/rollback checks.
+
+The minimal extension scope (validated env settings, fixed root-owned read-only token sources next to the
+execute token, one URL-matched `<host>:host-gateway` entry, post-cutover identity checks and rollback coverage)
+and the complete safe runbook are documented in
+[openportfolio-integration.md](openportfolio-integration.md#deployment-prepared-not-applied-m62). No runtime
+extension and no deployment were performed in M6.1a; a separately approved plan is required.
+
 A successful `/healthz` response does not prove a working deployment. Also check an authenticated `tools/list`, one call of an existing tool and the LAN and OpenClaw tool lists.
 
 ## OpenClaw Claude subscription

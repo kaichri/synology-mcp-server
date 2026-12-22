@@ -1869,18 +1869,26 @@ async def openportfolio_transactions(activity_id: str | None = None, scope: str 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 async def openportfolio_performance(view: str = "performance", scope: str = "all", as_of: str | None = None,
-                                    from_date: str | None = None, to_date: str | None = None) -> dict:
-    """OAuth. OpenPortfolio analytics. view performance: TWR, XIRR (with numeric status), drawdown and value
-    history between from_date and to_date; allocation: weights by asset class, account and instrument on as_of;
-    costs: fees, taxes and interest in the date range. Computed deterministically by OpenPortfolio."""
+                                    from_date: str | None = None, to_date: str | None = None,
+                                    account_id: str | None = None) -> dict:
+    """OAuth. OpenPortfolio analytics computed deterministically by OpenPortfolio.
+    view performance: TWR, XIRR (with numeric status), drawdown and value history for scope between
+    from_date and to_date; as_of is rejected for this view.
+    view allocation: weights by asset class, account and instrument for scope on as_of; from_date and
+    to_date are rejected for this view.
+    view costs: OpenPortfolio cost summary with total fees, total taxes and net cash delta in EUR; it is
+    global unless account_id is given. Only scope=all and the optional account_id are supported; as_of,
+    from_date and to_date are rejected, and the endpoint has no date-range filtering or separate interest
+    figure."""
     from openportfolio_client import dispatch, performance
-    return await dispatch(performance, view, scope, as_of, from_date, to_date)
+    return await dispatch(performance, view, scope, as_of, from_date, to_date, account_id)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 async def openportfolio_income(scope: str = "all", as_of: str | None = None) -> dict:
-    """OAuth. OpenPortfolio dividends, distributions, interest and staking income (gross, taxes, net) by period
-    and instrument for scope up to as_of."""
+    """OAuth. OpenPortfolio booked dividend income (gross, taxes, net) by year and instrument for scope up to
+    as_of. Staking rewards are imported as DIVIDEND events and are included; separate INTEREST ledger events
+    are not part of this endpoint."""
     from openportfolio_client import dispatch, income
     return await dispatch(income, scope, as_of)
 
@@ -1916,9 +1924,16 @@ async def openportfolio_collateral(view: str = "collateral", as_of: str | None =
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 async def openportfolio_credit_simulation(kind: str, request: dict) -> dict:
-    """OAuth. Read-only OpenPortfolio credit simulation, nothing is stored or booked. kind stress: request with
-    globalDropPct, assetClassDrops, instrumentDrops, lendingHaircuts, creditDelta or rateChange (decimal
-    strings); kind trade: buy or sell simulation with fees and funding source. Results are hypothetical."""
+    """OAuth. Read-only OpenPortfolio credit simulation; nothing is stored or booked. Results are hypothetical.
+    kind stress: request object with optional facilityId, asOf (YYYY-MM-DD), scenarioName, globalDropPct
+    (decimal string, 0-70), assetClassDrops (object: asset class EQUITY/ETF/ETC/BOND -> decimal string),
+    instrumentDrops (object: instrument id -> decimal string), globalLendingReductionPct (decimal string,
+    0-100), instrumentLendingFactorsPct (object: instrument id -> decimal string, 0-100), creditDeltaEur
+    (decimal string; positive = draw, negative = repay) and interestRateDeltaPct (decimal string, e.g.
+    "+1.50" or "-0.50").
+    kind trade: request object with optional facilityId, asOf, feeEur (decimal string), fundingSource
+    (CREDIT default or CASH) and overrideLendingPct (decimal string); required side (BUY or SELL),
+    instrumentId and grossAmountEur (decimal string). Unknown fields are rejected by OpenPortfolio."""
     from openportfolio_client import dispatch, credit_simulation
     return await dispatch(credit_simulation, kind, request)
 
@@ -1927,7 +1942,8 @@ async def openportfolio_credit_simulation(kind: str, request: dict) -> dict:
 async def openportfolio_imports(view: str = "batches", batch_id: str | None = None) -> dict:
     """OAuth. OpenPortfolio import and sync state. view batches: recent import batches; batch (batch_id): items
     with duplicate/conflict findings and version; migration_plan: Parqet cutover plan; sync_status: Coinbase
-    sync runs, checkpoints, reconciliation and open sync conflicts."""
+    sync status with latest run, recent runs, lastCursor, reconciliation, pending transfers and open
+    sync conflicts."""
     from openportfolio_client import dispatch, imports
     return await dispatch(imports, view, batch_id)
 
@@ -1937,7 +1953,9 @@ async def openportfolio_operations(operation_id: str | None = None, status: str 
                                    limit: int = 20, offset: int = 0) -> dict:
     """OAuth. Status of write proposals made through this connector: one operation_id (payload, approval state,
     result, audit trail) or a page filtered by status (PENDING, SUCCEEDED, FAILED, REJECTED, CANCELLED,
-    EXPIRED, OUTCOME_UNKNOWN, EXECUTING). Use it after openportfolio_operation_prepare instead of re-proposing."""
+    EXPIRED, OUTCOME_UNKNOWN, EXECUTING). Requires the write key; without OPENPORTFOLIO_WRITE_TOKEN_FILE it
+    returns WRITE_NOT_CONFIGURED. Each listed operation includes its requestId, but there is no request_id
+    filter; list and match requestId (or use operation_id) to verify a timed-out proposal."""
     from openportfolio_client import dispatch, operations
     return await dispatch(operations, operation_id, status, limit, offset)
 
@@ -1952,15 +1970,19 @@ async def openportfolio_operation_prepare(kind: str, request_id: str, body: dict
     reason plus optional replacement = correction, without = reversal), transfer.create, transfer.revise
     (target_id = transfer group), import.commit (target_id = batch id, body expectedVersion, resolutions).
     body is the OpenPortfolio REST input (decimal strings, YYYY-MM-DD); unknown fields are rejected. Use a
-    fresh request_id per intended write and reuse it only to repeat the same proposal. Never claim a booking
-    succeeded before openportfolio_operations shows SUCCEEDED."""
+    fresh request_id per intended write; reusing request_id with an identical body returns the existing
+    operation and its actual status. The approval block reflects that status: only PENDING requires owner
+    approval; SUCCEEDED, FAILED, REJECTED, CANCELLED and EXPIRED are final and must not be approved again;
+    EXECUTING and OUTCOME_UNKNOWN need status review. Never claim a booking succeeded before
+    openportfolio_operations shows SUCCEEDED."""
     from openportfolio_client import dispatch, operation_prepare
     return await dispatch(operation_prepare, kind, request_id, body, target_id, expected_version)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
 async def openportfolio_operation_cancel(operation_id: str) -> dict:
-    """OAuth write. Withdraws one of this connector's OpenPortfolio proposals while it is still PENDING."""
+    """OAuth write. Withdraws one of this connector's OpenPortfolio proposals while it is still PENDING. Check
+    openportfolio_operations with the operation_id to verify the resulting status."""
     from openportfolio_client import dispatch, operation_cancel
     return await dispatch(operation_cancel, operation_id)
 
@@ -1968,8 +1990,9 @@ async def openportfolio_operation_cancel(operation_id: str) -> dict:
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
 async def openportfolio_import_preview(source_type: str, target_account_id: str, filename: str, content_base64: str,
                                        cash_account_id: str | None = None, cutover_date: str | None = None) -> dict:
-    """OAuth write. Uploads one statement (FLATEX_PDF or PARQET_SYNTHETIC_EXAMPLE_V0 CSV, base64, max 10 MiB)
-    for an OpenPortfolio import PREVIEW with duplicate and conflict detection. The ledger stays unchanged;
+    """OAuth write. Uploads one statement as base64 (max 10 MiB) for an OpenPortfolio import PREVIEW with
+    duplicate and conflict detection. source_type: FLATEX_PDF, or PARQET_HISTORICAL_SYNTHETIC for a CSV whose
+    first data row carries the format marker PARQET_SYNTHETIC_EXAMPLE_V0. The ledger stays unchanged;
     committing needs openportfolio_operation_prepare kind import.commit and owner approval. Only use
     documents the user explicitly provided for this purpose."""
     from openportfolio_client import dispatch, import_preview

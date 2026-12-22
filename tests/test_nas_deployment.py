@@ -140,7 +140,7 @@ def test_no_user_launcher_or_path(system, filename):
 @pytest.mark.parametrize("service", ["ck-mcp", "worker-mcp"])
 def test_only_regular_sources_and_pinned_recipe(system, service):
     files = (["server.py", "requirements.txt", "search_usage.py", "search_providers.py",
-              "search_router.py", "search_merge.py"] if service == "ck-mcp"
+              "search_router.py", "search_merge.py", "openportfolio_client.py"] if service == "ck-mcp"
              else ["cmd/worker-mcp/main.go", "go.mod", "go.sum"])
     payload = {"revision": "a" * 40, "files": {name: "eA==" for name in files}}
     data = ops.context(service, payload)

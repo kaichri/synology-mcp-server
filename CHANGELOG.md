@@ -12,7 +12,21 @@ Keep a Changelog and the project uses semantic versioning for public releases.
   credit, collateral, read-only credit simulation, import/sync status, operation status; proposals,
   cancellation and import previews). Writes are proposals that the OpenPortfolio owner approves in the
   OpenPortfolio UI. Operator allowlist, separate read/write keys, HTTPS with verification, no redirects or
-  retries, bounded responses. Not deployed; awaiting independent review.
+  retries, bounded responses. M6.1 review findings F-01 to F-09 are remediated locally in M6.1a. Not
+  deployed; awaiting independent re-review and a separately approved deployment.
+
+### Fixed
+
+- M6.1a OpenPortfolio remediation: include `openportfolio_client.py` in the production image and NAS
+  build context (F-01); use `PARQET_HISTORICAL_SYNTHETIC` as the Parqet import `sourceType` while keeping
+  `PARQET_SYNTHETIC_EXAMPLE_V0` as the CSV format marker (F-02); map `openportfolio_performance` costs to the
+  actual `accountId`-only endpoint and reject unsupported view parameters (F-03); document and contract-test
+  the real stress/trade fields (F-04); fail closed with `CONFIG` for malformed URLs/CA bundles and `SECRET_MODE`
+  for unreadable token files (F-05); make timeout hints and the replay `approval` block status-aware (F-06);
+  add two-client OAuth allowlist, exact operation-kind, reference-server and production-image smoke tests
+  (F-07); document the `nas-admin` deployment gap, minimal extension and runbook (F-08); correct token-mode,
+  costs, income, sync-status, operations, import and stress/trade documentation (F-09); treat a null account
+  list from a fresh OpenPortfolio as empty in `openportfolio_cash`. No production deployment.
 
 ## [0.5.0] - 2026-12-22
 
