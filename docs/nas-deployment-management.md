@@ -36,11 +36,11 @@ The placeholders in the commands denote package hash, service, path, action and 
 
 | Action | Target and limits |
 | --- | --- |
-| `build` | Full Git commit ID, otherwise HEAD. For OpenClaw, SHA-256 digest from the official GHCR repository. Prepares an image and records its ID. |
+| `build` | Full Git commit ID, otherwise HEAD; for a pinned recipe such as OpenPortfolio, the configured `RECIPE_REVISIONS` commit is required and used when no target is given. For OpenClaw, SHA-256 digest from the official GHCR repository. Prepares an image and records its ID. |
 | `promote` | Last prepared image of this service. Compare the old and new image IDs before approval. |
 | `deploy` | Same target specification as build. Includes image preparation, cold backup and cutover. |
 | `start`, `stop`, `restart` | Only the registered container ID. Start and restart wait for health. |
-| `save-profile`, `configure` | Local JSON file with bounded Compose service fields or SHA-256 of a saved profile. Saving alone does not change containers. Applying creates a replacement container after backup with the same mounts and network attachments. |
+| `save-profile`, `configure` | Local JSON file with bounded Compose service fields or SHA-256 of a saved profile. Saving alone does not change containers. Applying creates a replacement container after backup with the same mounts and network attachments. For `ck-mcp`, an OpenPortfolio profile is complete: omitted inherited `OPENPORTFOLIO_*` variables and the fixed write mount are removed when the effective profile has no write key (SC-02). |
 | `reconnect` | Reconnects CK or Worker to the shared network recorded during setup, provided name and ID match. |
 | `backup` | New backup under the operation ID with verification and checksums. |
 | `restore` | Backup ID from `backups`. Reconstructs data in isolation in a new private directory and records ownership and mode information separately. Switching production data is an independent administrative decision. |
@@ -53,6 +53,8 @@ The placeholders in the commands denote package hash, service, path, action and 
 `nas check`/`nas install` form the installer for new installations and refuse an existing installation. Use `nas update` for recipe or management changes. Before any change it verifies known hashes of installed management files, recipes and launchers, the state of all three services, and an empty pending operation list. As with the installer, the new package file is first transferred without privileges to `/tmp`, checked against its hash under a one-time interactive `sudo` and executed. New files are atomically replaced, the installation's integrity list is updated and read/write self-tests are repeated. No new SSH users, keys, listeners, proxy rules or permanent sudo rules are created. The previous management installation is saved in `admin-update-*` under the private state directory; the update restores it automatically on error. After a hard interruption, check actual state through emergency access and restore the backup manually; there is no automatic restart.
 
 Installed management files and recipes appear in `nas status` under `artifacts` as SHA-256 values; the integrity check binds them to the acceptance baseline. `nas plan` warns when these values are missing or differ from the local files and recipes. `nas apply build`, `deploy`, `promote` and `rollback` refuse all changes beforehand. After an update, all plans must be recreated because status has changed. Recipe binding separates current build recipes from archived v0.0.5 recipes used exclusively by `nas qualify`.
+
+For pinned OpenPortfolio recipes, `source()` resolves the supplied commit (or the pinned `RECIPE_REVISIONS` entry for an implicit target) and refuses any commit other than the qualified revision. `HEAD` is therefore never a silent fallback for a moved OpenPortfolio checkout; `nas qualify` continues to use `ARCHIVED_RECIPES` for its historical release archive checks.
 
 Example CK profile:
 
@@ -129,19 +131,24 @@ Run CLI commands as the container's default user (UID 10001), never as root. Eve
 
 Copying a volume, snapshot or file back by hand bypasses this procedure. The provider may then spend the forgotten amount again. Only a prepaid balance without automatic top-up limits that loss.
 
-### CK MCP OpenPortfolio runtime configuration (prepared, not implemented)
+### CK MCP OpenPortfolio runtime configuration (implemented and locally qualified, not applied)
 
-The M6.1a work updates the pinned CK MCP recipe and build-context requirement for `openportfolio_client.py`; the
-image can be built and rolled out dormant. The installed `nas-admin` profile validator does **not yet** allow
-`OPENPORTFOLIO_URL`, `OPENPORTFOLIO_OPERATORS`, `OPENPORTFOLIO_TIMEOUT_SECONDS`, the two fixed OpenPortfolio
-token mounts or the container-local `extra_hosts` mapping. A manual Compose recreation is not a safe shortcut:
-it produces an unmanaged container and blocks the managed update/deploy/configure/rollback checks.
+`nas-admin` now validates the bounded OpenPortfolio runtime profile for `ck-mcp` (M6.3c): `OPENPORTFOLIO_URL`,
+`OPENPORTFOLIO_OPERATORS`, `OPENPORTFOLIO_TIMEOUT_SECONDS`, the fixed read-only token sources next to the execute
+token, and one URL-matched `<host>:host-gateway` `extra_hosts` entry. Incomplete/conflicting overlays and
+`OPENPORTFOLIO_CA_FILE` fail closed. A manual Compose recreation is not a safe shortcut: it produces an unmanaged
+container and blocks managed update/deploy/configure/rollback checks.
 
-The minimal extension scope (validated env settings, fixed root-owned read-only token sources next to the
-execute token, one URL-matched `<host>:host-gateway` entry, post-cutover identity checks and rollback coverage)
-and the complete safe runbook are documented in
-[openportfolio-integration.md](openportfolio-integration.md#deployment-prepared-not-applied-m62). No runtime
-extension and no deployment were performed in M6.1a; a separately approved plan is required.
+M6.4d tightens two boundaries (SC-01/SC-02): build/deploy uses only the qualified OpenPortfolio revision, and an
+OpenPortfolio profile is complete, so switching from a proposal-only to a read-only profile removes inherited
+`OPENPORTFOLIO_*` values and the fixed write token mount. Source token files are never deleted and keys are not
+revoked by `nas-admin`; revoke the write key separately in OpenPortfolio (`"revoked": true` or removal from
+`openportfolio-api-clients.json`) and verify `status` shows `configured: false` and `mounted: false`. A rollback can
+restore a predecessor with the old write mount, so revocation in OpenPortfolio remains authoritative.
+
+The complete deployment runbook and staged approval requirements are documented in
+[openportfolio-integration.md](openportfolio-integration.md). No runtime extension or deployment was performed on the
+productive NAS; a separately approved plan is required.
 
 A successful `/healthz` response does not prove a working deployment. Also check an authenticated `tools/list`, one call of an existing tool and the LAN and OpenClaw tool lists.
 

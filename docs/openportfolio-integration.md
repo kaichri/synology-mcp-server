@@ -1,8 +1,9 @@
 # OpenPortfolio integration (optional)
 
 Status: M6.3c NAS-Admin integration and deployment preparation are implemented and locally tested on 2026-12-22.
-**Not deployed.** No productive NAS, image, key or OpenPortfolio change was made. Independent security sign-off
-(M6.4) and an explicit deployment approval (M6.5) remain required.
+M6.4d closes the M6.4c findings SC-07, SC-01 and SC-02 locally and requalifies the CK MCP production image.
+**Not deployed.** No productive NAS, key or OpenPortfolio change was made. Independent final confirmation of
+M6.4d and an explicit deployment approval (M6.5) remain required.
 
 CK MCP connects AI clients to a private [OpenPortfolio](https://github.com/kaichri/open-portfolio) instance,
 similar to how the separate Parqet connector works for Parqet. CK MCP is a technical **API client of the
@@ -205,13 +206,41 @@ archive stay unchanged.
      fix versions (`private/reports/m6.3b-local-qualification/m63b-20261222140631/extra/trivy-ckmcp.json`). Risk-based
      assessment of these OS findings belongs to M6.4; do not filter or dismiss them blanketly.
 
+### M6.4d security corrections (SC-07, SC-01, SC-02)
+
+- **SC-07 – MCP session ownership:** `ExternalAuthorization` derives the SDK session principal from the verified
+  OAuth identity (`ck_owner`) or the explicit legacy token and stores it in `scope["user"]`; it never places the real
+  token in that object. `OpenClawSearchAuthorization` binds search-token sessions to a separate principal so they
+  cannot cross into the unauthenticated LAN `/mcp` session space. A known session ID alone, a foreign OAuth/legacy
+  credential, and cross-path reuse are refused (`404`, or `401` without authentication) without echoing the session ID.
+  Owner refresh, parallel requests and the existing OAuth, scope, operator and 15-tool OpenPortfolio surface remain
+  functional. Regression tests: `tests/test_session_binding.py`.
+- **SC-01 – qualified recipe revision:** `local_cli.source()` rejects any resolved commit that differs from
+  `RECIPE_REVISIONS["openportfolio"]` when using the current `RECIPES`; `build`/`deploy` without `--target` use the
+  pinned revision instead of `HEAD`. Explicit older targets and a moved `HEAD` are refused. `nas qualify` keeps using
+  `ARCHIVED_RECIPES` and remains separate. Regression tests: `tests/test_nas_openportfolio_sc01.py`.
+- **SC-02 – complete OpenPortfolio profile:** an overlay containing any `OPENPORTFOLIO_*` variable replaces the full
+  effective OpenPortfolio environment; omitted inherited variables are removed. When the effective environment has no
+  write key, the fixed `/run/secrets/openportfolio_write_token` bind is removed from the planned container, and
+  `switch()` allows only that removal (foreign mounts/configuration are preserved and all planned/actual mounts are
+  checked). The read-only profile therefore reports `configured: false` and `mounted: false`; the host token file is
+  never deleted and the key is not revoked. A later rollback can restore a predecessor that still carries the write
+  mount, so key revocation in OpenPortfolio remains the authoritative step. Regression tests:
+  `tests/test_nas_openportfolio_sc02.py`.
+- **Local requalification:** full offline CK MCP suite (`tests/test_session_binding.py` plus OAuth/scope/operator,
+  OpenPortfolio, transport and NAS-Admin tests) and the rebuilt CK MCP production image were qualified locally. The
+  image is built from `197ea5469baa242a1b036e9ec67666fbc8278b06` (`sha256:b01409e49db711e48d5f06bbd3ac6c0ffeb2870504ffb866fad55c217b67df29`,
+  298,549,032 B, Python 3.14.11, UID/GID `10001`), with 0 Gitleaks findings in the new commits/build context and
+  211 unfixed Debian 13.8 OS findings (0 fixable, 0 Python package findings, 0 secrets) in Trivy 0.77.0.
+
 ### Staged deployment runbook (M6.5, only after M6.4 sign-off and operator approval)
 
 1. **Update `nas-admin` generation first:** Run `nas update --check`; confirm `old_matches_installed=true`, approve
    and apply once via `nas update --approved <digest>`.
 2. **Stufe A – OpenPortfolio update:** Take and verify a pre-update OpenPortfolio backup (and confirm an encrypted
    Off-NAS backup with tested offline restore before real financial data). Build and promote OpenPortfolio from
-   `bbb002f40e9780df597301b320f4f781dc0469d3` via `nas-admin`; verify `/data` and `/backups` preservation,
+   `bbb002f40e9780df597301b320f4f781dc0469d3` via `nas-admin`; `nas-admin` now requires this qualified revision and
+   rejects older targets or a moved `HEAD`. Verify `/data` and `/backups` preservation,
    `OPENPORTFOLIO_TRUSTED_PROXIES` single-host proxy IP, reverse-proxy timeout ≥ 65 s on `/api/v1/operations/*/approve`
    and `/api/v1/imports*`, `/healthz` 200, login, and backup/restore compatibility. Do not import real financial data.
 3. **Stufe B – CK MCP read-only integration (no write key):** Create only the read token (`portfolio:read`) on
@@ -219,6 +248,10 @@ archive stay unchanged.
    `10001:10001`, mode `0600` (regular file, 1 hardlink). Build and promote CK MCP, then apply a read-only
    `nas plan configure ck-mcp --target <profile.json>` containing `OPENPORTFOLIO_URL`, `OPENPORTFOLIO_OPERATORS`,
    `OPENPORTFOLIO_READ_TOKEN_FILE` and `extra_hosts: ["<host>:host-gateway"]` (no `OPENPORTFOLIO_WRITE_TOKEN_FILE`).
+   The read-only profile is complete and removes any inherited OpenPortfolio write variable and fixed write mount;
+   if a write key was ever configured, revoke it separately in OpenPortfolio (`"revoked": true` or remove its entry
+   in `openportfolio-api-clients.json`, effective within 5 s without restart) and confirm `status` shows
+   `openportfolio_write_token.configured=false` and `.mounted=false`.
    Verify `nas status`/`diagnose` (managed, `mounts_match`, OAuth probe `[401, 200, 200]`, no token leakage), verify
    from inside the CK MCP container without token: `GET https://<host>/healthz` → `200` and
    `GET https://<host>/api/v1/summary` → `401`, then verify an allowlisted read tool succeeds and a non-allowlisted
@@ -237,8 +270,9 @@ archive stay unchanged.
      effective within 5 s without restart). A CK MCP rollback does **not** revoke an OpenPortfolio key.
 6. **Rollback:**
    - **CK MCP:** `nas plan rollback ck-mcp` (after fresh approval) restores the immediate predecessor (removing the
-     latest configure layer: OpenPortfolio env vars, mounts and `extra_hosts`), preserving `/data`, OAuth grants and
-     other services. Revoke OpenPortfolio API keys separately.
+      latest configure layer: OpenPortfolio env vars, mounts and `extra_hosts`), preserving `/data`, OAuth grants and
+      other services. A predecessor from an earlier proposal-only profile may restore its write mount; local removal
+      never deletes the token source or revokes the key. Revoke OpenPortfolio API keys separately in OpenPortfolio.
    - **OpenPortfolio:** Migration `0010` is additive and forward-only; never blindly start an older image against a
      migrated database. For schema rollback, stop OpenPortfolio, verify and offline-restore the pre-update backup
      bundle (using the newer image for verify/dry-run/restore), and only then start the previous image.
@@ -271,6 +305,13 @@ blindly.
 
 ## Tests
 
+- `tests/test_session_binding.py`: SC-07 session isolation for OAuth, legacy and OpenClaw search paths, session-ID-alone
+  refusal, owner refresh, parallel authenticated sessions and tool-role visibility.
+- `tests/test_nas_openportfolio_sc01.py`: SC-01 explicit and implicit qualified-revision checks, older targets and moved
+  `HEAD` refusal, and invariant archived-recipe handling.
+- `tests/test_nas_openportfolio_sc02.py`: SC-02 first read-only deployment, proposal-only-to-read-only cleanup,
+  read-only-to-proposal-only approval, contradictory/orphaned configuration, foreign mount preservation, candidate
+  drift rejection and rollback.
 - `tests/test_openportfolio.py` (offline): configuration and CA/URL refusals before any request, key
   separation, allowlist over the real MCP transport with two OAuth clients, LAN/legacy hiding and refusal, scopes,
   TLS verification, redirects, timeouts and per-tool hints, replay approval states, size limits, token echo,
