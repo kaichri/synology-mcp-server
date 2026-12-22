@@ -61,6 +61,7 @@ ADDABLE_BINDS = {"ck-mcp": {
     OPENPORTFOLIO_READ_TARGET,
     OPENPORTFOLIO_WRITE_TARGET,
 }}
+REMOVABLE_BINDS = {"ck-mcp": {OPENPORTFOLIO_WRITE_TARGET}}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SOURCE = {
     "ck-mcp": re.compile(r"(?:[a-z][a-z0-9_]*\.py|requirements\.txt)"),
@@ -1174,12 +1175,15 @@ def switch(service, image, old, release, checkpoint, home_migration=None, backup
     before = {m["Destination"]: m for m in running["Mounts"]}
     planned = {m["Destination"]: m for m in old["Mounts"]}
     added = set(planned) - set(before)
+    removed = set(before) - set(planned)
     def allowed(destination, mount):
         if service == "openclaw" and destination == CLAW_HOME:
             return valid_home_mount(mount, home_path())
         return (destination in ADDABLE_BINDS.get(service, set()) and mount["Type"] == "bind" and not mount["RW"])
 
-    require(all(planned.get(d) == m for d, m in before.items()) and all(allowed(d, planned[d]) for d in added),
+    require(removed <= REMOVABLE_BINDS.get(service, set()) and
+            all(planned.get(d) == m for d, m in before.items() if d not in removed) and
+            all(allowed(d, planned[d]) for d in added),
             "unexpected mount change")
     expected_mounts = mount_identity(old)
     if home_migration is not None:
@@ -1219,6 +1223,7 @@ def switch(service, image, old, release, checkpoint, home_migration=None, backup
     after = release.runtime(profile)
     extra = [m for m in after["mounts"] if m["Destination"] in added]
     after["mounts"] = [m for m in after["mounts"] if m["Destination"] not in added]
+    bindings["mounts"] = [m for m in bindings["mounts"] if m["Destination"] not in removed]
     require(after == bindings and len(extra) == len(added) and
             all(allowed(m["Destination"], m) and m["Source"] == planned[m["Destination"]]["Source"]
                 for m in extra), "runtime bindings changed")

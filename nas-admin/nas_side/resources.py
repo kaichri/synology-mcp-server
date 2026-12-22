@@ -428,6 +428,33 @@ def openportfolio_token_mounts(service, item):
     return added
 
 
+def openportfolio_write_unmount(service, item):
+    """Remove the fixed write-token bind when the effective environment has no write key."""
+    if (service != "ck-mcp" or environment(item).get(OPENPORTFOLIO_WRITE_ENV) == OPENPORTFOLIO_WRITE_TARGET):
+        return False
+    target = OPENPORTFOLIO_WRITE_TARGET
+    removed = False
+    mounts = item.get("Mounts") or []
+    kept = [m for m in mounts if m.get("Destination") != target]
+    if len(kept) != len(mounts):
+        item["Mounts"] = kept
+        removed = True
+    host = item["HostConfig"]
+    host_mounts = host.get("Mounts")
+    if host_mounts is not None:
+        kept = [m for m in host_mounts if m.get("Target") != target]
+        if len(kept) != len(host_mounts):
+            host["Mounts"] = kept
+            removed = True
+    binds = host.get("Binds")
+    if binds is not None:
+        kept = [b for b in binds if not (isinstance(b, str) and target in b.split(":"))]
+        if len(kept) != len(binds):
+            host["Binds"] = kept
+            removed = True
+    return removed
+
+
 def _validate_ck_search_setting(key, value):
     """Validate bounded v0.5.0 multi-provider search settings (Architecture §11)."""
     def bad():
@@ -1116,9 +1143,12 @@ def overlay(service, item, changes):
     if scoped_profile(service, changes):
         return
     env = environment(item)
-    env.update({key: str(value) for key, value in changes.get("environment", {}).items()})
     if service == "ck-mcp":
         ops.require("OPENPORTFOLIO_CA_FILE" not in env, "OPENPORTFOLIO_CA_FILE not permitted")
+        if any(key.startswith("OPENPORTFOLIO_") for key in changes.get("environment", {})):
+            # An OpenPortfolio profile is complete: omitted values are removed, not inherited.
+            env = {key: value for key, value in env.items() if not key.startswith("OPENPORTFOLIO_")}
+    env.update({key: str(value) for key, value in changes.get("environment", {}).items()})
     for unit in ("OUTPUT_TOKENS", "TIMEOUT_MS"):
         default = int(env.get("WORKER_DEFAULT_" + unit, "0"))
         maximum = int(env.get("WORKER_MAX_" + unit, str(default)))

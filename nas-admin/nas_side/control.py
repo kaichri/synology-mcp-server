@@ -295,6 +295,7 @@ def run(action, raw):
             elif not scoped:
                 added = resources.precheck_mount(service, current)
                 added_deepseek = resources.deepseek_key_mount(service, current)
+                resources.openportfolio_write_unmount(service, current)
                 added_openportfolio = resources.openportfolio_token_mounts(service, current)
         if action == "promote":
             ops.require(service in status["builds"], "no prepared image")
