@@ -102,6 +102,8 @@ def source(settings, service, revision, recipes=RECIPES):
     repo = repository(settings, service)
     ops.require(revision == "HEAD" or re.fullmatch("[0-9a-f]{40}", revision), "use a commit ID")
     commit = git(repo, "rev-parse", "--verify", revision + "^{commit}").decode().strip()
+    pinned = RECIPE_REVISIONS.get(service) if recipes is RECIPES else None
+    ops.require(pinned is None or commit == pinned, "source is not the qualified recipe revision")
     ops.require(ops.digest(git(repo, "show", commit + ":Dockerfile")) == recipes[service],
                 "Dockerfile changed, review before upgrading the installed recipe")
     files = {}
@@ -356,7 +358,8 @@ def main():
             payload = args.target
         else:
             ops.require(args.service in RECIPES, "no approved build profile")
-            payload = source(settings, args.service, args.target or "HEAD")
+            payload = source(settings, args.service,
+                             args.target or RECIPE_REVISIONS.get(args.service, "HEAD"))
     elif args.action in ("configure", "save-profile"):
         ops.require(args.target, "provide a Compose service overlay JSON file")
         if re.fullmatch("[0-9a-f]{64}", args.target):
