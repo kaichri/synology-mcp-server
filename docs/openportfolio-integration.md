@@ -309,7 +309,7 @@ archive stay unchanged.
       other services. A predecessor from an earlier proposal-only profile may restore its write mount; local removal
       never deletes the token source or revokes the key. Revoke OpenPortfolio API keys separately in OpenPortfolio.
    - **OpenPortfolio:** Migration `0010` is additive and forward-only; never blindly start an older image against a
-     migrated database. For schema rollback, stop OpenPortfolio, verify and offline-restore the pre-update backup
+     migrated database. `nas-admin` refuses a plain rollback without proof of a compatible schema. For schema rollback, stop OpenPortfolio, verify and offline-restore the pre-update backup
      bundle (using the newer image for verify/dry-run/restore), and only then start the previous image.
 
 ## Tools

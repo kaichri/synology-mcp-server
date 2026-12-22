@@ -11,15 +11,17 @@ Keep a Changelog and the project uses semantic versioning for public releases.
   services, with the rollback strategy as part of the plan. No password prompt; the sudo rules are unchanged.
 - Automatic return to the predecessor after a failed cutover. It is limited to unchanged SQLite schemas; an
   incompatible migration is held with its verified backup, and `rollback --target <backup>` restores both.
-- `api-client-create`, `-rotate`, `-revoke` and `-accept` for the CK MCP read key of OpenPortfolio, and a release
+- `api-client-create`, `-rotate` and `-revoke` for the CK MCP read key of OpenPortfolio, and a release
   profile that moves the API client registry to a directory mount. No restart or state re-pin.
+- `accept <service>` reviews and pins an intended external change with one approval.
 
 ### Changed
 
 - Plan digests bind the relevant state of the affected services and expire after four hours. Healthchecks and
   unrelated services no longer make a plan stale. Real drift is reported by service and property.
 - Failed builds are repeated with identical input and no longer leave a pending operation.
-- A plain `rollback` is refused if a recorded migration made the data unreadable for the predecessor.
+- A plain `rollback` requires proof that the predecessor can read the current data: the same image, or a compatible
+  schema recorded at its cutover. Older predecessors without this record need a new release or a verified backup.
 
 ### Fixed
 

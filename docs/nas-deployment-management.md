@@ -46,10 +46,10 @@ The placeholders in the commands denote package hash, service, path, action and 
 | `reconnect` | Reconnects CK or Worker to the shared network recorded during setup, provided name and ID match. |
 | `backup` | New backup under the operation ID with verification and checksums. |
 | `restore` | Backup ID from `backups`. Reconstructs data in isolation in a new private directory and records ownership and mode information separately. Switching production data is an independent administrative decision. |
-| `rollback` | Restarts the previous container of this service. Requires a predecessor retained by the management system itself. Subsequent data and revocations remain effective. Refused if the predecessor cannot read the current database schema; then `--target <Backup-ID>` restores the verified `/data` backup of that cutover together with the predecessor. The replaced data stays beside the volume as `nas-retired-*`. |
+| `rollback` | Restarts the previous container of this service. Requires a predecessor retained by the management system itself. Subsequent data and revocations remain effective. Allowed only with proof that the predecessor can read the current data: the same image, or the database schemas recorded at its cutover are still compatible. Unknown, unreadable or changed data is refused; then `--target <Backup-ID>` restores the verified `/data` backup of that cutover together with the predecessor. The replaced data stays beside the volume as `nas-retired-*`. |
 | `api-client-create`, `api-client-rotate` | OpenPortfolio only, `--target ck-mcp-read [--days 90]`. Issues the fixed read key for CK MCP without a restart. The token is written only to its protected file. |
-| `api-client-revoke` | OpenPortfolio only, `--target ck-mcp-read`. Refuses every key of this client within five seconds after the registry is written. Works during a deployment, with drift and with a pending operation. |
-| `api-client-accept` | OpenPortfolio only. Accepts a registry that was changed outside NAS administration, after reviewing the clients shown in the plan. |
+| `api-client-revoke` | OpenPortfolio only, `--target ck-mcp-read`. Refuses every key of this client within five seconds after the registry is written. Works during a deployment, with drift and with a pending operation. The approval covers exactly the key IDs shown in the plan. It can be repeated after an interruption, but is refused as soon as the client has other keys. |
+| `accept` | Accepts an intended external change of this service (container, mounts, network or API registry) after reviewing the drift shown in the plan. The fixed security recipe still applies. No restart, no manual state edit. |
 | `recover` | After an interrupted action, starts and checks still-registered containers in the affected group. If a replacement has already been deployed, the rollback path requiring approval is `rollback`. |
 | `repair-permissions` | Sets private profile and verified archive directories to 0700 and their root-owned regular files to 0600. |
 | `enroll` | Full container ID from `discover`. Enrollment checks service identity, isolation, scope and network/IPAM profile. The plan binds the discovered candidate's network identity; missing, changed or unsupported candidates are refused before a plan is created. |
@@ -100,7 +100,7 @@ Each service appears at most once, in the order of execution. `revision` builds 
 3. **Per service:** compare with the expected state, verified cold backup, compare again, one cutover for image and configuration, healthcheck, acceptance.
 4. **Report** with status, old and new images, backup IDs, duration and, on failure, the reason. It stays available as `release` in `nas status`; `pending.step` shows the progress of a running release.
 
-The executor advances its expected state only for transitions it made and verified itself. Any other change stops the release and names service and property. If the connection is lost, the release continues on the NAS and the client only reads the status.
+The executor advances its expected state only for transitions it made and verified itself. The expected state comes from the approved plan, never from a later observation. Any other change stops the release before the next cutover and names service, property and the way out: undo it, or review it with `nas plan accept <service>`. If nothing was replaced and every service runs, no operation stays pending. If the connection is lost, the release continues on the NAS and the client only reads the status.
 
 The plan states the rollback strategy of every service before the approval:
 
@@ -112,13 +112,15 @@ The plan states the rollback strategy of every service before the approval:
 
 A candidate that never started always returns. A held service stays stopped with its data untouched, and its verified backup ID is already part of the approved plan. Repair it with a new release, or return with `nas plan rollback <service> --target <backup>`. OpenClaw stores its data in bind mounts; its backup can only be restored to an isolated directory, and the plain `rollback` remains an explicit operator decision. Services completed earlier in the same release keep their new version.
 
+A plain `rollback` needs the same proof later on. The record is written before every cutover, so an interrupted migration is covered. Predecessors retained by helpers without this record, such as an OpenPortfolio image from before migration 0010, cannot be started by a plain `rollback` unless they use the same image. Use a new release, or a verified backup of that cutover.
+
 Limits: the schema check cannot see a changed meaning of data inside an unchanged schema. Data written between the backup and the cutover is not part of the backup; a rollback with backup keeps it only in `nas-retired-*`. A candidate that never becomes healthy is detected after about two minutes.
 
 ## OpenPortfolio API clients
 
 Docker binds the inode of a single file. After an atomic replacement the container would keep the old registry, and the changed inode would count as mount drift. The release profile `{"api_clients_directory": true}` therefore moves the registry once from `<name>.json` to the fixed sibling directory `<name>/clients.json`, mounted read-only. All clients, scopes, expiry dates and revocations are copied unchanged. The container is accepted only if it sees exactly this content. If the move fails, the file layout with all clients stays in use. After success the old file is emptied on its inode, so an old container cannot revive a key. A later `rollback` first hands the current registry to the predecessor.
 
-`nas status` lists clients, scopes and expiry, never token digests. The digest of the last managed content is kept in the private state directory. A foreign change blocks deployments until `api-client-accept`, but never a revocation. Do not edit the registry by hand. CK MCP reads its token file on every call, so a rotation rewrites the token on the same inode while both keys are valid and then revokes the old key.
+`nas status` lists clients, scopes and expiry, never token digests. The digest of the last managed content is kept in the private state directory. A foreign change blocks deployments until `nas plan accept openportfolio`, but never a revocation. OpenPortfolio rejects a registry with more than 32 entries, more than two keys per client or duplicate key IDs as a whole. Every change is therefore checked completely before it is written. At 32 entries a rotation is refused and nothing changes; remove an unused entry and accept the reviewed result. Otherwise do not edit the registry by hand. CK MCP reads its token file on every call, so a rotation rewrites the token on the same inode while both keys are valid and then revokes the old key.
 
 <a id="einmalige-installation-und-abnahme"></a>
 

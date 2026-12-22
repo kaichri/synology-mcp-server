@@ -85,7 +85,8 @@ These criteria are a checklist for the operator to verify in their own environme
 Qualify these points after installing helpers that support `release`. Test failures and drift with synthetic containers, not with productive services.
 
 - A release with at least two healthchecks between plan and apply completes with one approval and no password prompt.
-- A failed health or acceptance check returns to the same predecessor container. An incompatible schema change is held, and `rollback --target` with the backup named in the plan restores service and data.
-- A foreign container, mount, network, secret or registry change during the release stops it before the next cutover.
-- Moving the API client registry keeps every client. Creation, rotation and revocation leave container IDs, start times and mount pins unchanged.
+- A failed health or acceptance check returns to the same predecessor container. An incompatible schema change is held, a plain `rollback` without proof of compatible data is refused, and `rollback --target` with the backup named in the plan restores service and data.
+- A foreign container, mount, network, secret or registry change between approval and cutover stops the release before the next cutover and is never pinned as the new baseline.
+- Moving the API client registry keeps every client. Creation, rotation and revocation leave container IDs, start times and mount pins unchanged. A rotation at 32 entries is refused with every existing key still working.
+- A revocation approval is refused after the client received another key.
 - An independent client measures at most five seconds from writing the registry to the first `401`, also during a running release.
