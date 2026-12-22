@@ -69,6 +69,7 @@ def ssh(settings, command, tty=False):
             "-o", 'UserKnownHostsFile="' + settings["KNOWN_HOSTS"].replace("\\", "/") + '"',
             "-o", "GlobalKnownHostsFile=none", "-o", "ForwardAgent=no",
             "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=12",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8",
             "-l", settings["ADMIN_USER"], settings["NAS_HOST"], command]
 
 
@@ -305,6 +306,12 @@ def claude_login_terminal(settings, packet):
     return invoke(settings, "status")
 
 
+def split_approval(value):
+    match = re.fullmatch(r"([0-9a-f]{64})\.([0-9]{10})", value or "")
+    ops.require(match, "approval missing or plan changed")
+    return match.group(1), int(match.group(2))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["check", "qualify", "install", "update", "plan", "apply",
@@ -395,9 +402,14 @@ def main():
                                     args.action in ("build", "deploy", "promote", "rollback")):
         ops.require(not warnings, "NAS administration or recipes outdated; prepare and approve the NAS update first: "
                     + "; ".join(warnings))
-    plan = control.approval(status, args.action, args.service, payload)
     if args.command == "apply":
-        ops.require(args.approved == plan, "approval missing or plan changed")
+        approved, expires = split_approval(args.approved)
+        ops.require(approved == control.approval(status, args.action, args.service, payload, expires),
+                    "approval missing or plan changed")
+    else:
+        ops.require("time" in status, "NAS administration outdated; prepare and approve the NAS update first")
+        expires = status["time"] + control.APPROVAL_TTL
+        approved = control.approval(status, args.action, args.service, payload, expires)
     ops.require(status["qualified"] or args.action == "requalify", "platform requires qualification")
     if status["pending"]:
         ops.require(status["pending"]["service"] == args.service and args.action in ("recover", "rollback"),
@@ -416,7 +428,7 @@ def main():
             ops.require(inventory["ready"] and inventory["revision"] == payload["home_revision"] and
                         inventory["container"] == gateway["id"] and inventory["image"] == gateway["image"],
                         "OpenClaw home does not match the reviewed inventory")
-        return {"plan": plan, "service": args.service, "action": args.action,
+        return {"plan": "%s.%d" % (approved, expires), "service": args.service, "action": args.action,
                 "target": payload.get("revision", payload) if isinstance(payload, dict) else payload,
                 "maintenance": resources.group(args.service) if args.action in
                 ("backup", "deploy", "promote", "configure", "recover") else
@@ -424,7 +436,7 @@ def main():
                 "includes_backup": args.action in ("backup", "deploy", "promote", "configure"),
                 "warnings": warnings,
                 "status": status}
-    packet = dict(service=args.service, approval=plan, payload=payload)
+    packet = dict(service=args.service, approval=approved, payload=payload, expires=expires)
     if args.action == "claude-login":
         return claude_login_terminal(settings, ops.encode(dict(packet, action=args.action)))
     return invoke(settings, args.action, ops.encode(packet))

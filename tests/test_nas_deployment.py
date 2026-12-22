@@ -74,8 +74,9 @@ def system(tmp_path, monkeypatch):
 
 def packet(action="backup", service="ck-mcp", payload=None):
     status, _ = control.read_status()
-    return ops.encode(dict(service=service, payload=payload,
-                           approval=control.approval(status, action, service, payload)))
+    expires = status["time"] + 600
+    return ops.encode(dict(service=service, payload=payload, expires=expires,
+                           approval=control.approval(status, action, service, payload, expires)))
 
 
 def test_status_filtered_and_read_only(system):
@@ -722,7 +723,7 @@ def test_actual_cli_packet_round_trip(system, monkeypatch, tmp_path):
     plan = cli.main()
     assert plan["maintenance"] == ["ck-mcp", "worker-mcp"]
     monkeypatch.setattr(sys, "argv", ["cli", "apply", "backup", "ck-mcp", "--approved", plan["plan"]])
-    assert cli.main()["operation"] == plan["plan"]
+    assert cli.main()["operation"] == plan["plan"].split(".")[0]
     with pytest.raises(ops.Rejected, match="plan changed"):
         cli.main()
     assert actions == ["status", "status", "backup", "status"]

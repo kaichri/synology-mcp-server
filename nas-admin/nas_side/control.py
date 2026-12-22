@@ -18,6 +18,10 @@ ACTIONS = resources.READS + resources.CHANGES
 POLICY = Path("/etc/sudoers.d/nas-ops")
 ARTIFACTS = ("control.py", "operations.py", "resources.py", "backup.py", "release.py",
              "ck-mcp.Dockerfile", "worker-mcp.Dockerfile", "openportfolio.Dockerfile")
+APPROVAL_TTL = 4 * 3600
+BUILD_ATTEMPTS = 3
+# These change with every regular probe and never describe a configuration.
+PROBE_FIELDS = ("probe_exit_codes", "failing_streak", "health")
 
 
 def platform_id():
@@ -134,7 +138,8 @@ def read_status():
     return dict(services=services, pending=state["pending"], generation=state["generation"],
                 installation=installation["installation"],
                 platform=platform, integrity=valid, builds=state.get("builds", {}),
-                last=state.get("last"), artifacts=artifacts, qualified=valid and
+                last=state.get("last"), touched=state.get("touched", {}), time=int(time.time()),
+                artifacts=artifacts, qualified=valid and
                 state.get("platform", installation["platform"]) == platform,
                 candidates=candidates), state
 
@@ -142,8 +147,10 @@ def read_status():
 def request(action, raw, status):
     ops.require(len(raw) <= ops.MAX_REQUEST and action in resources.CHANGES, "invalid request")
     data = json.loads(raw)
-    ops.require(set(data) == {"service", "approval", "payload"}, "invalid fields")
+    ops.require(set(data) == {"service", "approval", "payload", "expires"}, "invalid fields")
     service = data["service"]
+    expires = data["expires"]
+    ops.require(type(expires) is int and 0 <= expires - status["time"] <= APPROVAL_TTL + 60, "approval expired")
     if action in resources.CLAUDE_ACTIONS:
         ops.require(service == "openclaw", "Claude action is OpenClaw only")
     if action in resources.SEARCH_LEDGER_ACTIONS:
@@ -156,7 +163,7 @@ def request(action, raw, status):
                     (action == "requalify" and status["integrity"])), "unqualified request")
     if resources.additional(service):
         ops.require(action in ("enroll", "start", "stop", "restart", "recover"), "stateless scope")
-    ops.require(data["approval"] == approval(status, action, service, data["payload"]),
+    ops.require(data["approval"] == approval(status, action, service, data["payload"], expires),
                 "missing approval or stale plan")
     pending = status["pending"]
     if pending:
@@ -183,8 +190,67 @@ def request(action, raw, status):
     return service, payload, build
 
 
-def approval(status, action, service, payload):
-    return ops.digest(ops.encode([status, action, service, payload]))
+def stable(info):
+    """Container facts that change only through an operation or real drift."""
+    if info is None:
+        return None
+    return dict({key: value for key, value in info.items() if key not in PROBE_FIELDS},
+                unhealthy=info.get("health") == "unhealthy")
+
+
+def scope(action, service, payload):
+    """Services whose state an approval depends on. Others cannot invalidate it."""
+    members = list(resources.group(service))
+    if service == "ck-mcp" and action == "configure" and resources.scoped_profile(service, payload):
+        members.append("openclaw")
+    return members
+
+
+def binding(status, action, service, payload):
+    """Everything an approved change relies on, without monitoring noise or unrelated services."""
+    members = sorted(status["services"]) if action == "requalify" else scope(action, service, payload)
+    services = {}
+    for member in members:
+        row = status["services"].get(member)
+        services[member] = row and dict(row, current=stable(row.get("current")), previous=stable(row.get("previous")))
+    result = {key: status.get(key) for key in
+              ("installation", "platform", "integrity", "qualified", "artifacts", "pending")}
+    # The generation of the last operation per service prevents replays.
+    touched = status.get("touched") or {}
+    result.update(services=services, touched={member: touched.get(member, 0) for member in members})
+    if action == "promote":
+        result["image"] = (status.get("builds") or {}).get(service)
+    if action == "enroll":
+        result["candidate"] = [row for row in status.get("candidates") or [] if row.get("id") == payload]
+    return result
+
+
+def approval(status, action, service, payload, expires):
+    return ops.digest(ops.encode([binding(status, action, service, payload), action, service, payload, expires]))
+
+
+def drift(info):
+    """Name the deviating property. Never include values."""
+    return [label for label, ok in (("container", info["managed"]), ("mounts", info["mounts_match"]),
+                                    ("network", info.get("network_match", True))) if not ok]
+
+
+def require_pinned(status, members, message="service drift"):
+    for member in members:
+        found = drift(status["services"][member])
+        ops.require(not found, message + ": " + member + " (" + ",".join(found) + ")")
+
+
+def build_image(service, payload, build):
+    """A build changes no service. Repeat transient failures with the identical approved input."""
+    for attempt in range(1, BUILD_ATTEMPTS + 1):
+        try:
+            return ops.candidate(service, payload, build)
+        except subprocess.SubprocessError as error:
+            event(action="build-attempt", service=service, attempt=attempt, result=type(error).__name__)
+            if attempt == BUILD_ATTEMPTS:
+                raise
+            time.sleep(10 * attempt)
 
 
 def decode_request(role, raw):
@@ -268,7 +334,7 @@ def run(action, raw):
     added_openportfolio = []
     if current:
         observed = dict(ops.summary(current), isolation=ops.isolation(current))
-        ops.require(observed == profile["current"], "changed during preflight")
+        ops.require(stable(observed) == stable(profile["current"]), "changed during preflight")
     if action == "enroll":
         current = resources.enrollment(service, payload)
         candidate = next((row for row in status["candidates"]
@@ -290,16 +356,14 @@ def run(action, raw):
                     ops.docker("version", "--format", "{{.Server.Version}}").startswith("24.0.") and
                     'productversion="7.4.1"' in Path("/etc/VERSION").read_text(),
                     "major or minor upgrade needs review")
-        for key, info in status["services"].items():
-            ops.require(info["managed"] and info["mounts_match"] and info.get("network_match", True),
-                        "container drift")
+        require_pinned(status, status["services"], "container drift")
+        for key in status["services"]:
             ops.recipe(key, ops.inspect(ops.SERVICES[key]))
     elif action in ("backup", "deploy", "configure", "promote"):
         for member in group:
-            info = status["services"][member]
-            ops.require(info["managed"] and info["mounts_match"] and info.get("network_match", True) and
-                        info["current"]["status"] == "running",
-                        "unmanaged or stopped container")
+            require_pinned(status, [member], "unmanaged or stopped container")
+            ops.require(status["services"][member]["current"]["status"] == "running",
+                        "unmanaged or stopped container: " + member)
             ops.recipe(member, ops.inspect(ops.SERVICES[member]))
         if action == "configure":
             resources.overlay(service, current, payload)
@@ -335,8 +399,7 @@ def run(action, raw):
         ops.recipe(service, current)
     elif action in ("start", "stop", "restart", "build", "restore", "save-profile", "repair-permissions"):
         if action in ("start", "stop", "restart", "build"):
-            ops.require(profile["managed"] and profile["mounts_match"] and
-                        profile.get("network_match", True), "service drift")
+            require_pinned(status, [service])
             ops.recipe(service, current)
         elif action == "restore":
             ops.require(any(row["id"] == payload for row in resources.backups(service)), "backup not found")
@@ -367,6 +430,14 @@ def run(action, raw):
           before=profile["current"], target=payload if isinstance(payload, str)
           else (payload or {}).get("revision"))
     state["generation"] += 1
+
+    def consume():
+        for member in group:
+            state.setdefault("touched", {})[member] = state["generation"]
+
+    if action != "build":
+        # A failed build changes nothing, so its approval stays usable until it expires.
+        consume()
     state["pending"] = dict(pending, service=service, action=action, operation=operation)
     if action == "rollback" and service in ("ck-mcp", "openclaw"):
         state["pending"].update(return_id=saved["Id"], return_mounts=pinned)
@@ -409,7 +480,13 @@ def run(action, raw):
     elif action == "search-ledger-unlock":
         ops.ck_search_ledger(current, "unlock", payload["provider"], "--month-count", str(payload["month_count"]))
     elif action == "build":
-        image = ops.candidate(service, payload, build)
+        try:
+            image = build_image(service, payload, build)
+        except Exception:
+            state["pending"] = None
+            save(state)
+            raise
+        consume()
         state.setdefault("builds", {})[service] = image
     elif action in ("start", "stop", "restart"):
         ops.docker(action, current["Id"], timeout=120)
@@ -431,7 +508,12 @@ def run(action, raw):
             image = status["builds"][service]
             ops.require(release.image_id(image) == image, "prepared image missing")
         else:
-            image = ops.candidate(service, payload, build)
+            try:
+                image = build_image(service, payload, build)
+            except Exception:
+                state["pending"] = None
+                save(state)
+                raise
         ops.require(action == "configure" or image != current["Image"], "already deployed")
         if scoped:
             if service == "openclaw":

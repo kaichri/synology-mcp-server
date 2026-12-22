@@ -71,7 +71,7 @@ def test_sc01_implicit_build_target_uses_the_pinned_revision(monkeypatch):
 
     monkeypatch.setattr(cli, "git", git)
     monkeypatch.setattr(cli, "invoke", lambda settings, action: {
-        "qualified": True, "pending": None, "artifacts": {},
+        "qualified": True, "pending": None, "artifacts": {}, "time": 1797000000,
         "services": {"openportfolio": {}}})
     monkeypatch.setattr(cli, "artifact_warnings", lambda settings, status: [])
     monkeypatch.setattr(sys, "argv", ["cli", "plan", "build", "openportfolio"])

@@ -345,7 +345,7 @@ def test_cli_plan_enroll_requires_discoverable_target_and_binds_network(
     plan = cli.main()
     monkeypatch.setattr(sys, "argv", ["cli", "apply", "enroll", "openportfolio",
                                       "--target", PORTFOLIO_ID, "--approved", plan["plan"]])
-    assert cli.main()["operation"] == plan["plan"]
+    assert cli.main()["operation"] == plan["plan"].split(".")[0]
 
 
 def test_promote_preserves_static_ipam_and_rollback_restores_previous_profile(
