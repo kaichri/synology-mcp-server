@@ -284,7 +284,13 @@ def test_previous_mount_pin_survives_a_later_deploy(ck, monkeypatch):
 
 
 def test_switch_allowlist_contains_only_the_two_ck_bind_targets():
-    assert ops.ADDABLE_BINDS == {"ck-mcp": {resources.PRECHECK_TARGET, resources.DEEPSEEK_KEY_TARGET, ops.CLAW_POLICY_TARGET}}
+    assert ops.ADDABLE_BINDS == {"ck-mcp": {
+        resources.PRECHECK_TARGET,
+        resources.DEEPSEEK_KEY_TARGET,
+        ops.CLAW_POLICY_TARGET,
+        resources.OPENPORTFOLIO_READ_TARGET,
+        resources.OPENPORTFOLIO_WRITE_TARGET,
+    }}
 
 
 def test_failed_rollback_after_configure_stays_recoverable(ck, monkeypatch):

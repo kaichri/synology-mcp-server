@@ -23,11 +23,10 @@ LAUNCHERS = {
 RECIPES = {
     "ck-mcp": "6520642b922d65a9d78f131e4cbdf576bddc9f8478a8dd7986a7c0a0906e1c74",
     "worker-mcp": "05ea2026e0b17603250af37b0634e5c3c86c345c822cefd9751db8e2573e3bf8",
-    "openportfolio": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
+    "openportfolio": "430f80fcb4d9674b0e0edf84b7f3ed6657d197f1e6e9cdc39d48ef4cdad5e0ea",
 }
-# Open Portfolio has moved on since its recipe was qualified. An administration
-# update carries the installed recipe unchanged instead of the current HEAD.
-RECIPE_REVISIONS = {"openportfolio": "05fc422eebfb683351459d232f1d7cc749739e21"}
+# OpenPortfolio recipe is pinned to the M6.3b-Q qualified product commit (S-15).
+RECIPE_REVISIONS = {"openportfolio": "f14cb3abcc4b68fbff0c65f66e728b186d40996f"}
 # Archived v0.0.5 recipes remain bound to the release archives used by
 # `nas qualify`; they are never accepted for a new build.
 ARCHIVED_RECIPES = {
@@ -44,7 +43,7 @@ INSTALLED_ARTIFACTS = {
     "release.py": LAUNCHERS["release.py"],
     "ck-mcp.Dockerfile": "119c5b7dd535e73db6f9ceb36b3bcbe5140ce945c996097a770e36eadb9a6af2",
     "worker-mcp.Dockerfile": RECIPES["worker-mcp"],
-    "openportfolio.Dockerfile": RECIPES["openportfolio"],
+    "openportfolio.Dockerfile": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
 }
 
 

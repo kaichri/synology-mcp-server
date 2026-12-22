@@ -49,7 +49,18 @@ CLAW_AUTH_ENV = ("ANTHROPIC_", "OPENCLAW_LIVE_ANTHROPIC_KEY", "CLAUDE_CODE_USE_"
                  "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR")
 CUTOVER_LABEL = "io.ck.nas-ops.cutover"
 DEEPSEEK_KEY_TARGET = "/run/secrets/deepseek_search_api_key"
-ADDABLE_BINDS = {"ck-mcp": {"/run/secrets/worker_precheck_token", DEEPSEEK_KEY_TARGET, CLAW_POLICY_TARGET}}
+OPENPORTFOLIO_READ_TARGET = "/run/secrets/openportfolio_read_token"
+OPENPORTFOLIO_WRITE_TARGET = "/run/secrets/openportfolio_write_token"
+OPENPORTFOLIO_OWNER_HASH_TARGET = "/run/secrets/openportfolio_owner_password_hash"
+OPENPORTFOLIO_API_CLIENTS_TARGET = "/run/secrets/openportfolio_api_clients"
+OPENPORTFOLIO_MEM_LIMIT = 256 * 1024 * 1024
+ADDABLE_BINDS = {"ck-mcp": {
+    "/run/secrets/worker_precheck_token",
+    DEEPSEEK_KEY_TARGET,
+    CLAW_POLICY_TARGET,
+    OPENPORTFOLIO_READ_TARGET,
+    OPENPORTFOLIO_WRITE_TARGET,
+}}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SOURCE = {
     "ck-mcp": re.compile(r"(?:[a-z][a-z0-9_]*\.py|requirements\.txt)"),
@@ -845,9 +856,30 @@ def recipe(service, item):
             home = next(m for m in item["Mounts"] if m["Destination"] == CLAW_HOME)
             require(valid_home_mount(home, home_path()), "invalid OpenClaw home attachment")
     elif service == "openportfolio":
-        require(set(mounts) == {"/data"} and host["ReadonlyRootfs"] and
-                all(m["Type"] in ("tmpfs", "volume") for m in item["Mounts"]),
+        import resources
+        require(config.get("User") in ("10001", "10001:10001") and host["ReadonlyRootfs"] and
+                "ALL" in (host.get("CapDrop") or []) and
+                0 < (host.get("Memory") or 0) <= OPENPORTFOLIO_MEM_LIMIT,
+                "unsafe portfolio hardening or memory limit")
+        for group in (host.get("PortBindings") or {}).values():
+            for entry in group or []:
+                require(entry.get("HostIp") == "127.0.0.1", "portfolio port must bind loopback only")
+        allowed_volumes = {"/data", "/backups"}
+        allowed_secrets = {OPENPORTFOLIO_OWNER_HASH_TARGET, OPENPORTFOLIO_API_CLIENTS_TARGET}
+        require("/data" in mounts and set(mounts) <= (allowed_volumes | allowed_secrets),
                 "unexpected portfolio storage")
+        for mount in item["Mounts"]:
+            if mount["Type"] == "tmpfs":
+                continue
+            target = mount["Destination"]
+            if target in allowed_volumes:
+                require(mount["Type"] == "volume", "portfolio data/backup mount must be a named volume")
+            elif target in allowed_secrets:
+                require(mount["Type"] == "bind" and not mount["RW"], "portfolio secret must be a read-only bind")
+            else:
+                raise Rejected("unexpected portfolio storage")
+        env = dict(entry.split("=", 1) for entry in config.get("Env") or [] if "=" in entry)
+        resources.validate_openportfolio_trusted_proxies(env.get("OPENPORTFOLIO_TRUSTED_PROXIES"))
     elif service in SOURCE:
         require("ck-worker-internal" in item["NetworkSettings"]["Networks"] and
                 "/data" in mounts, "missing network or data volume")
@@ -922,6 +954,9 @@ def candidate(service, payload, build_context):
         if service in ("ck-mcp", "worker-mcp"):
             options = ["--build-arg", "SOURCE_SHA=" + revision,
                        "--build-arg", "VERSION=git-" + revision[:12]]
+        elif service == "openportfolio":
+            options = ["--build-arg", "OPENPORTFOLIO_REVISION=" + revision,
+                       "--build-arg", "OPENPORTFOLIO_VERSION=git-" + revision[:12]]
         docker("build", "-q", "-t", reference, *options, "-", data=build_context, timeout=1800)
     image = json.loads(docker("image", "inspect", reference))[0]
     require(DIGEST.fullmatch(image["Id"]) and not image["Config"].get("Volumes"),
@@ -1166,7 +1201,8 @@ def switch(service, image, old, release, checkpoint, home_migration=None, backup
     created = create(name, spec, image, checkpoint)
     check = inspect(created)
     require(check["Image"] == image and check["HostConfig"]["PortBindings"] ==
-            old["HostConfig"]["PortBindings"] and check["Config"]["User"] ==
+            old["HostConfig"]["PortBindings"] and check["HostConfig"].get("ExtraHosts") ==
+            old["HostConfig"].get("ExtraHosts") and check["Config"]["User"] ==
             old["Config"]["User"] and mount_identity(check) == expected_mounts,
             "candidate mismatch")
     if spec["Labels"].get(CUTOVER_LABEL):

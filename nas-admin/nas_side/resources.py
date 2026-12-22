@@ -35,6 +35,19 @@ PRECHECK_NAME = "worker_precheck_token"
 DEEPSEEK_KEY_ENV = "DEEPSEEK_SEARCH_API_KEY_FILE"
 DEEPSEEK_KEY_TARGET = ops.DEEPSEEK_KEY_TARGET
 DEEPSEEK_KEY_NAME = "deepseek_search_api_key"
+OPENPORTFOLIO_READ_ENV = "OPENPORTFOLIO_READ_TOKEN_FILE"
+OPENPORTFOLIO_WRITE_ENV = "OPENPORTFOLIO_WRITE_TOKEN_FILE"
+OPENPORTFOLIO_READ_TARGET = ops.OPENPORTFOLIO_READ_TARGET
+OPENPORTFOLIO_WRITE_TARGET = ops.OPENPORTFOLIO_WRITE_TARGET
+OPENPORTFOLIO_READ_NAME = "openportfolio_read_token"
+OPENPORTFOLIO_WRITE_NAME = "openportfolio_write_token"
+OPENPORTFOLIO_ENV_KEYS = (
+    "OPENPORTFOLIO_URL", "OPENPORTFOLIO_OPERATORS", "OPENPORTFOLIO_TIMEOUT_SECONDS",
+    OPENPORTFOLIO_READ_ENV, OPENPORTFOLIO_WRITE_ENV,
+)
+OPENPORTFOLIO_UID = 10001
+OPENPORTFOLIO_GID = 10001
+DNS_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
 SEARCH_LEDGER_PROVIDERS = ("deepseek", "tavily_keyless", "parallel_keyless")
 SEARCH_KEYLESS_PROVIDERS = ("tavily_keyless", "parallel_keyless")
 TOKEN_FILE_SIZE = (16, 1024)
@@ -258,6 +271,161 @@ def deepseek_key_mount(service, item):
     host["Mounts"] = list(host.get("Mounts") or []) + [
         {"Type": "bind", "Source": source, "Target": DEEPSEEK_KEY_TARGET, "ReadOnly": True}]
     return DEEPSEEK_KEY_TARGET
+
+
+def _openportfolio_base_url(value):
+    """Mirror openportfolio_client._base_url: bare HTTPS origin, no credentials/path/query/fragment."""
+    if type(value) is not str or not value:
+        raise ops.Rejected("invalid openportfolio url")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in value) or "?" in value or "#" in value:
+        raise ops.Rejected("invalid openportfolio url")
+    try:
+        parts = urlsplit(value)
+        hostname = parts.hostname
+        port = parts.port
+    except ValueError:
+        raise ops.Rejected("invalid openportfolio url")
+    ops.require(parts.scheme == "https" and bool(hostname) and "@" not in parts.netloc and
+                not parts.username and not parts.password and parts.path in ("", "/") and
+                (port is None or 1 <= port <= 65535), "invalid openportfolio url")
+    return hostname
+
+
+def _validate_openportfolio_operators(value):
+    ops.require(type(value) is str and bool(value), "invalid openportfolio operators")
+    seen = set()
+    for entry in value.split(","):
+        ops.require(bool(re.fullmatch(r"[0-9a-f]{64}", entry)) and entry not in seen,
+                    "invalid openportfolio operators")
+        seen.add(entry)
+
+
+def _validate_openportfolio_timeout(value):
+    if type(value) is bool:
+        raise ops.Rejected("invalid openportfolio timeout")
+    raw = str(value) if type(value) is int else value
+    ops.require(type(raw) is str and bool(re.fullmatch(r"[1-9][0-9]?", raw)) and 1 <= int(raw) <= 60,
+                "invalid openportfolio timeout")
+
+
+def _validate_openportfolio_extra_hosts(extra_hosts, expected_host):
+    ops.require(isinstance(extra_hosts, list) and len(extra_hosts) == 1 and
+                type(extra_hosts[0]) is str and expected_host, "invalid extra_hosts")
+    host, sep, target = extra_hosts[0].partition(":")
+    ops.require(sep == ":" and target == "host-gateway" and host == expected_host and
+                bool(DNS_HOST.fullmatch(host)), "invalid extra_hosts")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return
+    raise ops.Rejected("extra_hosts requires a DNS hostname")
+
+
+def validate_openportfolio_trusted_proxies(value):
+    """S-11: Require 1-2 explicit single-host proxy IPs/CIDRs (/32 or /128), never broad ranges."""
+    ops.require(type(value) is str and bool(value.strip()), "missing or empty trusted proxies")
+    entries = value.split(",")
+    ops.require(1 <= len(entries) <= 2, "too many trusted proxies")
+    seen = set()
+    for raw in entries:
+        ops.require(raw == raw.strip() and bool(raw) and not any(ch.isspace() for ch in raw),
+                    "invalid trusted proxy")
+        try:
+            if "/" in raw:
+                net = ipaddress.ip_network(raw, strict=True)
+                ops.require(net.prefixlen == net.max_prefixlen, "broad trusted proxy CIDR rejected")
+                addr = net.network_address
+            else:
+                addr = ipaddress.ip_address(raw)
+        except ValueError:
+            raise ops.Rejected("invalid trusted proxy")
+        ops.require(not addr.is_unspecified and not addr.is_multicast, "unsafe trusted proxy address")
+        key = str(addr)
+        ops.require(key not in seen, "duplicate trusted proxy")
+        seen.add(key)
+
+
+def _openportfolio_spec(kind):
+    if kind == "read":
+        return OPENPORTFOLIO_READ_ENV, OPENPORTFOLIO_READ_TARGET, OPENPORTFOLIO_READ_NAME
+    return OPENPORTFOLIO_WRITE_ENV, OPENPORTFOLIO_WRITE_TARGET, OPENPORTFOLIO_WRITE_NAME
+
+
+def openportfolio_token_file(item, kind):
+    """S-13: Metadata of one fixed OpenPortfolio token file (10001:10001, 0600). Never reads content."""
+    env_key, target, name = _openportfolio_spec(kind)
+    execute = next((m for m in item.get("Mounts") or [] if m.get("Destination") == EXECUTE_TARGET), None)
+    if (not execute or execute.get("Type") != "bind" or execute.get("RW") or not execute.get("Source")
+            or not Path(execute["Source"]).is_absolute()):
+        return None
+    token = Path(execute["Source"])
+    source = token.parent / name
+    mounted = [m for m in item.get("Mounts") or [] if m.get("Destination") == target]
+    result = {"configured": environment(item).get(env_key) == target,
+              "mounted": bool(mounted), "present": False}
+    try:
+        info = _lstat(source)
+        reference = _lstat(token)
+    except OSError:
+        return result
+    mode = stat.S_IMODE(info.st_mode)
+    result.update(
+        present=True, regular=stat.S_ISREG(info.st_mode), mode=oct(mode),
+        strict_mode=mode == 0o600,
+        owner=info.st_uid == OPENPORTFOLIO_UID and info.st_gid == OPENPORTFOLIO_GID,
+        separate=(info.st_dev, info.st_ino) != (reference.st_dev, reference.st_ino),
+        single_link=info.st_nlink == 1,
+        size=TOKEN_FILE_SIZE[0] <= info.st_size <= TOKEN_FILE_SIZE[1],
+        identity=ops.digest(ops.encode([info.st_dev, info.st_ino, info.st_mode, info.st_uid,
+                                        info.st_gid, info.st_size, info.st_mtime_ns,
+                                        info.st_ctime_ns, info.st_nlink])))
+    return result
+
+
+def openportfolio_token_safe(report):
+    return bool(report and report["present"] and all(
+        report[key] for key in ("regular", "strict_mode", "owner", "separate", "single_link", "size")))
+
+
+def openportfolio_token_mounts(service, item):
+    """S-13: Add read-only OpenPortfolio token mounts to a ck-mcp spec that requests them."""
+    if service != "ck-mcp":
+        return []
+    env = environment(item)
+    requested = [kind for kind in ("read", "write") if _openportfolio_spec(kind)[0] in env]
+    if not requested:
+        return []
+    execute = next((m for m in item.get("Mounts") or [] if m.get("Destination") == EXECUTE_TARGET), None)
+    ops.require(execute is not None and execute.get("Type") == "bind" and not execute.get("RW")
+                and bool(execute.get("Source")), "execute token mount missing")
+    parent = Path(execute["Source"]).parent
+    inodes = {}
+    added = []
+    for kind in requested:
+        env_key, target, name = _openportfolio_spec(kind)
+        ops.require(env[env_key] == target, "invalid openportfolio token path")
+        report = openportfolio_token_file(item, kind)
+        ops.require(openportfolio_token_safe(report), "openportfolio token file unsafe or missing")
+        source = str(parent / name)
+        path = Path(source)
+        ops.require(path.resolve(strict=True) == path, "redirected openportfolio token")
+        info = _lstat(source)
+        inodes[kind] = (info.st_dev, info.st_ino)
+        existing = [m for m in item["Mounts"] if m["Destination"] == target]
+        if existing:
+            ops.require(len(existing) == 1 and existing[0]["Type"] == "bind" and
+                        existing[0]["Source"] == source and not existing[0]["RW"],
+                        "unexpected openportfolio token mount")
+            continue
+        item["Mounts"].append({"Type": "bind", "Source": source, "Destination": target,
+                               "Mode": "ro", "RW": False, "Propagation": "rprivate"})
+        host = item["HostConfig"]
+        host["Mounts"] = list(host.get("Mounts") or []) + [
+            {"Type": "bind", "Source": source, "Target": target, "ReadOnly": True}]
+        added.append(kind)
+    if "read" in inodes and "write" in inodes:
+        ops.require(inodes["read"] != inodes["write"], "openportfolio read and write tokens share inode")
+    return added
 
 
 def _validate_ck_search_setting(key, value):
@@ -864,17 +1032,48 @@ def diagnose(service, item):
         details["precheck_token"] = precheck and {k: v for k, v in precheck.items() if k != "identity"}
         ds_key = deepseek_key_file(item)
         details["deepseek_key"] = ds_key and {k: v for k, v in ds_key.items() if k != "identity"}
+        op_read = openportfolio_token_file(item, "read")
+        op_write = openportfolio_token_file(item, "write")
+        details["openportfolio_read_token"] = op_read and {k: v for k, v in op_read.items() if k != "identity"}
+        details["openportfolio_write_token"] = op_write and {k: v for k, v in op_write.items() if k != "identity"}
+        details["extra_hosts"] = list(host.get("ExtraHosts") or [])
         details["search_ledger"] = ck_search_ledger_status(item)
     return details
+
+
+def _validate_openportfolio_ck_env(patch, extra_hosts=None):
+    present = [k for k in patch if k.startswith("OPENPORTFOLIO_")]
+    if not present and extra_hosts is None:
+        return
+    for key in present:
+        ops.require(key in OPENPORTFOLIO_ENV_KEYS, "unsupported openportfolio setting")
+    ops.require("OPENPORTFOLIO_URL" in patch and "OPENPORTFOLIO_OPERATORS" in patch and
+                OPENPORTFOLIO_READ_ENV in patch, "incomplete openportfolio configuration")
+    hostname = _openportfolio_base_url(patch["OPENPORTFOLIO_URL"])
+    _validate_openportfolio_operators(patch["OPENPORTFOLIO_OPERATORS"])
+    ops.require(patch[OPENPORTFOLIO_READ_ENV] == OPENPORTFOLIO_READ_TARGET,
+                "invalid openportfolio read token path")
+    if OPENPORTFOLIO_WRITE_ENV in patch:
+        ops.require(patch[OPENPORTFOLIO_WRITE_ENV] == OPENPORTFOLIO_WRITE_TARGET,
+                    "invalid openportfolio write token path")
+    if "OPENPORTFOLIO_TIMEOUT_SECONDS" in patch:
+        _validate_openportfolio_timeout(patch["OPENPORTFOLIO_TIMEOUT_SECONDS"])
+    if extra_hosts is not None:
+        _validate_openportfolio_extra_hosts(extra_hosts, hostname)
 
 
 def validate_overlay(service, changes):
     if scoped_profile(service, changes):
         return
+    allowed_fields = {"environment", "cpu_shares", "mem_limit"}
+    if service == "ck-mcp":
+        allowed_fields = allowed_fields | {"extra_hosts"}
     ops.require(isinstance(changes, dict) and changes and
-                set(changes) <= {"environment", "cpu_shares", "mem_limit"}, "unsupported Compose field")
+                set(changes) <= allowed_fields, "unsupported Compose field")
     patch = changes.get("environment", {})
     ops.require(isinstance(patch, dict), "invalid environment")
+    if service == "ck-mcp":
+        _validate_openportfolio_ck_env(patch, changes.get("extra_hosts"))
     for key, value in patch.items():
         if service == "worker-mcp" and key.startswith(("WORKER_ROUTE_", "WORKER_ROUTES")):
             _validate_worker_setting(key, value)
@@ -887,6 +1086,8 @@ def validate_overlay(service, changes):
         if service == "ck-mcp" and key == PRECHECK_ENV:
             ops.require(value == PRECHECK_TARGET, "invalid precheck token path")
             continue
+        if service == "ck-mcp" and key in OPENPORTFOLIO_ENV_KEYS:
+            continue
         if service == "ck-mcp" and key in (
                 "SEARCH_MULTI_ENABLED", "SEARCH_AGGREGATION_ENABLED", "SEARCH_PROVIDER_GRANTS",
                 "SEARCH_AUTO_FALLBACKS", DEEPSEEK_KEY_ENV, "DEEPSEEK_SEARCH_DAILY_LIMIT",
@@ -894,13 +1095,17 @@ def validate_overlay(service, changes):
                 "SEARCH_USAGE_DATABASE"):
             _validate_ck_search_setting(key, value)
             continue
+        if service == "openportfolio" and key == "OPENPORTFOLIO_TRUSTED_PROXIES":
+            validate_openportfolio_trusted_proxies(value)
+            continue
         if service == "worker-mcp" and key == "WORKER_LOCAL_MODEL":
             ops.require(isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,126}", value),
                         "invalid model identifier")
             continue
         maximum = LIMITS.get(service, {}).get(key, 0)
         ops.require(type(value) is int and 0 < value <= maximum, "unsupported setting")
-    for key, low, high in (("cpu_shares", 2, 2048), ("mem_limit", 134217728, 2147483648)):
+    mem_max = ops.OPENPORTFOLIO_MEM_LIMIT if service == "openportfolio" else 2147483648
+    for key, low, high in (("cpu_shares", 2, 2048), ("mem_limit", 134217728, mem_max)):
         if key in changes:
             ops.require(type(changes[key]) is int and low <= changes[key] <= high, "unsafe resource limit")
 
@@ -912,6 +1117,8 @@ def overlay(service, item, changes):
         return
     env = environment(item)
     env.update({key: str(value) for key, value in changes.get("environment", {}).items()})
+    if service == "ck-mcp":
+        ops.require("OPENPORTFOLIO_CA_FILE" not in env, "OPENPORTFOLIO_CA_FILE not permitted")
     for unit in ("OUTPUT_TOKENS", "TIMEOUT_MS"):
         default = int(env.get("WORKER_DEFAULT_" + unit, "0"))
         maximum = int(env.get("WORKER_MAX_" + unit, str(default)))
@@ -920,6 +1127,12 @@ def overlay(service, item, changes):
     for key, field in (("cpu_shares", "CpuShares"), ("mem_limit", "Memory")):
         if key in changes:
             item["HostConfig"][field] = changes[key]
+    if service == "ck-mcp" and "extra_hosts" in changes:
+        existing_hosts = list(item["HostConfig"].get("ExtraHosts") or [])
+        for entry in changes["extra_hosts"]:
+            if entry not in existing_hosts:
+                existing_hosts.append(entry)
+        item["HostConfig"]["ExtraHosts"] = existing_hosts
     # Feed only validated primitive fields to Compose, in an empty project context.
     model = {"services": {service: dict(changes, image="nas-validation:local")}}
     rendered = json.loads(ops.docker("compose", "-p", "nas-validation",

@@ -110,6 +110,8 @@ def read_status():
             # Metadata only; binds a plan to the exact token file without reading it.
             services[service]["precheck_token"] = resources.precheck_file(item)
             services[service]["deepseek_key"] = resources.deepseek_key_file(item)
+            services[service]["openportfolio_read_token"] = resources.openportfolio_token_file(item, "read")
+            services[service]["openportfolio_write_token"] = resources.openportfolio_token_file(item, "write")
         if service == "openclaw" and item:
             services[service]["claude_home"] = ops.home_state(installation["installation"])
             if pinned and item["State"]["Running"] and services[service]["managed"] and (
@@ -252,6 +254,7 @@ def run(action, raw):
         ops.mount_identity(current) == pending.get("return_mounts"))
     added = None
     added_deepseek = None
+    added_openportfolio = []
     if current:
         observed = dict(ops.summary(current), isolation=ops.isolation(current))
         ops.require(observed == profile["current"], "changed during preflight")
@@ -292,6 +295,7 @@ def run(action, raw):
             elif not scoped:
                 added = resources.precheck_mount(service, current)
                 added_deepseek = resources.deepseek_key_mount(service, current)
+                added_openportfolio = resources.openportfolio_token_mounts(service, current)
         if action == "promote":
             ops.require(service in status["builds"], "no prepared image")
         if service == "worker-mcp" and action != "backup":
@@ -445,6 +449,17 @@ def run(action, raw):
             ds_unchanged = lambda: (resources.deepseek_key_file(current) or {}).get("identity") == \
                 profile["deepseek_key"]["identity"] and resources.deepseek_key_safe(resources.deepseek_key_file(current))
             ops.require(ds_unchanged(), "deepseek key file changed")
+        if action == "configure" and added_openportfolio:
+            def op_unchanged():
+                for kind in added_openportfolio:
+                    report = resources.openportfolio_token_file(current, kind)
+                    key = "openportfolio_" + kind + "_token"
+                    if (report or {}).get("identity") != (profile.get(key) or {}).get("identity"):
+                        return False
+                    if not resources.openportfolio_token_safe(report):
+                        return False
+                return True
+            ops.require(op_unchanged(), "openportfolio token file changed")
         if home_migration is None:
             ops.switch(service, image, current, release, checkpoint)
         else:
@@ -460,6 +475,8 @@ def run(action, raw):
             ops.require(unchanged(), "precheck token file changed during cutover")
         if action == "configure" and added_deepseek:
             ops.require(ds_unchanged(), "deepseek key file changed during cutover")
+        if action == "configure" and added_openportfolio:
+            ops.require(op_unchanged(), "openportfolio token file changed during cutover")
         if service == "ck-mcp":
             ops.require(resources.ck_probe() == [401, 200, 200], "OAuth acceptance failed")
         if action == "configure":

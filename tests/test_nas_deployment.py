@@ -667,7 +667,8 @@ def test_enroll_portfolio_only_matching_compose_service(system, monkeypatch):
     ident = "a" * 64
     item = container(ident)
     item["Name"] = "/openportfolio-openportfolio-1"
-    item["HostConfig"].update(CapDrop=["ALL"], ReadonlyRootfs=True)
+    item["HostConfig"].update(CapDrop=["ALL"], ReadonlyRootfs=True, Memory=256 * 1024 * 1024)
+    item["Config"]["Env"] = ["OPENPORTFOLIO_ENV=production", "OPENPORTFOLIO_TRUSTED_PROXIES=172.18.0.1/32"]
     item["Config"]["Labels"] = {"com.docker.compose.project": "openportfolio",
                                 "com.docker.compose.service": "other"}
     system[ident] = system[item["Name"][1:]] = item
