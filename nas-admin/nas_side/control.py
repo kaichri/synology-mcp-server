@@ -22,6 +22,9 @@ APPROVAL_TTL = 4 * 3600
 BUILD_ATTEMPTS = 3
 # These change with every regular probe and never describe a configuration.
 PROBE_FIELDS = ("probe_exit_codes", "failing_streak", "health")
+SERVICE_STATE = ("current", "previous", "previous_mounts", "previous_networks", "mounts",
+                 "data_barrier", "attention")
+NEVER_STARTED = "0001-01-01T00:00:00Z"
 
 
 def platform_id():
@@ -115,7 +118,10 @@ def read_status():
         services[service] = {"current": info, "previous": saved,
                              "mounts_match": pinned, "restriction": restriction,
                              "network_match": network_match,
-                             "managed": bool(info and info["id"] == state["current"][service])}
+                             "managed": bool(info and info["id"] == state["current"][service]),
+                             # The predecessor cannot read the current data without this backup.
+                             "data_barrier": state.get("data_barrier", {}).get(service),
+                             "attention": state.get("attention", {}).get(service)}
         if service == "ck-mcp" and item:
             # Metadata only; binds a plan to the exact token file without reading it.
             services[service]["precheck_token"] = resources.precheck_file(item)
@@ -176,6 +182,8 @@ def request(action, raw, status):
     if action in ("restore", "enroll"):
         ops.require(isinstance(payload, str) and len(payload) == 64 and
                     all(c in "0123456789abcdef" for c in payload), "invalid resource id")
+    elif action == "rollback" and payload is not None:
+        ops.require(isinstance(payload, str) and ops.BACKUP_ID.fullmatch(payload), "invalid backup id")
     elif action in ("configure", "save-profile"):
         resources.validate_overlay(service, payload)
     elif action in resources.SEARCH_LEDGER_ACTIONS:
@@ -279,6 +287,156 @@ def is_scoped_replacement(current, pending):
                 ops.mount_identity(current) == pending.get("candidate_mounts"))
 
 
+def secrets_unchanged(service, current, profile, keys):
+    """The approved secret files must still be the same right before and after the cutover."""
+    readers = {
+        "precheck_token": (resources.precheck_file, resources.precheck_safe),
+        "deepseek_key": (resources.deepseek_key_file, resources.deepseek_key_safe),
+        "openportfolio_read_token": (lambda item: resources.openportfolio_token_file(item, "read"),
+                                     resources.openportfolio_token_safe),
+        "openportfolio_write_token": (lambda item: resources.openportfolio_token_file(item, "write"),
+                                      resources.openportfolio_token_safe),
+    }
+    for key in keys:
+        read, safe = readers[key]
+        report = read(current)
+        ops.require(report and report.get("identity") == (profile.get(key) or {}).get("identity") and safe(report),
+                    key.replace("_", " ") + " file changed")
+
+
+def apply_profile(service, current, payload):
+    """Overlay an approved profile. Return the secrets that receive a new mount."""
+    resources.overlay(service, current, payload)
+    keys = []
+    if resources.precheck_mount(service, current):
+        keys.append("precheck_token")
+    if resources.deepseek_key_mount(service, current):
+        keys.append("deepseek_key")
+    resources.openportfolio_write_unmount(service, current)
+    keys.extend("openportfolio_" + kind + "_token"
+                for kind in resources.openportfolio_token_mounts(service, current))
+    return keys
+
+
+def note_data(state, service, before, after, candidate, backup_id):
+    """Remember when the predecessor can no longer be started against the current data."""
+    changed = before is not None and after is not None and not resources.data_compatible(
+        service, before, after, candidate)
+    barriers = state.setdefault("data_barrier", {})
+    barriers.pop(service, None)
+    if changed:
+        barriers[service] = {"backup": backup_id}
+    return changed
+
+
+def reinstate(state, service, saved):
+    for key, value in saved.items():
+        state.setdefault(key, {}).pop(service, None)
+        if value is not None:
+            state[key][service] = value
+
+
+def exchange(service, image, current, profile, keys, state, backup_id, release, mode):
+    """Replace one container after its verified backup and return the outcome.
+
+    ``current`` carries the approved configuration. Only the container this call created
+    and its recorded predecessor are touched. A failure returns to the predecessor when
+    its data is provably readable, otherwise the service is held with its backup.
+    """
+    name = ops.SERVICES[service]
+    original = ops.inspect(name)
+    saved = {key: state.get(key, {}).get(service) for key in SERVICE_STATE}
+    pins = ops.mount_identity(original), ops.network_identity(original)
+    before = resources.schemas(original)
+    created = []
+
+    def checkpoint(container_id):
+        created.append(container_id)
+        state["pending"]["replacement"] = container_id
+        save(state)
+
+    try:
+        archive(name, "-nas-previous", state["previous"].get(service))
+        state["previous"][service] = original["Id"]
+        state.setdefault("previous_mounts", {})[service] = pins[0]
+        state.setdefault("previous_networks", {})[service] = pins[1]
+        state["pending"].update(candidate=image, original=original["Id"])
+        save(state)
+        secrets_unchanged(service, current, profile, keys)
+        ops.switch(service, image, current, release, checkpoint)
+        secrets_unchanged(service, current, profile, keys)
+        candidate = ops.inspect(name)
+        ops.require([candidate["Id"]] == created and candidate["Image"] == image, "unexpected replacement")
+        resources.accept(service, candidate)
+        # Commit only what was just verified. An exception here still returns to the predecessor.
+        mounts = ops.mount_identity(candidate)
+    except Exception as error:
+        reason = failure_reason(error)
+        event(action="exchange", service=service, result="failed", reason=reason)
+        outcome = revert(service, original, pins, created, before, saved, state, backup_id, release, mode)
+        return dict(outcome, reason=reason)
+    state["current"][service] = candidate["Id"]
+    state.setdefault("mounts", {})[service] = mounts
+    state.setdefault("attention", {}).pop(service, None)
+    changed = note_data(state, service, before, resources.schemas(candidate), candidate, backup_id)
+    save(state)
+    return {"status": "done", "container": candidate["Id"], "data_changed": changed}
+
+
+def revert(service, original, pins, created, before, saved, state, backup_id, release, mode):
+    name = ops.SERVICES[service]
+    present = ops.names()
+    current = ops.inspect(name) if name in present else None
+    older = saved["previous"]
+
+    def restore_state():
+        archived = older and name + "-nas-previous-" + older[:12]
+        if archived and archived in ops.names():
+            ops.docker("rename", older, name + "-nas-previous")
+        reinstate(state, service, saved)
+        save(state)
+
+    if current and current["Id"] == original["Id"]:
+        if not current["State"]["Running"]:
+            ops.docker("start", current["Id"], timeout=90)
+        release.healthy({"container": name}, current["Image"], wait=125)
+        restore_state()
+        return {"status": "unchanged"}
+    previous = ops.inspect(name + "-nas-previous")
+    ops.require(previous["Id"] == original["Id"] and
+                (ops.mount_identity(previous), ops.network_identity(previous)) == pins, "predecessor drift")
+    ops.require(current is None or [current["Id"]] == created, "unexpected replacement")
+    if current and current["State"].get("StartedAt") != NEVER_STARTED:
+        ops.docker("stop", "--time", "30", current["Id"], timeout=90)
+        current = ops.inspect(name)
+        if mode != "automatic" and (mode == "hold" or not resources.data_compatible(
+                service, before, resources.schemas(current), current)):
+            # Never start an older image against data it may not understand.
+            state["current"][service] = current["Id"]
+            state.setdefault("mounts", {})[service] = ops.mount_identity(current)
+            state.setdefault("data_barrier", {})[service] = {"backup": backup_id}
+            state.setdefault("attention", {})[service] = "held"
+            save(state)
+            return {"status": "held", "container": current["Id"], "backup": backup_id}
+    archive(name, "-nas-failed", state["failed"].get(service))
+    if current:
+        state["failed"][service] = current["Id"]
+    save(state)
+    ops.rollback(service, previous, current, release, lambda container_id: None)
+    resources.accept(service, ops.inspect(name))
+    restore_state()
+    return {"status": "rolled-back", "container": original["Id"]}
+
+
+def failure_reason(error):
+    """Never forward Docker stderr, environment, paths or untrusted payloads."""
+    if isinstance(error, ops.Rejected):
+        return str(error)
+    if isinstance(error, subprocess.CalledProcessError):
+        return "docker-" + str(error.cmd[1]) + "-failed"
+    return type(error).__name__
+
+
 def run(action, raw):
     import backup
     import release
@@ -329,9 +487,7 @@ def run(action, raw):
     home_migration = None
     scope_recovery = action == "recover" and current and pending.get("return_id") == current["Id"] and (
         ops.mount_identity(current) == pending.get("return_mounts"))
-    added = None
-    added_deepseek = None
-    added_openportfolio = []
+    secret_keys = []
     if current:
         observed = dict(ops.summary(current), isolation=ops.isolation(current))
         ops.require(stable(observed) == stable(profile["current"]), "changed during preflight")
@@ -362,11 +518,12 @@ def run(action, raw):
     elif action in ("backup", "deploy", "configure", "promote"):
         for member in group:
             require_pinned(status, [member], "unmanaged or stopped container")
-            ops.require(status["services"][member]["current"]["status"] == "running",
+            # A held service stays stopped until a repaired release or a rollback with its backup.
+            ops.require(status["services"][member]["current"]["status"] == "running" or
+                        status["services"][member]["attention"] == "held",
                         "unmanaged or stopped container: " + member)
             ops.recipe(member, ops.inspect(ops.SERVICES[member]))
         if action == "configure":
-            resources.overlay(service, current, payload)
             if scoped and service == "openclaw" and "home_revision" in payload:
                 # This runs before the generation or service state is changed.
                 ops.require(profile["claude_home"] == {"present": False}, "a prior OpenClaw home volume must be reviewed")
@@ -375,10 +532,7 @@ def run(action, raw):
                             "OpenClaw home does not match the approved migration inventory")
                 home_migration["installation"] = status["installation"]
             elif not scoped:
-                added = resources.precheck_mount(service, current)
-                added_deepseek = resources.deepseek_key_mount(service, current)
-                resources.openportfolio_write_unmount(service, current)
-                added_openportfolio = resources.openportfolio_token_mounts(service, current)
+                secret_keys = apply_profile(service, current, payload)
         if action == "promote":
             ops.require(service in status["builds"], "no prepared image")
         if service == "worker-mcp" and action != "backup":
@@ -407,6 +561,12 @@ def run(action, raw):
         saved = ops.inspect(name + "-nas-previous")
         ops.require(saved["Id"] == previous and not saved["State"]["Running"],
                     "unmanaged predecessor")
+        barrier = profile.get("data_barrier")
+        if payload is None:
+            ops.require(not barrier, "predecessor cannot read the current data; roll back with its backup")
+        else:
+            ops.require(barrier and barrier["backup"] == payload, "backup does not belong to this predecessor")
+            restore_folder = resources.verified_backup(service, payload, backup)
         ops.recipe(service, saved)
         installation = json.loads((ops.BASE / "baseline.json").read_bytes())
         pinned = (state.get("previous_mounts", {}).get(service) or installation["mounts"].get(service)
@@ -538,6 +698,7 @@ def run(action, raw):
             state["pending"]["retired"] = previous
             state["pending"]["retired_mounts"] = state.get("previous_mounts", {}).get(service)
             save(state)
+        data_before = resources.schemas(ops.inspect(name))
         archive(name, "-nas-previous", previous)
         state["previous"][service] = current["Id"]
         # The running container still carries the pinned mounts (checked in preflight).
@@ -548,26 +709,7 @@ def run(action, raw):
             state["pending"].update(cutover=operation, candidate_mounts=ops.mount_identity(current),
                                     original=current["Id"])
         save(state)
-        if action == "configure" and added:
-            # Re-check the approved file right before and after the cutover (Docker binds at start).
-            unchanged = lambda: (resources.precheck_file(current) or {}).get("identity") == \
-                profile["precheck_token"]["identity"] and resources.precheck_safe(resources.precheck_file(current))
-            ops.require(unchanged(), "precheck token file changed")
-        if action == "configure" and added_deepseek:
-            ds_unchanged = lambda: (resources.deepseek_key_file(current) or {}).get("identity") == \
-                profile["deepseek_key"]["identity"] and resources.deepseek_key_safe(resources.deepseek_key_file(current))
-            ops.require(ds_unchanged(), "deepseek key file changed")
-        if action == "configure" and added_openportfolio:
-            def op_unchanged():
-                for kind in added_openportfolio:
-                    report = resources.openportfolio_token_file(current, kind)
-                    key = "openportfolio_" + kind + "_token"
-                    if (report or {}).get("identity") != (profile.get(key) or {}).get("identity"):
-                        return False
-                    if not resources.openportfolio_token_safe(report):
-                        return False
-                return True
-            ops.require(op_unchanged(), "openportfolio token file changed")
+        secrets_unchanged(service, current, profile, secret_keys)
         if home_migration is None:
             ops.switch(service, image, current, release, checkpoint)
         else:
@@ -579,12 +721,7 @@ def run(action, raw):
                 ops.claude_version(replacement)
             else:
                 resources.claude_policy_file()
-        if action == "configure" and added:
-            ops.require(unchanged(), "precheck token file changed during cutover")
-        if action == "configure" and added_deepseek:
-            ops.require(ds_unchanged(), "deepseek key file changed during cutover")
-        if action == "configure" and added_openportfolio:
-            ops.require(op_unchanged(), "openportfolio token file changed during cutover")
+        secrets_unchanged(service, current, profile, secret_keys)
         if service == "ck-mcp":
             ops.require(resources.ck_probe() == [401, 200, 200], "OAuth acceptance failed")
         if action == "configure":
@@ -594,6 +731,11 @@ def run(action, raw):
         if current:
             state["failed"][service] = current["Id"]
         save(state)
+        if payload is not None:
+            if current and current["State"]["Running"]:
+                ops.docker("stop", "--time", "30", current["Id"], timeout=90)
+            retired = ops.replace_data(service, saved, restore_folder, operation)
+            event(action="replace-data", service=service, operation=operation, result="ok", retained=retired)
         ops.rollback(service, saved, current, release, checkpoint)
     else:
         retired = pending.get("retired")
@@ -628,7 +770,13 @@ def run(action, raw):
     if action in ("deploy", "configure", "promote", "enroll", "rollback"):
         state["current"][service] = result["id"]
     if action in ("deploy", "configure", "promote"):
-        state.setdefault("mounts", {})[service] = ops.mount_identity(ops.inspect(name))
+        replaced = ops.inspect(name)
+        state.setdefault("mounts", {})[service] = ops.mount_identity(replaced)
+        note_data(state, service, data_before, resources.schemas(replaced), replaced, operation)
+    if action in ("deploy", "configure", "promote", "rollback"):
+        state.setdefault("attention", {}).pop(service, None)
+    if action == "rollback":
+        state.setdefault("data_barrier", {}).pop(service, None)
     state["last"] = dict(operation=operation, action=action, service=service)
     event(action=action, service=service, operation=operation, result="ok", after=result)
     state["pending"] = None
@@ -664,12 +812,7 @@ def main():
         print(json.dumps(result))
         return 0
     except Exception as error:
-        # Never forward Docker stderr, environment, paths or untrusted payloads.
-        reason = type(error).__name__
-        if isinstance(error, ops.Rejected):
-            reason = str(error)
-        elif isinstance(error, subprocess.CalledProcessError):
-            reason = "docker-" + str(error.cmd[1]) + "-failed"
+        reason = failure_reason(error)
         event(action=action, result="rejected-or-failed", reason=reason)
         print(json.dumps({"error": reason}))
         return 1

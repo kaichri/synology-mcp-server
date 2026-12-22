@@ -13,7 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import tarfile
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import urlsplit
 
 import operations as ops
@@ -83,10 +83,97 @@ CHANGES = ("build", "deploy", "promote", "configure", "start", "stop", "restart"
            "save-profile", "repair-permissions", "reconnect", *CLAUDE_ACTIONS, *SEARCH_LEDGER_ACTIONS)
 
 
+# One reviewed entry per managed service with persistent data. "rollback" says when a
+# failed image change may return to the predecessor without the operator:
+#   schema  only while every existing SQLite schema is provably unchanged
+#   hold    never after the new image has started, its data changes cannot be verified
+POLICY = {
+    "ck-mcp": {"group": ("ck-mcp", "worker-mcp"), "rollback": "schema"},
+    "worker-mcp": {"group": ("ck-mcp", "worker-mcp"), "rollback": "schema"},
+    "openclaw": {"group": ("openclaw",), "rollback": "hold"},
+    "openportfolio": {"group": ("openportfolio",), "rollback": "schema"},
+}
+
+
 def group(service):
-    if service in ("ck-mcp", "worker-mcp"):
-        return ["ck-mcp", "worker-mcp"]
-    return [service]
+    return list(POLICY[service]["group"]) if service in POLICY else [service]
+
+
+def rollback_strategy(service, same_image):
+    """A configuration change keeps the program, so its data stays readable for the predecessor."""
+    return "automatic" if same_image else POLICY[service]["rollback"]
+
+
+def _schema(path):
+    conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        objects = conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master "
+                               "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").fetchall()
+        versions = [conn.execute("PRAGMA user_version").fetchone()[0]]
+        for table in ("schema_migrations", "schema_version"):
+            if any(row[:2] == ("table", table) for row in objects):
+                versions.append(conn.execute("SELECT version FROM %s ORDER BY version" % table).fetchall())
+        return ops.digest(ops.encode([objects, versions]))
+    finally:
+        conn.close()
+
+
+def schemas(item):
+    """Schema fingerprint per SQLite database in the root of /data, or None if unverifiable.
+
+    A stopped database is read from a private copy, so no root-owned WAL file is left behind.
+    """
+    mount = next((m for m in item["Mounts"] if m["Destination"] == "/data"), None)
+    if mount is None:
+        return {}
+    try:
+        result = {}
+        for path in sorted(Path(mount["Source"]).iterdir()):
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open("rb") as stream:
+                if stream.read(16) != b"SQLite format 3\0":
+                    continue
+            if item["State"]["Running"]:
+                result[path.name] = _schema(path)
+                continue
+            with TemporaryDirectory(dir=str(ops.DATA), prefix=".schema-") as private:
+                for suffix in ("", "-wal"):
+                    source = path.with_name(path.name + suffix)
+                    if source.is_file() and not source.is_symlink():
+                        shutil.copyfile(str(source), str(Path(private) / source.name))
+                result[path.name] = _schema(Path(private) / path.name)
+        return result
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+
+
+def data_compatible(service, before, after, candidate):
+    """True only if the predecessor can provably read what the candidate left behind."""
+    if before is None or after is None:
+        return False
+    if all(after.get(name) == value for name, value in before.items()):
+        return True
+    # ops.rollback converts the ledger for this contract before the predecessor starts.
+    return service == "worker-mcp" and (candidate["Config"].get("Labels") or {}).get(
+        "worker-mcp.ledger-downgrade") == "3-to-2"
+
+
+def accept(service, item):
+    """Service-specific acceptance after the container healthcheck."""
+    if service == "ck-mcp":
+        ops.require(ck_probe() == [401, 200, 200], "OAuth acceptance failed")
+
+
+def verified_backup(service, backup_id, launcher):
+    ops.require(any(row["id"] == backup_id for row in backups(service)), "backup not found")
+    folder = ops.DATA / backup_id
+    archives = json.loads((folder / "verified.json").read_bytes())["archives"]
+    for name, expected in archives.items():
+        ops.require(re.fullmatch(r"[A-Za-z0-9_.-]+\.tar", name) and not (folder / name).is_symlink() and
+                    launcher.digest(folder / name) == expected, "backup digest mismatch")
+    return folder
 
 
 def additional(service):

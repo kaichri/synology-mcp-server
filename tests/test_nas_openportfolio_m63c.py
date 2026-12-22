@@ -416,7 +416,7 @@ def test_s13_token_file_swapped_during_cutover_detected(ck_op, monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(ops, "switch", switch_and_swap)
-    with pytest.raises(ops.Rejected, match="openportfolio token file changed"):
+    with pytest.raises(ops.Rejected, match="openportfolio read token file changed"):
         control.run("configure", packet("configure", "ck-mcp", _read_only_profile()))
 
 

@@ -64,6 +64,7 @@ ADDABLE_BINDS = {"ck-mcp": {
 }}
 REMOVABLE_BINDS = {"ck-mcp": {OPENPORTFOLIO_WRITE_TARGET}}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+BACKUP_ID = re.compile(r"[0-9a-f]{64}")
 SOURCE = {
     "ck-mcp": re.compile(r"(?:[a-z][a-z0-9_]*\.py|requirements\.txt)"),
     "worker-mcp": re.compile(r"(?:go\.(?:mod|sum)|(?:cmd|internal)/(?:[\w-]+/)*[\w-]+\.go)", re.ASCII),
@@ -1350,3 +1351,52 @@ def rollback(service, previous, current, release, checkpoint):
     checkpoint(previous["Id"])
     docker("start", previous["Id"], timeout=90)
     release.healthy({"container": name}, previous["Image"], wait=125)
+
+
+def replace_data(service, item, folder, operation):
+    """Put the verified backup into the stopped data volume. The replaced data stays beside it."""
+    import resources
+
+    mount = next((m for m in item["Mounts"] if m["Destination"] == "/data"), {})
+    require(mount.get("Type") == "volume" and mount.get("Name"), "service has no restorable data volume")
+    source = Path(mount["Source"])
+    require(source.resolve(strict=True) == source and source.is_dir(), "invalid data volume")
+    require(not docker("ps", "-q", "--filter", "volume=" + mount["Name"]), "data volume is still in use")
+    archive_path = next((folder / name for name in (mount["Name"] + ".tar", "data-0.tar")
+                         if (folder / name).is_file()), None)
+    require(archive_path is not None, "backup has no archive for this volume")
+    staging = source.with_name("nas-restore-" + operation[:12])
+    retired = source.with_name("nas-retired-" + operation[:12])
+    require(not os.path.lexists(str(staging)) and not os.path.lexists(str(retired)), "restore staging exists")
+    staging.mkdir(mode=0o700)
+    directories = []
+    with tarfile.open(str(archive_path), "r:") as archive:
+        for member in archive:
+            archive_member(member)
+            target = staging.joinpath(*member.name.split("/")[1:])
+            if member.isdir():
+                target.mkdir(mode=0o700, exist_ok=target == staging)
+                directories.append((target, member))
+                continue
+            require(target != staging, "unexpected backup root")
+            with archive.extractfile(member) as stream, target.open("xb") as output:
+                shutil.copyfileobj(stream, output, length=1024 * 1024)
+                output.flush()
+                os.fchown(output.fileno(), member.uid, member.gid)
+                os.fchmod(output.fileno(), member.mode & 0o777)
+                os.fsync(output.fileno())
+    require(directories and directories[0][0] == staging, "backup root missing")
+    if service == "ck-mcp":
+        resources._lock_restored_ck_ledger(staging / "search-usage.sqlite3")
+    for target, member in reversed(directories):
+        os.chown(str(target), member.uid, member.gid)
+        target.chmod(member.mode & 0o777)
+    source.rename(retired)
+    try:
+        staging.rename(source)
+    except OSError:
+        retired.rename(source)
+        raise
+    with open_directory(source.parent) as directory:
+        os.fsync(directory)
+    return retired.name

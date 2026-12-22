@@ -380,7 +380,7 @@ def main():
         ops.require(args.target, "provide a search ledger payload JSON file")
         payload = json.loads(Path(args.target).read_bytes())
         resources.validate_search_ledger_payload(args.action, payload)
-    elif args.action in ("restore", "enroll"):
+    elif args.action in ("restore", "enroll") or (args.action == "rollback" and args.target):
         ops.require(args.target and re.fullmatch("[0-9a-f]{64}", args.target), "provide resource id")
         payload = args.target
     else:
