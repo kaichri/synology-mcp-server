@@ -191,7 +191,7 @@ archive stay unchanged.
      DSM firewall reachability from the CK MCP bridge network to host port 443 must be verified on the NAS during M6.5.
 4. **S-15 & S-11 OpenPortfolio recipe (`local_cli.py`, `operations.py`, `resources.py`):**
    - `RECIPES["openportfolio"]` pinned to `430f80fcb4d9674b0e0edf84b7f3ed6657d197f1e6e9cdc39d48ef4cdad5e0ea`
-     (`RECIPE_REVISIONS["openportfolio"] = "f14cb3abcc4b68fbff0c65f66e728b186d40996f"`), while
+     (`RECIPE_REVISIONS["openportfolio"] = "bbb002f40e9780df597301b320f4f781dc0469d3"`), while
      `INSTALLED_ARTIFACTS["openportfolio.Dockerfile"]` remains pinned to the currently installed NAS baseline
      (`9a68af03…`) for `nas update`.
    - `recipe("openportfolio", item)` allows `/data` (required volume), `/backups` (optional volume), `/tmp` (tmpfs),
@@ -211,7 +211,7 @@ archive stay unchanged.
    and apply once via `nas update --approved <digest>`.
 2. **Stufe A – OpenPortfolio update:** Take and verify a pre-update OpenPortfolio backup (and confirm an encrypted
    Off-NAS backup with tested offline restore before real financial data). Build and promote OpenPortfolio from
-   `f14cb3abcc4b68fbff0c65f66e728b186d40996f` via `nas-admin`; verify `/data` and `/backups` preservation,
+   `bbb002f40e9780df597301b320f4f781dc0469d3` via `nas-admin`; verify `/data` and `/backups` preservation,
    `OPENPORTFOLIO_TRUSTED_PROXIES` single-host proxy IP, reverse-proxy timeout ≥ 65 s on `/api/v1/operations/*/approve`
    and `/api/v1/imports*`, `/healthz` 200, login, and backup/restore compatibility. Do not import real financial data.
 3. **Stufe B – CK MCP read-only integration (no write key):** Create only the read token (`portfolio:read`) on
