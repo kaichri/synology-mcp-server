@@ -314,7 +314,7 @@ def _openportfolio_container(tmp_path, *, include_backups=True, include_secrets=
 def test_s15_openportfolio_recipe_binding_and_installed_baseline():
     assert cli.RECIPES["openportfolio"] == "430f80fcb4d9674b0e0edf84b7f3ed6657d197f1e6e9cdc39d48ef4cdad5e0ea"
     assert cli.RECIPE_REVISIONS["openportfolio"] == "bbb002f40e9780df597301b320f4f781dc0469d3"
-    assert cli.INSTALLED_ARTIFACTS["openportfolio.Dockerfile"] == "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310"
+    assert cli.INSTALLED_ARTIFACTS["openportfolio.Dockerfile"] == cli.RECIPES["openportfolio"]
 
 
 def test_s15_openportfolio_recipe_accepts_production_profile_with_backups_and_secrets(tmp_path):

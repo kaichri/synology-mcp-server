@@ -35,17 +35,17 @@ ARCHIVED_RECIPES = {
 }
 # Exact artifact hashes the next administration update expects to replace.
 # `nas update` refuses any other installed state; review before each update.
-# The generation-36 baseline pins the artifacts installed from the v0.5.0
-# release (09e897e); the next administration update replaces them.
+# The baseline pins the artifacts installed from the v0.6.1 release (dc98442);
+# the next administration update replaces them.
 INSTALLED_ARTIFACTS = {
-    "control.py": "d394d5026a3efa0c561490662c46e2c555e988e7d17ab25adfcd3fa8240ab183",
-    "operations.py": "fbb2de5f4704a4603d40868deda6357c272e8add438ae164f2dfd61b27394c2b",
-    "resources.py": "73739baafe099789a4053653142ec976bb31c178e17fee98672a0e8c998aa806",
+    "control.py": "ee6d9122e6053aae0479968800ef887912aa549b82f13151a6fd222426449ffd",
+    "operations.py": "99cd75ef849a5f20c48b31097d5d24692249532f9c4051891808157bca5d9c40",
+    "resources.py": "875e806229c36532c58a3757e26e95eb93194dd5838dc5a14245e17965141452",
     "backup.py": LAUNCHERS["backup.py"],
     "release.py": LAUNCHERS["release.py"],
-    "ck-mcp.Dockerfile": "7c1375446b3f25a4c501404a3a6e3ca5dcb461d38c99211a7432a6bac0fecfc9",
+    "ck-mcp.Dockerfile": "6520642b922d65a9d78f131e4cbdf576bddc9f8478a8dd7986a7c0a0906e1c74",
     "worker-mcp.Dockerfile": RECIPES["worker-mcp"],
-    "openportfolio.Dockerfile": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
+    "openportfolio.Dockerfile": "430f80fcb4d9674b0e0edf84b7f3ed6657d197f1e6e9cdc39d48ef4cdad5e0ea",
 }
 
 
