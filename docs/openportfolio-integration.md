@@ -203,8 +203,7 @@ archive stay unchanged.
      wildcards — S-11).
    - **Security scan note for M6.4:** The M6.3b-Q Trivy `0.77.0` scan of the CK MCP production image recorded 0 Python
      package findings (`pip-audit 2.10.1`: 0), 0 secrets, and 211 Debian 13.8 OS package findings with 0 available
-     fix versions (`private/reports/m6.3b-local-qualification/m63b-20261222140631/extra/trivy-ckmcp.json`). Risk-based
-     assessment of these OS findings belongs to M6.4; do not filter or dismiss them blanketly.
+     fix versions. Risk-based assessment of these OS findings belongs to M6.4; do not filter or dismiss them blanketly.
 
 ### M6.4d security corrections (SC-07, SC-01, SC-02)
 
@@ -333,12 +332,12 @@ blindly.
 Shortcut on Linux, WSL or Git Bash: `scripts/m6-e2e/run.sh <openportfolio> <ck-mcp> <python>` in the OpenPortfolio
 checkout performs all steps below, runs its own end-to-end script and then this test file.
 
-Do not modify `D:\open-portfolio`. In a temporary directory outside both repositories:
+Do not modify the OpenPortfolio checkout. In a temporary directory outside both repositories:
 
-1. `git -C D:\open-portfolio archive --format=zip -o <tmp>\op.zip <M6.3b commit>`, extract it, create a stub
+1. `git -C <openportfolio-checkout> archive --format=zip -o <tmp>/op.zip <M6.3b commit>`, extract it, create a stub
    `web/dist/index.html` (the checkout has no built frontend) and run
-   `go build -o <tmp>\openportfolio.exe ./cmd/openportfolio`. Build the TLS proxy from
-   `D:\open-portfolio\scripts\m6-e2e\tlsproxy.go`.
+   `go build -o <tmp>/openportfolio ./cmd/openportfolio`. Build the TLS proxy from
+   `<openportfolio-checkout>/scripts/m6-e2e/tlsproxy.go`.
 2. Generate a self-signed certificate for `localhost` (`openssl req -x509 -newkey rsa:2048 -nodes -days 2
    -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" -keyout key.pem -out cert.pem`) and start the
    proxy on a loopback TLS port in front of the HTTP server.
@@ -362,58 +361,11 @@ Do not modify `D:\open-portfolio`. In a temporary directory outside both reposit
 | --- | --- |
 | Targeted red run before fixes | `tests/test_openportfolio.py` + `tests/test_docker_packaging.py`: 30 failed, 39 passed, 1 skipped |
 | Targeted green run after fixes | `tests/test_openportfolio.py` + `tests/test_docker_packaging.py` with `M6_DOCKER_IMAGE=ck-mcp:m6.1a-local`: 71 passed |
-| Production image build | Local `docker build` from the fixed `Dockerfile` (base `python:3.14.11-slim-trixie`); local image `ck-mcp:m6.1a-local` (pre-commit build ID `sha256:093adac474552cd8e266b89cfdaacb32913c7c35db173531e33beaf06917c1ad`), rebuilt from the final commit for the handoff. Pre-fix image `ck-mcp:m6.1a-before` failed the image smoke test with `ModuleNotFoundError`. |
+| Production image build | Local `docker build` from the fixed `Dockerfile` (base `python:3.14.11-slim-trixie`); local image `ck-mcp:m6.1a-local` (pre-commit build ID `sha256:093adac474552cd8e266b89cfdaacb32913c7c35db173531e33beaf06917c1ad`), rebuilt from the final commit. Pre-fix image `ck-mcp:m6.1a-before` failed the image smoke test with `ModuleNotFoundError`. |
 | Reference integration | 6 passed against isolated OpenPortfolio `8533c3c` on loopback through the TLS proxy: Parqet preview + unchanged ledger, costs account filter, stress/trade fields, 13 operation kinds, registry parity, all 15 tools; 0 ledger changes from preview. |
 | Python 3.14.11 | In a `python:3.14.11-slim-trixie` test image with `requirements-dev.txt`: `tests/test_openportfolio.py`, `tests/test_docker_packaging.py`, `tests/test_hardening.py`, `tests/test_search_router.py`, `tests/test_oauth.py`, `tests/test_worker_admin.py`: **304 passed, 1 skipped** (the Docker smoke test is skipped without Docker inside the container). |
 | Full offline suite, Python 3.13.15 | **1467 passed, 17 skipped** (10 pre-existing skip reasons + 1 Docker image gate + 6 reference gates) |
 | NAS admin | `tests/test_nas_precheck.py`, `tests/test_nas_deployment.py`, `tests/test_nas_search_v050.py`, `tests/test_nas_update.py`: 183 passed |
 
-The exact M6.1a commit is the final HEAD of branch `feature/openportfolio-m6`; its ID is reported in the
-remediation response. The local, non-published remediation report at
-`docs/reviews/m6.1a-remediation-report.md` records the per-finding red/green evidence, changed files and
-remaining limits (`docs/reviews/` is excluded from publication by repository policy).
-
-## M6.1 review handoff (2026-12-22)
-
-- **CK MCP release base:** `72919c83594cb39b9b52cd968967e715aa1a14fc` (`v0.5.0`, `origin/main` after fetch).
-- **Original local M6:** `51f760dda328ea612647f8b76065df3734fe1980`; preserved by local ref
-  `backup/openportfolio-m6-51f760d`.
-- **Port:** branch `feature/openportfolio-m6`, worktree `D:\mcp-server.wt-openportfolio-m6`; cherry-pick commit
-  `44230c973b49eb551396302ec40ed722c54c3be5`.
-- **Transport hardening:** commit `9aef658ed2393d17675c571bfbd15eaac8b9c222`. The cash aggregation now has one
-  shared deadline and one aggregate 2 MiB response-body budget; ordinary tools retain one request per call.
-- **OpenPortfolio reference:** `8533c3c85ea3d1c56009116bd4c98bd88477be83` at `D:\open-portfolio`, unchanged.
-  Its `HANDOFF.md` and review reports were not modified.
-- **Verification at M6.1 handoff:** `tests/test_openportfolio.py` 39 passed; full offline suite 1436 passed, 10
-  skipped using Python 3.13.15 and synthetic fixtures. The 15 tool definitions and all 13 operation kinds were
-  checked against the OpenPortfolio reference. OAuth/LAN/legacy gates, scopes, operator allowlist, separate keys
-  and proposal-only writes were covered. The optional v0.5.0 `web_search_multi` gate remains intact.
-- **M6.1 review:** the read-only review's medium cash fan-out finding was remediated; its final re-review found
-  no concrete remaining blocker. The official independent M6.1 review then reported findings F-01 to F-09
-  (one blocker: production image missing `openportfolio_client.py`; plus contract, configuration, replay,
-  test-coverage, deployment-doc and documentation findings). These are addressed in M6.1a below.
-- **Review head at M6.1 handoff:** `feature/openportfolio-m6`; the handoff commit was the final HEAD and its exact
-  ID was recorded in the accompanying review response. No productive `main` change, push, deployment, NAS change,
-  productive token or real financial data was used.
-
-## M6.1a remediation handoff (2026-12-22)
-
-- **Base:** `b31723866a6b0e78b08c2ad2a2d598433b73fd7d` (M6.1 handoff head on `feature/openportfolio-m6`).
-- **Remediation:** F-01 Docker packaging (`Dockerfile`, `.dockerignore`, NAS recipe hash, required-context set,
-  static + image smoke tests); F-02 import source enum; F-03 costs contract (only `accountId`, strict view
-  parameters, documented limits); F-04 stress/trade field documentation plus real contract tests; F-05 URL/CA
-  configuration errors; F-06 timeout hints and status-aware replay approval; F-07 OAuth-identity end-to-end
-  allowlist, exact operation kinds, real reference tests, image smoke; F-08 deployment gap analysis and minimal
-  `nas-admin` extension scope/runbook; F-09 documentation corrections. Also fixed a discovered nil-list edge
-  case: OpenPortfolio returns `{"items": null}` for an empty account list; `openportfolio_cash` now treats it as
-  empty instead of a response error.
-- **Verification:** see the table above (updated targeted, image, reference, Python 3.14.11 and full offline
-  results). All prior gates remain intact: 54 public / 48 normal / 29 LAN tools (55 / 49 / 29 with
-  `web_search_multi`), OAuth/LAN/legacy/scope/allowlist gates, separate read/write keys, proposal-only writes
-  and runtime bounds. `tests/tool_schemas.json` has the added optional `account_id` on
-  `openportfolio_performance`.
-- **Deployment:** not performed. `nas-admin` runtime configuration support for OpenPortfolio is documented as a
-  minimal extension scope, not implemented; no NAS, production image, key or OpenPortfolio change was made.
-- **Review status:** M6.1a is ready for independent re-review; a separate explicit approval is required before
-  M6.2 release/deployment. No blocker is known in the remediated scope, but M6.1a was self-verified rather than
-  independently re-reviewed.
+Detailed per-finding evidence, changed files and remaining limits are kept in the operator's private
+archive outside the public repository. Nothing is deployed.

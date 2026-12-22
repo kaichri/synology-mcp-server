@@ -454,11 +454,10 @@ def test_s15_openportfolio_candidate_passes_oci_build_args(monkeypatch):
 
 
 def test_s15_openportfolio_source_context_from_qualified_commit():
-    repo = Path("D:/open-portfolio")
+    repo = Path(os.environ.get("OPENPORTFOLIO_REPO", Path(__file__).resolve().parents[2] / "open-portfolio"))
     if not (repo / ".git").exists():
-        pytest.skip("OpenPortfolio checkout not present at D:/open-portfolio")
+        pytest.skip("OpenPortfolio checkout not present; set OPENPORTFOLIO_REPO")
     payload = cli.source({"PORTFOLIO_REPO": str(repo)}, "openportfolio", cli.RECIPE_REVISIONS["openportfolio"])
     assert payload["revision"] == "bbb002f40e9780df597301b320f4f781dc0469d3"
     assert len(ops.encode(payload)) < ops.MAX_REQUEST - 256
     assert {"go.mod", "go.sum", "web/embed.go", "frontend/package.json"} <= set(payload["files"])
-

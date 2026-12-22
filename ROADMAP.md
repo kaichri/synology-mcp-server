@@ -51,8 +51,8 @@ Not part of v0.5.0: aggregation by default in `web_search`, Firecrawl Keyless, S
 
 ## OpenPortfolio integration (OpenPortfolio M6, unreleased)
 
-- [x] Optional OAuth-only, operator-allowlisted REST client for OpenPortfolio with 12 read tools and 3 proposal tools; owner approval happens in OpenPortfolio. Ported to CK MCP v0.5.0 and verified locally on 2026-12-22; see the M6.1 handoff in `docs/openportfolio-integration.md`.
-- [x] Independent M6.1 functional and security review; findings F-01 to F-09 remediated locally in M6.1a with production-image, reference-server and Python 3.14.11 verification; see the local, non-published report `docs/reviews/m6.1a-remediation-report.md` and `docs/openportfolio-integration.md`. No deployment.
+- [x] Optional OAuth-only, operator-allowlisted REST client for OpenPortfolio with 12 read tools and 3 proposal tools; owner approval happens in OpenPortfolio. Verified locally on 2026-12-22; see `docs/openportfolio-integration.md`.
+- [x] Independent M6.1 functional and security review; findings F-01 to F-09 remediated locally in M6.1a with production-image, reference-server and Python 3.14.11 verification; see `docs/openportfolio-integration.md`. No deployment.
 - [ ] Independent M6.1a re-review, the minimal reviewed `nas-admin` extension for OpenPortfolio runtime configuration (or another explicitly approved safe route), then a separately approved release and deployment (keys, extra_hosts mapping, reverse proxy check). No deployment before approval.
 
 ## Separate maintenance backlog

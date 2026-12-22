@@ -186,7 +186,7 @@ During regular provisioning by a Docker administrator, new stateless services ca
 
 To deactivate, use emergency access to check active orders, block new access by removing only the management system's own sudo drop-in, verify the effective policy, and then take the unambiguously identified program directory out of operation. Retain private backups, journal and audit for recovery. Before reverting to the previous launcher in an emergency, compare its old image IDs and actual mounts with the current state. After acceptance, interactive sudo procedures are restricted to such explicitly authorized emergencies.
 
-## Project status and handoff (generation 24)
+## Project status (generation 24)
 
 **Generation 24: COMPLETE.** The management programs (`control.py`, `operations.py`, `resources.py`) were installed by one approved, hash-bound `nas update` and qualified (`integrity=true`, `qualified=true`, no pending operation). `nas check` and `nas qualify` passed, and CK MCP, Worker MCP and OpenClaw were healthy with unchanged containers, images and mounts, without restarts or OOM events. The local `INSTALLED_ARTIFACTS` pin set in `nas-admin/local_cli.py` now names the generation-24 files. It is the baseline for the next `nas update`. Before any further update, run `nas update --check`: `old_matches_installed` must be `true`.
 
