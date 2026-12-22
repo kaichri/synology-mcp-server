@@ -79,3 +79,13 @@ These criteria are a checklist for the operator to verify in their own environme
 - Keep exact device versions, hashes, incident details, internal paths and project-specific notes in the operator's private local archive. Public documentation stays generic.
 - For each criterion, record the observed result, the check used, and any deviation or accepted risk. Report failed or not-yet-tested criteria explicitly; do not mark a device as accepted while criteria remain open.
 - Re-run the affected criteria after any change to the installer, the helper, the platform, the managed services or the trusted programs.
+
+## Regular deployment and API clients
+
+Qualify these points after installing helpers that support `release`. Test failures and drift with synthetic containers, not with productive services.
+
+- A release with at least two healthchecks between plan and apply completes with one approval and no password prompt.
+- A failed health or acceptance check returns to the same predecessor container. An incompatible schema change is held, and `rollback --target` with the backup named in the plan restores service and data.
+- A foreign container, mount, network, secret or registry change during the release stops it before the next cutover.
+- Moving the API client registry keeps every client. Creation, rotation and revocation leave container IDs, start times and mount pins unchanged.
+- An independent client measures at most five seconds from writing the registry to the first `401`, also during a running release.

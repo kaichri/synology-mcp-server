@@ -251,7 +251,7 @@ archive stay unchanged.
 
 ### M6.5-P2 baseline and static network preparation
 
-- **Generation-36 baseline:** live read-only status reports generation 36 from CK MCP v0.5.0 runtime revision
+- **Generation-36 baseline (historical, replaced by the v0.6.1 helpers):** live read-only status reports generation 36 from CK MCP v0.5.0 runtime revision
   `09e897e` (`v0.5.0` tag on the child documentation commit `72919c8`). `INSTALLED_ARTIFACTS` now pins the installed
   `control.py`, `operations.py`, `resources.py` and `ck-mcp.Dockerfile` hashes of `09e897e`; launchers, the Worker
   MCP recipe and the OpenPortfolio Dockerfile pin are unchanged. `nas update --check` reports
@@ -279,8 +279,8 @@ archive stay unchanged.
    transferred or activated.
 3. **Stufe B – CK MCP read-only integration (no write key):** Create only the read token (`portfolio:read`) on
    OpenPortfolio and store it on the NAS next to `worker_mcp_token` as `openportfolio_read_token`, owned by
-   `10001:10001`, mode `0600` (regular file, 1 hardlink). Build and promote CK MCP, then apply a read-only
-   `nas plan configure ck-mcp --target <profile.json>` containing `OPENPORTFOLIO_URL`, `OPENPORTFOLIO_OPERATORS`,
+   `10001:10001`, mode `0600` (regular file, 1 hardlink). Deploy CK MCP and its read-only profile with one
+   `nas plan release --target <manifest.json>`, whose `ck-mcp` unit has a `profile` containing `OPENPORTFOLIO_URL`, `OPENPORTFOLIO_OPERATORS`,
    `OPENPORTFOLIO_READ_TOKEN_FILE` and `extra_hosts: ["<host>:host-gateway"]` (no `OPENPORTFOLIO_WRITE_TOKEN_FILE`).
    The read-only profile is complete and removes any inherited OpenPortfolio write variable and fixed write mount;
    if a write key was ever configured, revoke it separately in OpenPortfolio (`"revoked": true` or remove its entry
@@ -294,14 +294,15 @@ archive stay unchanged.
    write token (`operations:prepare,imports:preview`) as `openportfolio_write_token` (`10001:10001`, `0600`, distinct
    inode), add `OPENPORTFOLIO_WRITE_TOKEN_FILE` in a second approved `nas plan configure ck-mcp`, re-verify, and test
    proposal-only execution with owner approval on synthetic data.
-5. **Token rotation and revocation (single-file bind mounts):**
-   - Atomic file replacement (`rename`) on the host changes the inode while a running container stays bound to the
-     old inode. To rotate a token safely: add the new key in OpenPortfolio `openportfolio-api-clients.json`, replace
-     the host token file (`10001:10001`, `0600`), recreate the CK MCP container via an approved `nas-admin`
-     configure/restart cycle so the new inode is mounted and re-pinned, verify API calls succeed, then revoke the old
-     key in OpenPortfolio.
-   - **Revocation is authoritative in OpenPortfolio** (`"revoked": true` or removal in `openportfolio-api-clients.json`,
-     effective within 5 s without restart). A CK MCP rollback does **not** revoke an OpenPortfolio key.
+5. **Token rotation and revocation:**
+   - First move the registry to its directory with the release profile `{"api_clients_directory": true}` for
+     `openportfolio`. The move keeps all clients, scopes and revocations. Then use `api-client-create`,
+     `api-client-rotate` and `api-client-revoke`; none of them restarts a container or changes a mount pin. See the
+     [NAS runbook](nas-deployment-management.md#openportfolio-api-clients).
+   - Never replace a mounted registry or token file with `rename`: a running container stays bound to the old inode.
+   - **Revocation is authoritative in OpenPortfolio** and effective within 5 s without restart, also during a
+     deployment. A CK MCP rollback does **not** revoke an OpenPortfolio key. An OpenPortfolio rollback through
+     `nas-admin` keeps all revocations.
 6. **Rollback:**
    - **CK MCP:** `nas plan rollback ck-mcp` (after fresh approval) restores the immediate predecessor (removing the
       latest configure layer: OpenPortfolio env vars, mounts and `extra_hosts`), preserving `/data`, OAuth grants and

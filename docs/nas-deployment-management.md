@@ -10,7 +10,7 @@ MCP-capable agents and local automation use the same Python CLI from the CK MCP 
 
 The connection uses LAN SSH access with an existing key and pinned host key. The installer creates no new users, additional SSH keys, listeners or proxy routes. Application containers receive no Docker access. DSM administrator privileges remain a separate trust boundary. The operating model assumes a trusted agent workstation.
 
-**Approval boundary.** The agent presents the action, target, specific revision or image ID, effects on neighboring services, downtime, backup and rollback. Exactly one write call follows only after explicit approval of that plan. The SHA-256 value binds installation, platform, generation, observed state, target and payload. Every accepted order increments the generation. The hash prevents mix-ups and repeated execution. A holder of the SSH access can calculate it independently. The NAS cannot independently verify consent in the chat. Arbitrary application code within approved builds can also access the respective application data. Reviewing the target commit is therefore part of approval.
+**Approval boundary.** The agent presents the action, target, specific revision or image ID, effects on neighboring services, downtime, backup and rollback. Exactly one write call follows only after explicit approval of that plan. The SHA-256 value binds installation, platform, helper integrity, target, payload, an expiry of four hours and the relevant state of the affected services: container, image, run state, restarts, mounts, networks, isolation, secret file identities and the predecessor. It does not bind healthcheck history, unrelated services or enrollment candidates, so regular monitoring never makes a plan stale. An operation counter per service prevents repeated execution. The hash prevents mix-ups. A holder of the SSH access can calculate it independently. The NAS cannot independently verify consent in the chat. Arbitrary application code within approved builds can also access the respective application data. Reviewing the target commit is therefore part of approval.
 
 <a id="einheitlicher-agentenaufruf"></a>
 
@@ -30,6 +30,8 @@ In the table, `nas` denotes the invocation `python <CK-Checkout>/nas-admin/local
 | `nas export-image <Dienst> --target <Pfad>` | Exports the prepared (otherwise running) image of a managed service as a Docker archive to the caller's local path; returns image ID, OCI/downgrade labels and SHA-256. For unfiltered scanning/SBOM and label evidence; no NAS state change. |
 | `nas backups <Dienst>`, `nas profiles <Dienst>`, `nas discover` | Verified backups, versioned management configurations or containers eligible for enrollment (`discover` returns service and container ID; status/plan candidates add the network identity). |
 | `nas plan <Aktion> <Dienst> [--target <Ziel>]` | Generates the proposal based on current state. The plan may still fail subsequent operational preconditions. |
+| `nas plan release --target <Manifest>` | One plan for a complete deployment of one or more services, including the way back. See [regular deployment](#regular-deployment). |
+| `nas apply release --target <Manifest> --approved <Plan-Hash>` | Executes that plan once: builds, backups, cutovers, health and acceptance checks, automatic return. Exit code 3 if it did not complete. |
 | `nas apply <Aktion> <Dienst> [--target <Ziel>] --approved <Plan-Hash>` | Repeats the read-only check and sends the explicitly approved order once. |
 
 The placeholders in the commands denote package hash, service, path, action and target, respectively. Permitted standard services are the managed Compose services (`ck-mcp`, `worker-mcp`, `openclaw`); additional services are enrolled through `enroll` if they meet the prerequisites. The following table applies to `plan` and `apply`.
@@ -44,7 +46,10 @@ The placeholders in the commands denote package hash, service, path, action and 
 | `reconnect` | Reconnects CK or Worker to the shared network recorded during setup, provided name and ID match. |
 | `backup` | New backup under the operation ID with verification and checksums. |
 | `restore` | Backup ID from `backups`. Reconstructs data in isolation in a new private directory and records ownership and mode information separately. Switching production data is an independent administrative decision. |
-| `rollback` | Restarts the previous container of this service. Requires a predecessor retained by the management system itself. Subsequent data and revocations remain effective. |
+| `rollback` | Restarts the previous container of this service. Requires a predecessor retained by the management system itself. Subsequent data and revocations remain effective. Refused if the predecessor cannot read the current database schema; then `--target <Backup-ID>` restores the verified `/data` backup of that cutover together with the predecessor. The replaced data stays beside the volume as `nas-retired-*`. |
+| `api-client-create`, `api-client-rotate` | OpenPortfolio only, `--target ck-mcp-read [--days 90]`. Issues the fixed read key for CK MCP without a restart. The token is written only to its protected file. |
+| `api-client-revoke` | OpenPortfolio only, `--target ck-mcp-read`. Refuses every key of this client within five seconds after the registry is written. Works during a deployment, with drift and with a pending operation. |
+| `api-client-accept` | OpenPortfolio only. Accepts a registry that was changed outside NAS administration, after reviewing the clients shown in the plan. |
 | `recover` | After an interrupted action, starts and checks still-registered containers in the affected group. If a replacement has already been deployed, the rollback path requiring approval is `rollback`. |
 | `repair-permissions` | Sets private profile and verified archive directories to 0700 and their root-owned regular files to 0600. |
 | `enroll` | Full container ID from `discover`. Enrollment checks service identity, isolation, scope and network/IPAM profile. The plan binds the discovered candidate's network identity; missing, changed or unsupported candidates are refused before a plan is created. |
@@ -74,6 +79,47 @@ In route mode, `nas diagnose worker-mcp` reports the non-secret route summary (`
 
 `nas export-image` is limited to `worker-mcp` and `ck-mcp`, prefers the image prepared in `status.builds`, and verifies archive integrity locally. The archive is needed temporarily only for scanning/SBOM and is deleted afterwards; it contains no secrets, but includes the complete application image contents.
 
+<a id="regular-deployment"></a>
+
+## Regular deployment
+
+A regular deployment needs two commands, one approval and no password. The existing argument-free `read` and `write` entry points are used unchanged. Only `nas update`, which replaces the helpers themselves, asks for the DSM password once.
+
+```json
+{"units": [
+  {"service": "worker-mcp", "revision": "<commit>"},
+  {"service": "ck-mcp", "revision": "<commit>", "profile": {"cpu_shares": 512}},
+  {"service": "openportfolio", "image": "current", "profile": {"api_clients_directory": true}}
+]}
+```
+
+Each service appears at most once, in the order of execution. `revision` builds a commit (for OpenClaw the official image digest), `image` takes `current` or the image prepared by an earlier `build`. `profile` uses the bounded fields of `configure`; the Claude profiles keep their own action. An optional `"rollback": "hold"` demands a stop instead of an automatic return. Commands, paths, Docker arguments and other fields are rejected.
+
+1. **Preflight** checks pins, health, recipes, profiles and secrets of all affected backup groups. Nothing changes.
+2. **Builds** run while every service is up. A transient failure is repeated up to three times with the identical input. If a build still fails, nothing has changed and the same approval can be applied again until it expires, as long as input and state are unchanged.
+3. **Per service:** compare with the expected state, verified cold backup, compare again, one cutover for image and configuration, healthcheck, acceptance.
+4. **Report** with status, old and new images, backup IDs, duration and, on failure, the reason. It stays available as `release` in `nas status`; `pending.step` shows the progress of a running release.
+
+The executor advances its expected state only for transitions it made and verified itself. Any other change stops the release and names service and property. If the connection is lost, the release continues on the NAS and the client only reads the status.
+
+The plan states the rollback strategy of every service before the approval:
+
+| Strategy | Used for | Behavior after a failed cutover |
+| --- | --- | --- |
+| `automatic` | configuration change with the same image | Returns to the predecessor. |
+| `schema` | new image of CK MCP, Worker MCP, OpenPortfolio | Returns only while the schema of every existing SQLite database in `/data` is provably unchanged, or the Worker ledger contract converts it. Otherwise the service is held. |
+| `hold` | new OpenClaw image, or on request | Never returns automatically once the new image has started. |
+
+A candidate that never started always returns. A held service stays stopped with its data untouched, and its verified backup ID is already part of the approved plan. Repair it with a new release, or return with `nas plan rollback <service> --target <backup>`. OpenClaw stores its data in bind mounts; its backup can only be restored to an isolated directory, and the plain `rollback` remains an explicit operator decision. Services completed earlier in the same release keep their new version.
+
+Limits: the schema check cannot see a changed meaning of data inside an unchanged schema. Data written between the backup and the cutover is not part of the backup; a rollback with backup keeps it only in `nas-retired-*`. A candidate that never becomes healthy is detected after about two minutes.
+
+## OpenPortfolio API clients
+
+Docker binds the inode of a single file. After an atomic replacement the container would keep the old registry, and the changed inode would count as mount drift. The release profile `{"api_clients_directory": true}` therefore moves the registry once from `<name>.json` to the fixed sibling directory `<name>/clients.json`, mounted read-only. All clients, scopes, expiry dates and revocations are copied unchanged. The container is accepted only if it sees exactly this content. If the move fails, the file layout with all clients stays in use. After success the old file is emptied on its inode, so an old container cannot revive a key. A later `rollback` first hands the current registry to the predecessor.
+
+`nas status` lists clients, scopes and expiry, never token digests. The digest of the last managed content is kept in the private state directory. A foreign change blocks deployments until `api-client-accept`, but never a revocation. Do not edit the registry by hand. CK MCP reads its token file on every call, so a rotation rewrites the token on the same inode while both keys are valid and then revokes the old key.
+
 <a id="einmalige-installation-und-abnahme"></a>
 
 ## One-time installation and acceptance
@@ -90,7 +136,7 @@ In route mode, `nas diagnose worker-mcp` reports the non-secret route summary (`
 
 The management programs read the effective configuration of registered containers. They do not execute scripts stored in the writable project directory. Qualified runtime, health, image and SQLite backup functions are checked by hash during packaging. The historical overall procedure contains interactive checkpoints and automatic rollback. The agent workflow replaces that control process. Production details supplied by private launchers remain outside Git.
 
-CK and Worker form one backup group. For both, the agent first pauses CK and then Worker. The existing backup launcher verifies data volumes, SQLite integrity, OAuth signing key and open Worker orders. Worker is then started before CK. Deployments subsequently switch the target service with its own brief interruption. New application data can be created between backup and cutover. For a coordinated release, approve Worker first and then CK separately. Roll back CK before Worker. Operational acceptance includes OAuth, tool discovery, LAN restrictions and the separately approved client test.
+CK and Worker form one backup group. For both, the agent first pauses CK and then Worker. The existing backup launcher verifies data volumes, SQLite integrity, OAuth signing key and open Worker orders. Worker is then started before CK. Deployments subsequently switch the target service with its own brief interruption. New application data can be created between backup and cutover. For a coordinated release, list Worker before CK in one release manifest. Roll back CK before Worker. Operational acceptance includes OAuth, tool discovery, LAN restrictions and the separately approved client test.
 
 OpenClaw backs up the gateway's mounted configuration, workspace and authentication areas. Other managed services back up their respective data volumes. Exclude additional writers before maintenance. Private archives are stored as plaintext on the NAS and contain sensitive data. Other host configurations, additional secret files and offsite backups require the existing separate backup strategy. The OpenClaw layer archive supports relative symlinks confined to their archive root. Archives without an explicit layer inventory restore only regular files and directories.
 
@@ -182,7 +228,7 @@ For recovery, read `status` and `diagnose`, then use a fresh, separately approve
 
 After DSM or Container Manager updates, first check SSH, sudo drop-in, effective permissions, mounts, services and diagnostics. If the platform identifier has changed, regular write access is blocked. Within the qualified DSM/Container Manager/Python scope, `requalify` may be considered after review. Missing rules, changed trusted programs or new version families require administrative review. The solution does not repair privileged rules on boot.
 
-During regular provisioning by a Docker administrator, new stateless services can receive the label `io.ck.nas-ops=managed` and a name `nas-app-<name>`. They require a health check, non-privileged user, dropped capabilities, no data mounts and the specified isolation settings. After `discover` and approved `enroll`, diagnosis and lifecycle operations become available. For stateful services, first qualify build context, data boundaries, probe, backup group and rollback path in the central code. A change to the privileged program or a pinned Dockerfile requires controlled administrative replacement; only the hash-bound `nas update` with prior approval is intended for this. There is no self-writable script or plugin path and no automatic retrieval of new rules or recipes.
+During regular provisioning by a Docker administrator, new stateless services can receive the label `io.ck.nas-ops=managed` and a name `nas-app-<name>`. They require a health check, non-privileged user, dropped capabilities, no data mounts and the specified isolation settings. After `discover` and approved `enroll`, diagnosis and lifecycle operations become available. For stateful services, first qualify build context, data boundaries, probe, backup group and rollback path in the central code, and add one entry to `POLICY` in the resource module; releases, automatic return and data barrier then apply without further code. A change to the privileged program or a pinned Dockerfile requires controlled administrative replacement; only the hash-bound `nas update` with prior approval is intended for this. There is no self-writable script or plugin path and no automatic retrieval of new rules or recipes.
 
 To deactivate, use emergency access to check active orders, block new access by removing only the management system's own sudo drop-in, verify the effective policy, and then take the unambiguously identified program directory out of operation. Retain private backups, journal and audit for recovery. Before reverting to the previous launcher in an emergency, compare its old image IDs and actual mounts with the current state. After acceptance, interactive sudo procedures are restricted to such explicitly authorized emergencies.
 
@@ -212,11 +258,9 @@ accepts the create request and detects an address conflict when starting the can
 old container remains the retained predecessor and the documented rollback path applies. Tests use simulated Docker
 and an isolated synthetic Docker network only; public examples contain synthetic addresses.
 
-## Project status (generation 36)
+## Project status
 
-**Generation 36: INSTALLED.** Live read-only status reports generation 36 with `integrity=true`, `qualified=true` and no pending operation. Its management files were installed from the CK MCP v0.5.0 runtime revision `09e897ebd2c65a0c7895878ebdeb396dfc9423a9`; the public `v0.5.0` tag resolves to the documentation commit `72919c83594cb39b9b52cd968967e715aa1a14fc`, a child of that runtime revision. The installed `control.py`, `operations.py`, `resources.py` and `ck-mcp.Dockerfile` match `09e897e`; launchers, the Worker MCP recipe and the OpenPortfolio Dockerfile pin remain unchanged.
-
-The local `INSTALLED_ARTIFACTS` pin set in `nas-admin/local_cli.py` now names those generation-36 files. It is the baseline for the next `nas update`. Before any further update, run `nas update --check`: `old_matches_installed` must be `true`. The prepared v0.6.0 administration and static IPAM support are local-only and are not installed until a separately approved `nas update`; after that update, all plans must be recreated because the generation and helpers have changed.
+The local `INSTALLED_ARTIFACTS` pin set in `nas-admin/local_cli.py` names the helpers of the v0.6.1 release (`dc98442`). It is the baseline for the next `nas update`. Before any further update, run `nas update --check`: `old_matches_installed` must be `true`. Releases, API client management and the new approval binding become available only after a separately approved `nas update`; plans created before it are not valid afterwards.
 
 **OpenClaw home migration: DEFERRED.** The `/home/node` inventory (`nas home-inventory openclaw`), the reviewed home profile mechanism (`configure openclaw` with `claude_home` and `home_revision`) and the Claude model policy profiles are implemented and tested, and are kept for possible later use. They are not part of the production state. The prepared cutover plan and its hash are on hold and **not released for execution**. Resuming requires a fresh inventory, a newly created plan with re-verified hash against the then-current status, and explicit operator approval for that plan.
 

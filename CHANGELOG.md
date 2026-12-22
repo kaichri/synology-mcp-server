@@ -3,6 +3,29 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
+## [Unreleased]
+
+### Added
+
+- `nas plan release` / `nas apply release`: one approval for the complete deployment of one or more managed
+  services, with the rollback strategy as part of the plan. No password prompt; the sudo rules are unchanged.
+- Automatic return to the predecessor after a failed cutover. It is limited to unchanged SQLite schemas; an
+  incompatible migration is held with its verified backup, and `rollback --target <backup>` restores both.
+- `api-client-create`, `-rotate`, `-revoke` and `-accept` for the CK MCP read key of OpenPortfolio, and a release
+  profile that moves the API client registry to a directory mount. No restart or state re-pin.
+
+### Changed
+
+- Plan digests bind the relevant state of the affected services and expire after four hours. Healthchecks and
+  unrelated services no longer make a plan stale. Real drift is reported by service and property.
+- Failed builds are repeated with identical input and no longer leave a pending operation.
+- A plain `rollback` is refused if a recorded migration made the data unreadable for the predecessor.
+
+### Fixed
+
+- `INSTALLED_ARTIFACTS` names the helpers installed with v0.6.1, so the next `nas update` is accepted.
+- Docker build state is no longer written to the integrity-checked program directory.
+
 ## [0.6.0] - 2026-12-22
 
 **v0.6.0 – OpenPortfolio Integration & NAS-Admin Baseline**
