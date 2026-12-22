@@ -215,7 +215,9 @@ def foreign_container(engine, name):
 
 
 def foreign_mount(engine, name):
-    engine.items[name]["Mounts"].append({"Type": "volume", "Name": "x", "Destination": "/x", "Source": "/x", "RW": True})
+    engine.items[name]["Mounts"].append({"Type": "volume", "Name": "x", "Destination": "/x", "RW": True,
+                                         "Source": str(engine.root / "volumes" / "x" / "_data")})
+    engine.items[name]["HostConfig"]["Mounts"].append({"Type": "volume", "Source": "x", "Target": "/x"})
 
 
 def foreign_network(engine, name):
@@ -246,7 +248,8 @@ def test_external_drift_during_the_release_stops_before_the_cutover(engine, monk
     service = "ck-mcp" if victim == "synology-mcp" else victim
     assert result["status"] == "operator-required" and "create" not in verbs(engine)
     assert label in result["reason"] and service in result["reason"]
-    assert engine.state()["pending"]["operation"] == result["operation"]
+    # Nothing was replaced: only an interrupted service leaves an operation to recover.
+    assert bool(engine.state()["pending"]) is (change is foreign_stop)
 
 
 def test_replaced_secret_stops_the_cutover_and_returns(engine, monkeypatch, tmp_path):
@@ -456,3 +459,67 @@ def test_acceptance_that_already_fails_blocks_before_any_change(engine, monkeypa
         control.run("release", release(built(service)))
     assert engine.running() == before and verbs(engine) == []
     assert engine.status()["pending"] is None and engine.state()["generation"] == 0
+
+
+@pytest.mark.parametrize("change, label", CHANGES[:3])
+def test_change_during_the_preflight_is_not_taken_as_the_approved_state(engine, monkeypatch, change, label):
+    original = resources.accept
+
+    def accept(service, item):
+        original(service, item)
+        change(engine, NAMES["ck-mcp"])
+
+    monkeypatch.setattr(resources, "accept", accept)
+    with pytest.raises(ops.Rejected, match="ck-mcp .*" + label):
+        control.run("release", release(built("ck-mcp")))
+    assert verbs(engine) == [] and engine.state()["generation"] == 0
+
+
+@pytest.mark.parametrize("change, label", CHANGES[:3])
+def test_single_deploy_refuses_a_change_during_its_build(engine, monkeypatch, change, label):
+    original = ops.candidate
+
+    def candidate(*args):
+        result = original(*args)
+        change(engine, NAMES["ck-mcp"])
+        return result
+
+    monkeypatch.setattr(ops, "candidate", candidate)
+    with pytest.raises(ops.Rejected, match="ck-mcp .*" + label):
+        control.run("deploy", packet("deploy", "ck-mcp", built("ck-mcp")["source"]["build"]))
+    assert "create" not in verbs(engine)
+
+
+# ---------------------------------------------------------------- reviewed external changes
+
+@pytest.mark.parametrize("change", [foreign_container, foreign_mount])
+def test_intended_external_change_is_accepted_after_review(engine, change):
+    change(engine, NAMES["worker-mcp"])
+    with pytest.raises(ops.Rejected, match="nas plan accept worker-mcp"):
+        control.run("release", release(built("worker-mcp")))
+    control.run("accept", packet("accept", "worker-mcp"))
+    assert control.run("release", release(built("worker-mcp")))["status"] == "completed"
+
+
+def test_accepted_network_of_an_enrolled_service(engine):
+    foreign_network(engine, NAMES["openportfolio"])
+    control.run("accept", packet("accept", "openportfolio"))
+    assert engine.status()["services"]["openportfolio"]["network_match"] is True
+
+
+def test_accept_is_bound_to_the_reviewed_change(engine):
+    foreign_mount(engine, NAMES["worker-mcp"])
+    raw = packet("accept", "worker-mcp")
+    foreign_container(engine, NAMES["worker-mcp"])
+    with pytest.raises(ops.Rejected, match="stale"):
+        control.run("accept", raw)
+
+
+def test_accept_keeps_the_container_rules(engine):
+    foreign_container(engine, NAMES["worker-mcp"])
+    engine.items[NAMES["worker-mcp"]]["HostConfig"]["Privileged"] = True
+    with pytest.raises(ops.Rejected, match="unsupported host access"):
+        control.run("accept", packet("accept", "worker-mcp"))
+    engine.items[NAMES["worker-mcp"]]["HostConfig"]["Privileged"] = False
+    with pytest.raises(ops.Rejected, match="nothing to accept"):
+        control.run("accept", packet("accept", "ck-mcp"))

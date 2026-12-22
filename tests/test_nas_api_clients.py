@@ -353,9 +353,23 @@ def test_foreign_registry_change_blocks_deployments_until_reviewed(engine):
         control.run("release", packet("release", "*", MIGRATION))
     revoke()
     assert engine.status()["services"]["openportfolio"]["registry"]["match"] is False
-    accepted = control.run("api-client-accept", packet("api-client-accept", "openportfolio", {"client": "*"}))
-    assert [row["id"] for row in accepted["result"]["clients"]][-1] == "intruder"
+    with pytest.raises(ops.Rejected, match="changed outside"):
+        control.run("rollback", packet("rollback", "openportfolio"))
+    raw = packet("accept", "openportfolio")
+    assert clients(engine)[-1]["id"] == "intruder"
+    control.run("accept", raw)
     assert engine.status()["services"]["openportfolio"]["registry"]["match"] is True
+
+
+def test_acceptance_is_bound_to_the_reviewed_registry(engine):
+    directory = migrate(engine)
+    tamper(directory)
+    raw = packet("accept", "openportfolio")
+    data = json.loads((directory / "clients.json").read_bytes())
+    data["clients"][-1]["scopes"] = ["operations:prepare"]
+    resources._write_registry(str(directory), data)
+    with pytest.raises(ops.Rejected, match="stale"):
+        control.run("accept", raw)
 
 
 def test_foreign_registry_change_during_a_release_stops_it(engine, monkeypatch):

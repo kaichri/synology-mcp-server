@@ -82,7 +82,7 @@ READS = ("status", "diagnose", "backups", "profiles", "discover", "export-image"
 CLAUDE_ACTIONS = ("claude-login", "claude-models", "claude-models-rollback")
 SEARCH_LEDGER_ACTIONS = ("search-ledger-lock", "search-ledger-unlock")
 # Technical API clients of OpenPortfolio that NAS administration may create for CK MCP.
-API_CLIENT_ACTIONS = ("api-client-create", "api-client-rotate", "api-client-revoke", "api-client-accept")
+API_CLIENT_ACTIONS = ("api-client-create", "api-client-rotate", "api-client-revoke")
 API_CLIENTS = {"ck-mcp-read": {"kind": "read", "scopes": ["portfolio:read"]}}
 API_CLIENTS_ENV = "OPENPORTFOLIO_API_CLIENTS_FILE"
 API_CLIENTS_FILE = "clients.json"
@@ -90,7 +90,7 @@ API_CLIENT_RELOAD_SECONDS = 5
 API_CLIENT_FIELDS = {"id", "keyId", "tokenSha256", "scopes", "notBefore", "expiresAt"}
 CHANGES = ("build", "deploy", "promote", "configure", "start", "stop", "restart",
            "backup", "restore", "rollback", "recover", "requalify", "enroll",
-           "save-profile", "repair-permissions", "reconnect", "release", *CLAUDE_ACTIONS, *SEARCH_LEDGER_ACTIONS,
+           "save-profile", "repair-permissions", "reconnect", "release", "accept", *CLAUDE_ACTIONS, *SEARCH_LEDGER_ACTIONS,
            *API_CLIENT_ACTIONS)
 
 
@@ -202,7 +202,9 @@ def accept(service, item):
         ops.require([portfolio_request(item, "/healthz"), portfolio_request(item, "/api/v1/summary")] == [200, 401],
                     "portfolio acceptance failed")
         if registry_mount(item) is not None:
-            ops.require(registry_view(item) == registry_state(item)["identity"], "container sees another API registry")
+            state = registry_state(item)
+            ops.require(state["match"] is not False and registry_view(item) == state["identity"],
+                        "container sees another API registry")
 
 
 def portfolio_request(item, path, token=None):
@@ -333,12 +335,14 @@ def _save_record(record):
     temporary.replace(path)
 
 
-def _change_registry(change, item=None):
+def _change_registry(change, item=None, trusted_only=False):
     """Apply one change to every current location. A foreign modification stays visible as drift."""
     with registry_lock():
         record = _registry_record(item)
         data = _read_registry(record["locations"][0])
-        trusted = record["digest"] in (None, ops.digest(ops.encode(data)))
+        # Without a reviewed digest there is nothing to carry forward.
+        trusted = record["digest"] == ops.digest(ops.encode(data))
+        ops.require(trusted or not trusted_only, "API registry changed outside")
         result = change(data)
         for location in record["locations"]:
             _write_registry(location, data)
@@ -378,11 +382,16 @@ def registry_view(item):
         return ops.digest(ops.encode(json.loads(stream.read(65537))))
 
 
-def adopt_registry(item):
-    """Record the approved content once, so later foreign changes are recognized."""
+def adopt_registry(item, approved=None):
+    """Trust the mounted content from now on. Operations pass the identity the operator approved."""
     with registry_lock():
         record = _registry_record(item)
-        record["digest"] = ops.digest(ops.encode(_read_registry(record["locations"][0])))
+        location = registry_mount(item)["Source"]
+        digest = ops.digest(ops.encode(_read_registry(location)))
+        ops.require(approved in (None, digest), "API registry changed since the approval")
+        if location not in record["locations"]:
+            record["locations"] = [location]
+        record["digest"] = digest
         _save_record(record)
 
 
@@ -415,6 +424,7 @@ def spread_registry(item):
         if location in record["locations"]:
             return
         data = _read_registry(record["locations"][0])
+        ops.require(record["digest"] == ops.digest(ops.encode(data)), "API registry changed outside")
         path = Path(location)
         if location == registry_directory(location) and not path.is_dir():
             path.mkdir(mode=0o750)
@@ -446,12 +456,9 @@ def settle_registry(item):
 
 
 def validate_api_client(action, payload):
-    fields = {"client"} if action in ("api-client-revoke", "api-client-accept") else {"client", "days"}
+    fields = {"client"} if action == "api-client-revoke" else {"client", "days"}
     ops.require(isinstance(payload, dict) and set(payload) == fields, "invalid API client request")
-    if action != "api-client-accept":
-        ops.require(isinstance(payload["client"], str) and payload["client"] in API_CLIENTS, "unknown API client")
-    else:
-        ops.require(payload["client"] == "*", "unknown API client")
+    ops.require(isinstance(payload["client"], str) and payload["client"] in API_CLIENTS, "unknown API client")
     if "days" in fields:
         ops.require(type(payload["days"]) is int and 1 <= payload["days"] <= 400, "invalid API key lifetime")
 
@@ -527,7 +534,7 @@ def issue_api_client(portfolio, ck, client, days, rotate):
         data["clients"] = [row for row in data["clients"] if row["id"] != client or _active(row)] + [entry]
         return active
 
-    old = _change_registry(add, portfolio)
+    old = _change_registry(add, portfolio, trusted_only=True)
     previous = _current_token(ck, client)
     try:
         # Few attempts only: OpenPortfolio limits failed authentications per address.

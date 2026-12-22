@@ -366,6 +366,7 @@ def describe_release(status, payload, approved, expires, warnings):
                 "nas plan rollback " + service + (" --target " + backup if service != "openclaw" else ""))
         units.append({
             "service": service, "container": row["id"], "image": row["image"], "health": row["health"],
+            "networks": sorted(row["isolation"]["networks"]),
             "target": target.get("revision") if isinstance(target, dict) else target,
             "profile": unit["profile"], "interrupts": resources.group(service), "rollback": back})
     return {"plan": "%s.%d" % (approved, expires), "action": "release",
@@ -401,6 +402,7 @@ def release_command(settings, args):
     payload = release_payload(settings, json.loads(Path(args.target).read_bytes()), status)
     warnings = artifact_warnings(settings, status)
     ops.require(status["qualified"] and not status["pending"], "NAS administration is busy or not qualified")
+    control.require_pinned(status, control.scope("release", "*", payload))
     if args.command == "plan":
         expires = status["time"] + control.APPROVAL_TTL
         return describe_release(status, payload, control.approval(status, "release", "*", payload, expires),
@@ -515,8 +517,7 @@ def main():
         resources.validate_search_ledger_payload(args.action, payload)
     elif args.action in resources.API_CLIENT_ACTIONS:
         ops.require(args.service == "openportfolio", "API client action is OpenPortfolio only")
-        payload = {"client": "*"} if args.action == "api-client-accept" else {
-            "client": args.target, "days": args.days}
+        payload = {"client": args.target, "days": args.days}
         resources.validate_api_client(args.action, payload)
     elif args.action in ("restore", "enroll") or (args.action == "rollback" and args.target):
         ops.require(args.target and re.fullmatch("[0-9a-f]{64}", args.target), "provide resource id")
@@ -558,6 +559,8 @@ def main():
         ops.require(args.target or row["rollback"]["ready"], control.unproven(row["rollback"]))
     if args.action == "promote":
         ops.require(args.service in status["builds"], "no prepared image")
+    if args.action == "accept":
+        ops.require(control.drift(status["services"][args.service]), "nothing to accept")
     if args.command == "plan":
         if scoped and args.service == "openclaw" and "home_revision" in payload:
             ops.require(not warnings, "install the inventory-capable NAS management release first")
@@ -573,6 +576,7 @@ def main():
                 "maintenance": resources.group(args.service) if args.action in
                 ("backup", "deploy", "promote", "configure", "recover") else
                 [args.service] if args.action in ("start", "stop", "restart", "rollback") else [],
+                **({"accepts": control.drift(status["services"][args.service])} if args.action == "accept" else {}),
                 "includes_backup": args.action in ("backup", "deploy", "promote", "configure"),
                 "warnings": warnings,
                 "status": status}

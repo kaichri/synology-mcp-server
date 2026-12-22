@@ -98,9 +98,10 @@ def read_status():
         item = ops.inspect(name) if name in present else None
         info = ops.summary(item) if item else None
         try:
-            pinned = bool(item and ops.mount_identity(item) == installation["mounts"][service])
+            mounts = ops.mount_identity(item) if item else None
         except (ValueError, OSError):
-            pinned = False
+            mounts = None
+        pinned = mounts is not None and mounts == installation["mounts"][service]
         network_pin = network_pins.get(service)
         network_match = network_pin is None or (item is not None and
                                                 ops.network_identity(item) == network_pin)
@@ -116,7 +117,7 @@ def read_status():
         previous = name + "-nas-previous"
         saved = ops.inspect(previous) if previous in present else None
         services[service] = {"current": info, "previous": ops.summary(saved) if saved else None,
-                             "mounts_match": pinned, "restriction": restriction,
+                             "mounts": mounts, "mounts_match": pinned, "restriction": restriction,
                              "network_match": network_match,
                              "managed": bool(info and info["id"] == state["current"][service]),
                              "rollback": saved and {
@@ -296,7 +297,7 @@ def run_revocation(raw):
 
 
 def run_api_client(action, operation, payload, status, state):
-    require_pinned(status, ["ck-mcp"] if action == "api-client-accept" else ["openportfolio", "ck-mcp"])
+    require_pinned(status, ["openportfolio", "ck-mcp"])
     portfolio = ops.inspect(ops.SERVICES["openportfolio"])
     ck = ops.inspect(ops.SERVICES["ck-mcp"])
     ops.recipe("openportfolio", portfolio)
@@ -305,12 +306,8 @@ def run_api_client(action, operation, payload, status, state):
     for member in ("openportfolio", "ck-mcp"):
         state.setdefault("touched", {})[member] = state["generation"]
     save(state)
-    if action == "api-client-accept":
-        resources.adopt_registry(portfolio)
-        result = {"clients": resources.registry_state(portfolio)["clients"]}
-    else:
-        result = resources.issue_api_client(portfolio, ck, payload["client"], payload["days"],
-                                            action == "api-client-rotate")
+    result = resources.issue_api_client(portfolio, ck, payload["client"], payload["days"],
+                                        action == "api-client-rotate")
     state["last"] = dict(operation=operation, action=action, service="openportfolio")
     save(state)
     event(action=action, operation=operation, result="ok", key=result.get("key"), revoked=result.get("revoked"))
@@ -320,7 +317,8 @@ def run_api_client(action, operation, payload, status, state):
 def require_pinned(status, members, message="service drift"):
     for member in members:
         found = drift(status["services"][member])
-        ops.require(not found, message + ": " + member + " (" + ",".join(found) + ")")
+        ops.require(not found, message + ": " + member + " (" + ",".join(found) + "); undo the external change or "
+                    "review and accept it with: nas plan accept " + member)
 
 
 def build_image(service, payload, build):
@@ -431,8 +429,11 @@ def exchange(service, image, current, profile, keys, state, backup_id, release, 
     """
     name = ops.SERVICES[service]
     original = ops.inspect(name)
+    start = approved(profile)
+    ops.require(original["Id"] == start["container"], "service drift: " + service + " (container)")
     saved = {key: state.get(key, {}).get(service) for key in SERVICE_STATE}
-    pins = ops.mount_identity(original), ops.network_identity(original)
+    pins = start["mounts"], start["network"]
+    planned = dict(start, image=image, state=True, mounts=ops.mount_identity(current))
     before = resources.schemas(original)
     created = []
 
@@ -453,20 +454,22 @@ def exchange(service, image, current, profile, keys, state, backup_id, release, 
         ops.switch(service, image, current, release, checkpoint)
         secrets_unchanged(service, current, profile, keys)
         candidate = ops.inspect(name)
-        ops.require([candidate["Id"]] == created and candidate["Image"] == image, "unexpected replacement")
+        ops.require([candidate["Id"]] == created, "unexpected replacement")
         resources.accept(service, candidate)
-        # Commit only what was just verified. An exception here still returns to the predecessor.
-        mounts = ops.mount_identity(candidate)
+        # Commit exactly the approved transition. A difference still returns to the predecessor.
+        planned["container"] = candidate["Id"]
+        found = deviation(service, planned, observe(service))
+        ops.require(not found, "service drift: " + service + " (" + ",".join(found) + ")")
     except Exception as error:
         reason = failure_reason(error)
         event(action="exchange", service=service, result="failed", reason=reason)
         outcome = revert(service, original, pins, created, before, saved, state, backup_id, release, mode)
         return dict(outcome, reason=reason)
     state["current"][service] = candidate["Id"]
-    state.setdefault("mounts", {})[service] = mounts
+    state.setdefault("mounts", {})[service] = planned["mounts"]
     state.setdefault("attention", {}).pop(service, None)
     save(state)
-    return {"status": "done", "container": candidate["Id"],
+    return {"status": "done", "container": candidate["Id"], "expected": planned,
             "data_changed": not resources.data_compatible(service, before, resources.schemas(candidate), candidate)}
 
 
@@ -537,13 +540,28 @@ def check_release(payload, status):
     return builds
 
 
-def observe(service):
-    item = ops.inspect(ops.SERVICES[service])
+def approved(row):
+    """The state the operator approved. Only transitions verified by an operation may change it."""
+    current = row["current"]
+    result = {"container": current["id"], "image": current["image"],
+              "state": current["status"] not in ("created", "exited", "dead"),
+              "mounts": row["mounts"], "network": current["isolation"]["networks"]}
+    if row.get("registry"):
+        result["registry"] = True
+    return result
+
+
+def observe(service, item=None):
+    item = item or ops.inspect(ops.SERVICES[service])
     result = {"container": item["Id"], "image": item["Image"], "state": item["State"]["Running"],
               "mounts": ops.mount_identity(item), "network": ops.network_identity(item)}
     if service == "openportfolio" and resources.registry_mount(item) is not None:
-        result["registry"] = resources.registry_state(item)["match"]
+        result["registry"] = resources.registry_state(item)["match"] is not False
     return result
+
+
+def deviation(service, before, now):
+    return [key for key in before if now.get(key) != before[key]]
 
 
 def require_expected(expected):
@@ -556,7 +574,7 @@ def require_expected(expected):
             now = observe(service)
         except (OSError, ValueError, StopIteration, subprocess.SubprocessError):
             now = {}
-        found = [key for key in before if now.get(key) != before[key]]
+        found = deviation(service, before, now)
         ops.require(not found, "service drift: " + service + " (" + ",".join(found) + ")")
 
 
@@ -595,12 +613,12 @@ def run_release(operation, payload, builds, status, state):
         if service == "worker-mcp":
             ops.require(resources.model_probe(resources.environment(rehearsal)) == "available",
                         "worker model unavailable")
-    if "openportfolio" in members:
-        portfolio = ops.inspect(ops.SERVICES["openportfolio"])
-        if resources.registry_mount(portfolio) is not None:
-            # The approval was bound to exactly this content.
-            resources.adopt_registry(portfolio)
-    expected = {member: observe(member) for member in members}
+    registry = (status["services"].get("openportfolio") or {}).get("registry")
+    if "openportfolio" in members and registry and registry["match"] is None:
+        resources.adopt_registry(ops.inspect(ops.SERVICES["openportfolio"]), registry["identity"])
+    # Compare with the approved status, never with a fresh observation of a changed system.
+    expected = {member: approved(status["services"][member]) for member in members}
+    require_expected(expected)
 
     event(action="release", operation=operation, result="started", services=targets)
     state["generation"] += 1
@@ -658,7 +676,10 @@ def run_release(operation, payload, builds, status, state):
                 # A broken service cannot pass the health gate after the backup. Keep it stopped.
                 ops.docker("stop", "--time", "30", expected[service]["container"], timeout=90)
                 expected[service]["state"] = False
+            # The replacement is built from this inspection, so it must be the approved one itself.
             current = ops.inspect(name)
+            found = deviation(service, expected[service], observe(service, current))
+            ops.require(not found, "service drift: " + service + " (" + ",".join(found) + ")")
             keys = apply_profile(service, current, unit["profile"]) if unit["profile"] is not None else []
             ops.backup(service, entry["backup"], backup, release)
             require_expected(expected)
@@ -668,17 +689,21 @@ def run_release(operation, payload, builds, status, state):
         except Exception as error:
             entry["status"] = "unchanged"
             reason = failure_reason(error)
-            try:
+            running = clean = False
+            with contextlib.suppress(Exception):
                 if service in broken and status["services"][service]["current"]["status"] == "running":
                     ops.docker("start", expected[service]["container"], timeout=90)
                     expected[service]["state"] = True
-                require_expected(expected)
                 for member in resources.group(service):
                     if expected[member]["state"] and member not in broken:
                         release.healthy({"container": ops.SERVICES[member]}, expected[member]["image"], wait=125)
-            except Exception:
-                return finish("operator-required", reason, resolved=False)
-            return finish("stopped" if len(report["units"]) > 1 else "not-applied", reason)
+                running = True
+                require_expected(expected)
+                clean = True
+            if clean:
+                return finish("stopped" if len(report["units"]) > 1 else "not-applied", reason)
+            # Nothing was replaced. Without an interrupted service there is nothing to recover.
+            return finish("operator-required", reason, resolved=running)
         progress("cutover", service)
         try:
             outcome = exchange(service, images[service], current, status["services"][service], keys, state,
@@ -686,13 +711,14 @@ def run_release(operation, payload, builds, status, state):
         except Exception as error:
             entry["status"] = "operator-required"
             return finish("operator-required", failure_reason(error), resolved=False)
+        if outcome["status"] == "done":
+            expected[service] = outcome.pop("expected")
         entry.update(outcome, seconds=round(time.monotonic() - started, 1))
         if moved and outcome["status"] != "held":
             # While a service is held, both locations stay current for either way forward.
             resources.settle_registry(ops.inspect(name))
         if outcome["status"] != "done":
             return finish(outcome["status"], outcome["reason"])
-        expected[service] = observe(service)
         if unit["profile"] is not None:
             resources.save_profile(service, unit["profile"])
     try:
@@ -787,6 +813,11 @@ def run(action, raw):
         ops.require(shared and "ck-worker-internal" not in current["NetworkSettings"]["Networks"] and
                     ops.docker("network", "inspect", "--format", "{{.Id}}", "ck-worker-internal") == shared,
                     "network already connected or changed")
+    elif action == "accept":
+        ops.require(current is not None, "service container is missing")
+        ops.require(drift(profile), "nothing to accept")
+        ops.recipe(service, current)
+        ops.require(ops.mount_identity(current) == profile["mounts"], "changed during preflight")
     elif action == "requalify":
         ops.require(sys.version_info[:2] == (3, 8) and
                     ops.docker("version", "--format", "{{.Server.Version}}").startswith("24.0.") and
@@ -848,6 +879,8 @@ def run(action, raw):
             ops.require(record.get("container") == saved["Id"] and record["backup"] == payload,
                         "backup does not belong to this predecessor")
             restore_folder = resources.verified_backup(service, payload, backup)
+        ops.require("registry" not in drift(profile), "API registry changed outside; review it with: "
+                    "nas plan accept " + service)
         ops.recipe(service, saved)
         installation = json.loads((ops.BASE / "baseline.json").read_bytes())
         pinned = (state.get("previous_mounts", {}).get(service) or installation["mounts"].get(service)
@@ -905,6 +938,13 @@ def run(action, raw):
     elif action == "reconnect":
         ops.docker("network", "connect", "--alias", name, shared, current["Id"])
         ops.recipe(service, ops.inspect(name))
+    elif action == "accept":
+        if profile.get("registry"):
+            resources.adopt_registry(current, profile["registry"].get("identity"))
+        state["current"][service] = current["Id"]
+        state.setdefault("mounts", {})[service] = profile["mounts"]
+        if service in state.get("enrolled", {}):
+            state["enrolled"][service]["network"] = profile["current"]["isolation"]["networks"]
     elif action == "save-profile":
         resources.save_profile(service, payload)
     elif action == "repair-permissions":
@@ -979,13 +1019,14 @@ def run(action, raw):
             state["pending"]["retired"] = previous
             state["pending"]["retired_mounts"] = state.get("previous_mounts", {}).get(service)
             save(state)
+        planned_mounts = ops.mount_identity(current)
+        require_expected({member: approved(status["services"][member]) for member in group})
         original = ops.inspect(name)
         remember_data(state, service, original, resources.schemas(original), operation)
         archive(name, "-nas-previous", previous)
         state["previous"][service] = current["Id"]
-        # The running container still carries the pinned mounts (checked in preflight).
-        state.setdefault("previous_mounts", {})[service] = ops.mount_identity(ops.inspect(name))
-        state.setdefault("previous_networks", {})[service] = ops.network_identity(ops.inspect(name))
+        state.setdefault("previous_mounts", {})[service] = profile["mounts"]
+        state.setdefault("previous_networks", {})[service] = profile["current"]["isolation"]["networks"]
         state["pending"]["candidate"] = image
         if scoped:
             state["pending"].update(cutover=operation, candidate_mounts=ops.mount_identity(current),
@@ -1059,8 +1100,7 @@ def run(action, raw):
     if action in ("deploy", "configure", "promote", "enroll", "rollback"):
         state["current"][service] = result["id"]
     if action in ("deploy", "configure", "promote"):
-        replaced = ops.inspect(name)
-        state.setdefault("mounts", {})[service] = ops.mount_identity(replaced)
+        state.setdefault("mounts", {})[service] = planned_mounts
     if action in ("deploy", "configure", "promote", "rollback"):
         state.setdefault("attention", {}).pop(service, None)
     if action == "rollback":
