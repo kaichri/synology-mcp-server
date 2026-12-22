@@ -51,8 +51,8 @@ Not part of v0.5.0: aggregation by default in `web_search`, Firecrawl Keyless, S
 
 ## OpenPortfolio integration (OpenPortfolio M6, unreleased)
 
-- [x] Optional OAuth-only, operator-allowlisted REST client for OpenPortfolio with 12 read tools and 3 proposal tools; owner approval happens in OpenPortfolio. Implemented and tested locally on 2026-12-21.
-- [ ] Independent functional and security review, then a separately approved release and deployment (keys, extra_hosts mapping, reverse proxy check). No deployment before approval.
+- [x] Optional OAuth-only, operator-allowlisted REST client for OpenPortfolio with 12 read tools and 3 proposal tools; owner approval happens in OpenPortfolio. Ported to CK MCP v0.5.0 and verified locally on 2026-12-22; see the M6.1 handoff in `docs/openportfolio-integration.md`.
+- [ ] Independent M6.1 functional and security review, then a separately approved release and deployment (keys, extra_hosts mapping, reverse proxy check). No deployment before approval.
 
 ## Separate maintenance backlog
 

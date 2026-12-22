@@ -1,7 +1,7 @@
 # OpenPortfolio integration (optional)
 
-Status: implemented and tested locally (OpenPortfolio milestone M6, 2026-12-21). **Not deployed.** Activation
-requires the independent functional and security review and an explicit deployment approval.
+Status: ported to CK MCP v0.5.0 and verified locally on 2026-12-22 (OpenPortfolio milestone M6). **Not deployed.**
+The M6.1 independent functional and security review and an explicit deployment approval remain required.
 
 CK MCP connects AI clients to a private [OpenPortfolio](https://github.com/kaichri/open-portfolio) instance,
 similar to how the separate Parqet connector works for Parqet. CK MCP is a technical **API client of the
@@ -97,3 +97,24 @@ resending; resending with the same `request_id` and identical body is idempotent
 TLS verification, redirects, timeouts, size limits, token echo, argument validation, the cash aggregation,
 multipart import previews, LAN hiding and OAuth scopes, and the absence of Parqet tools. No live OpenPortfolio
 instance is needed.
+
+## M6.1 review handoff (2026-12-22)
+
+- **CK MCP release base:** `72919c83594cb39b9b52cd968967e715aa1a14fc` (`v0.5.0`, `origin/main` after fetch).
+- **Original local M6:** `51f760dda328ea612647f8b76065df3734fe1980`; preserved by local ref
+  `backup/openportfolio-m6-51f760d`.
+- **Port:** branch `feature/openportfolio-m6`, worktree `D:\mcp-server.wt-openportfolio-m6`; cherry-pick commit
+  `44230c973b49eb551396302ec40ed722c54c3be5`.
+- **Transport hardening:** commit `9aef658ed2393d17675c571bfbd15eaac8b9c222`. The cash aggregation now has one
+  shared deadline and one aggregate 2 MiB response-body budget; ordinary tools retain one request per call.
+- **OpenPortfolio reference:** `8533c3c85ea3d1c56009116bd4c98bd88477be83` at `D:\open-portfolio`, unchanged.
+  Its `HANDOFF.md` and review reports were not modified.
+- **Verification:** `tests/test_openportfolio.py` 39 passed; full offline suite 1436 passed, 10 skipped using
+  Python 3.13.15 and synthetic fixtures. The 15 tool definitions and all 13 operation kinds were checked against
+  the OpenPortfolio reference. OAuth/LAN/legacy gates, scopes, operator allowlist, separate keys and proposal-only
+  writes remain covered. The optional v0.5.0 `web_search_multi` gate remains intact.
+- **Review:** the read-only review's medium cash fan-out finding was remediated; its final re-review found no
+  concrete remaining blocker. The official independent M6.1 review is still pending.
+- **Review head:** `feature/openportfolio-m6`; the handoff commit is the final HEAD and its exact ID is recorded
+  in the accompanying review response. No productive `main` change, push, deployment, NAS change, productive
+  token or real financial data was used.
