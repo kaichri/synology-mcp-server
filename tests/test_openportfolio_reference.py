@@ -1,4 +1,4 @@
-"""Opt-in reference contract tests against an isolated OpenPortfolio 8533c3c server (M6.1a).
+"""Opt-in reference contract tests against an isolated OpenPortfolio server (M6.1a, M6.3b contract).
 
 They run only when the M6_REFERENCE_* environment variables point to a throwaway server
 with synthetic data; the offline pytest suite skips them. See docs/openportfolio-integration.md
@@ -28,7 +28,7 @@ from listeners import OPENPORTFOLIO_TOOLS
 REFERENCE = os.environ.get("M6_REFERENCE_URL")
 pytestmark = pytest.mark.skipif(
     not REFERENCE,
-    reason="set M6_REFERENCE_* variables to run against an isolated OpenPortfolio 8533c3c server",
+    reason="set M6_REFERENCE_* variables to run against an isolated OpenPortfolio server",
 )
 
 CSV_HEADER = (
@@ -160,12 +160,50 @@ def test_reference_parqet_import_preview_and_unchanged_ledger(reference):
     assert batch["sourceType"] == "PARQET_HISTORICAL_SYNTHETIC"
     assert batch["status"] == "PREVIEW_READY"
     assert batch["totals"]["readyCount"] == 1
-    assert batch["items"][0]["status"] == "READY"
+    assert "items" not in batch  # the preview answer is a summary (M6.3b)
     assert reference.ledger_total() == before
     stored = run(op.imports, "batch", batch["id"])
     assert stored["ok"] and stored["data"]["id"] == batch["id"]
+    assert stored["data"]["items"][0]["status"] == "READY" and stored["data"]["itemsPage"]["total"] == 1
+    conflicts = run(op.imports, "batch", batch["id"], "CONFLICT_REVIEW", 50, 0)
+    assert conflicts["ok"] and conflicts["data"]["items"] == [] and conflicts["data"]["itemsPage"]["total"] == 0
     transactions = run(op.transactions, None, "all", None, None, None, None, 50, 0)
     assert transactions["ok"] and transactions["data"]["total"] == before
+
+
+def test_reference_import_commit_needs_the_current_owner_review(reference):
+    """M6.3b: valid resolutions only, approval bound to the displayed review, compact result."""
+    tag = uuid.uuid4().hex[:8]
+    depot = reference.create_account("M63B Depot " + tag, "DEPOT", True)
+    cash = reference.create_account("M63B Cash " + tag, "CASH", True)
+    csv = "\n".join([CSV_HEADER] + [
+        f"PARQET_SYNTHETIC_EXAMPLE_V0;M63B-{tag}-{i};2026-01-15;2026-01-17;BUY;IE00B4L5Y983;"
+        f"Synthetic World UCITS ETF;ETF;{i + 1};100.00;EUR;;{i + 1}00.00;0.00;0.00;-{i + 1}00.00;EUR" for i in range(60)
+    ]) + "\n"
+    preview = run(op.import_preview, "PARQET_HISTORICAL_SYNTHETIC", depot, "synthetic.csv",
+                  base64.b64encode(csv.encode()).decode(), cash, "2026-04-30")
+    assert preview["ok"] and preview["data"]["totals"]["readyCount"] == 60, preview
+    batch = preview["data"]["id"]
+    row = run(op.imports, "batch", batch, None, 50, 50)["data"]
+    assert len(row["items"]) == 10 and row["itemsPage"]["hasMore"] is False
+    body = {"expectedVersion": 0, "resolutions": {row["items"][0]["id"]: "SKIP_AS_DUPLICATE"}}
+    refused = run(op.operation_prepare, "import.commit", "m63b-bad-" + tag, body, batch, None)
+    assert refused["error"]["status"] == 422 and refused["error"]["upstream_code"] == "RESOLUTION_NOT_APPLICABLE"
+
+    before = reference.ledger_total()
+    prepared = run(op.operation_prepare, "import.commit", "m63b-ok-" + tag, {"expectedVersion": 0}, batch, None)
+    assert prepared["ok"], prepared
+    path = "/api/v1/operations/" + prepared["data"]["id"]
+    status, problem = reference.post(path + "/approve", {"payloadSha256": prepared["data"]["payloadSha256"]})
+    assert status == 422 and problem["code"] == "REVIEW_DIGEST_REQUIRED", (status, problem)
+    status, view = reference.get(path)
+    assert status == 200 and view["review"]["import"]["book"] == 60
+    status, done = reference.post(path + "/approve", {
+        "payloadSha256": view["payloadSha256"], "reviewSha256": view["reviewSha256"]})
+    assert status == 200 and done["status"] == "SUCCEEDED", (status, done)
+    seen = run(op.operations, prepared["data"]["id"], None, 20, 0)["data"]
+    assert seen["result"]["committedCount"] == 60 and "review" not in seen
+    assert reference.ledger_total() == before + 60
 
 
 def test_reference_costs_supports_only_account_id_filter(reference):

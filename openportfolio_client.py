@@ -47,6 +47,11 @@ MAX_RESPONSE_BYTES = 2 << 20
 MAX_REQUEST_BYTES = 64 << 10
 MAX_IMPORT_BYTES = 10 << 20
 MAX_CASH_ACCOUNTS = 20
+IMPORT_ROW_STATUSES = ("READY", "COMMITTED", "SKIPPED", "DUPLICATE_EXACT", "CONFLICT_REVIEW", "UNSUPPORTED_FORMAT",
+                       "PARSE_FAILED", "VALIDATION_FAILED")
+# OpenPortfolio rolled the write back before answering with one of these codes; a structured 429 (rate limit,
+# quota, busy) is refused before any effect. Every other 5xx on a write, above all one from the reverse proxy, proves nothing.
+_NOT_APPLIED = frozenset({"IMPORT_PREVIEW_TIMEOUT"})
 
 # Must match OpenPortfolio's closed operation registry (internal/api/operations_http.go).
 OPERATION_KINDS = (
@@ -192,6 +197,9 @@ async def _request(method, path, *, write=False, params=None, json_body=None, fi
     if _transport is not None:
         kwargs["transport"] = _transport
     clean = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
+    # Proposals, cancellations and previews change state; simulations and status reads do not.
+    mutating = write and method != "GET"
+    dispatched = {"dispatch": "possibly_sent"} if mutating else {}
     try:
         async with httpx2.AsyncClient(**kwargs) as client:
             async with client.stream(method, config.base_url + path, params=clean, json=json_body,
@@ -202,30 +210,41 @@ async def _request(method, path, *, write=False, params=None, json_body=None, fi
                     if response_budget is not None:
                         response_budget.remaining -= len(chunk)
                         check(response_budget.remaining >= 0, "RESPONSE_TOO_LARGE", status=response.status_code)
-                    check(size <= MAX_RESPONSE_BYTES, "RESPONSE_TOO_LARGE", status=response.status_code)
+                    check(size <= MAX_RESPONSE_BYTES, "RESPONSE_TOO_LARGE", status=response.status_code,
+                          **dispatched)
                     chunks.append(chunk)
                 status = response.status_code
+                retry_after = response.headers.get("retry-after", "")
                 body = b"".join(chunks)
     except Fault:
         raise
     except httpx2.TimeoutException:
-        raise Fault("TIMEOUT", dispatch="possibly_sent" if write else "unknown") from None
+        raise Fault("TIMEOUT", dispatch="possibly_sent" if mutating else "unknown") from None
     except Exception as exc:  # connection/TLS errors: class name only, never endpoint or token
-        raise Fault("UNAVAILABLE", cause=type(exc).__name__, dispatch="possibly_sent" if write else "unknown") from None
-    check(token not in body.decode("utf-8", "replace"), "REDACTED")
+        raise Fault("UNAVAILABLE", cause=type(exc).__name__, dispatch="possibly_sent" if mutating else "unknown") from None
+    check(token not in body.decode("utf-8", "replace"), "REDACTED", **dispatched)
     if 300 <= status < 400:
         raise Fault("REDIRECT_REFUSED", status=status)
     try:
         payload = json.loads(body) if body else None
     except ValueError:
         if status < 400:
-            raise Fault("RESPONSE", status=status) from None
+            raise Fault("RESPONSE", status=status, **dispatched) from None
         payload = None  # e.g. an HTML error page of the reverse proxy
     if status >= 400:
         problem = payload if isinstance(payload, dict) else {}
-        raise Fault("UPSTREAM", status=status, upstream_code=str(problem.get("code", ""))[:80],
-                    detail=str(problem.get("detail", ""))[:300], request_id=str(problem.get("requestId", ""))[:64],
-                    retryable=status in (429, 502, 503, 504))
+        upstream_code = str(problem.get("code", ""))[:80]
+        details = {"status": status, "upstream_code": upstream_code, "detail": str(problem.get("detail", ""))[:300],
+                   "request_id": str(problem.get("requestId", ""))[:64],
+                   "retryable": status in (429, 502, 503, 504)}
+        if mutating:
+            refused = bool(upstream_code) and (status == 429 or upstream_code in _NOT_APPLIED)
+            details["retryable"] = refused
+            if not refused and (status >= 500 or status == 408 or not upstream_code):
+                details.update(dispatched)
+        if status in (429, 503) and re.fullmatch(r"\d{1,6}", retry_after):
+            details["retry_after_seconds"] = int(retry_after)
+        raise Fault("UPSTREAM", **details)
     return payload
 
 
@@ -406,12 +425,19 @@ async def credit_simulation(kind, request):
     return {"data": await _request("POST", path, json_body=request), "simulation": True}
 
 
-async def imports(view, batch_id):
+async def imports(view, batch_id, status=None, limit=50, offset=0):
     _choice(view, ("batches", "batch", "migration_plan", "sync_status"), "view")
-    if view == "batch":
-        return {"data": await _request("GET", "/api/v1/imports/" + _id_path(_ident(batch_id, "batch_id", True)))}
-    path = {"batches": "/api/v1/imports", "migration_plan": "/api/v1/imports/migration/plan",
-            "sync_status": "/api/v1/integrations/coinbase"}[view]
+    check(not status or view == "batch", "ARGUMENT", field="status", reason="only for view=batch")
+    if view in ("batches", "batch"):
+        limit, offset = _page(limit, offset, 200 if view == "batch" else 100)
+        params = {"limit": limit, "offset": offset}
+        if view == "batches":
+            return {"data": await _request("GET", "/api/v1/imports", params=params)}
+        if status:
+            params["status"] = _choice(status, IMPORT_ROW_STATUSES, "status")
+        return {"data": await _request("GET", "/api/v1/imports/" + _id_path(_ident(batch_id, "batch_id", True)),
+                                       params=params)}
+    path = {"migration_plan": "/api/v1/imports/migration/plan", "sync_status": "/api/v1/integrations/coinbase"}[view]
     return {"data": await _request("GET", path)}
 
 
@@ -507,23 +533,25 @@ async def import_preview(source_type, target_account_id, filename, content_base6
     content_type = "application/pdf" if source_type == "FLATEX_PDF" else "text/csv"
     batch = await _request("POST", "/api/v1/imports", write=True, data=data,
                            files={"file": (filename, content, content_type)})
-    return {"data": batch, "next": "Preview only — the ledger is unchanged. To book it, propose kind=import.commit "
+    return {"data": batch, "next": "Preview only — the ledger is unchanged. This is a summary; read the rows page by "
+                                   "page with openportfolio_imports (view=batch, batch_id, optional status such as "
+                                   "CONFLICT_REVIEW). Every conflict needs a resolution. To book it, propose kind=import.commit "
                                    "with target_id=<batch id> and body {expectedVersion: <batch version>, "
                                    "resolutions?}; the owner must approve it in OpenPortfolio."}
 
 
-_TIMEOUT_HINTS = {
+_UNCLEAR_HINTS = {
     "operation_prepare": (
-        "OpenPortfolio did not answer in time. A proposal may exist: list openportfolio_operations and match "
+        "No usable answer from OpenPortfolio. A proposal may exist: list openportfolio_operations and match "
         "the same requestId before resending (there is no request_id filter); repeating the same requestId "
         "with an identical body is idempotent. Do not assume the write failed."
     ),
     "operation_cancel": (
-        "OpenPortfolio did not answer in time. The cancellation may or may not have been applied: check "
+        "No usable answer from OpenPortfolio. The cancellation may or may not have been applied: check "
         "openportfolio_operations with the operation_id before retrying. Do not assume the write failed."
     ),
     "import_preview": (
-        "OpenPortfolio did not answer in time. An import preview batch may exist: check openportfolio_imports "
+        "No usable answer from OpenPortfolio. An import preview batch may exist: check openportfolio_imports "
         "(view=batches) before uploading again. The preview never changes the ledger; do not assume the "
         "upload failed."
     ),
@@ -542,9 +570,13 @@ async def dispatch(operation, *args):
             error["detail"] = "Proposals need OPENPORTFOLIO_WRITE_TOKEN_FILE with a separate write-scoped key."
         elif fault.code == "FORBIDDEN":
             error["detail"] = "This OAuth identity is not an allowlisted OpenPortfolio operator."
-        elif fault.code == "TIMEOUT" and fault.details.get("dispatch") == "possibly_sent":
-            error["detail"] = _TIMEOUT_HINTS.get(getattr(operation, "__name__", ""), (
-                "OpenPortfolio did not answer in time. A write may have been received: check the matching "
+        elif fault.details.get("dispatch") == "possibly_sent":
+            # Timeouts, lost connections, gateway errors and unreadable answers: never "failed", always check.
+            error["next"] = "CHECK_STATUS"
+            if error.get("detail"):
+                error["upstream_detail"] = error["detail"]
+            error["detail"] = _UNCLEAR_HINTS.get(getattr(operation, "__name__", ""), (
+                "No usable answer from OpenPortfolio. A write may have been received: check the matching "
                 "status tool (openportfolio_operations or openportfolio_imports) before resending. Do not "
                 "assume the write failed."
             ))

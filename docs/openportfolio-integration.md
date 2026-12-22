@@ -110,6 +110,25 @@ operation: for `operation_prepare` list `openportfolio_operations` and match the
 identical body are idempotent; do not claim a booking succeeded until `openportfolio_operations` shows
 `SUCCEEDED`.
 
+The same rule holds for every other unclear answer to a write (M6.3b, S-09): a lost connection, an unreadable or
+oversized answer, or a 5xx/408 without proof of a rollback, in particular 502/503/504 from the reverse proxy.
+The error then carries `retryable: false`, `dispatch: "possibly_sent"`, `next: "CHECK_STATUS"` and the matching
+status hint. `retryable: true` on a write means that OpenPortfolio itself refused it before any effect: a
+structured 429 (rate limit, quota or `IMPORT_BUSY`) or the rolled back `IMPORT_PREVIEW_TIMEOUT` (503); `retry_after_seconds` is
+passed on when present. Daily quotas also answer 429, so follow `retry_after_seconds` instead of polling. CK MCP itself
+never repeats a write.
+
+### Import previews and rows (M6.3b)
+
+`openportfolio_import_preview` returns a summary (batch id, version, totals, documents) without rows. Read rows with
+`openportfolio_imports` view `batch` (`limit` up to 200, `offset`, optional row `status`, `itemsPage.hasMore`);
+view `batches` returns summaries (`limit` up to 100). Resolutions are accepted only for rows with status
+`CONFLICT_REVIEW` of the same batch (`RESOLUTION_NOT_APPLICABLE`, `UNKNOWN_RESOLUTION_ITEM`,
+`UNRESOLVED_CONFLICTS`, all 422). OpenPortfolio limits rows per batch, open previews, daily previews and daily proposals per
+key; unused previews expire. Its documentation lists the values. A finished `import.commit` reports
+`committedCount` and `skippedCount`; the booked events are available through `openportfolio_transactions`.
+CK MCP has no tool to discard a preview: the owner does that in OpenPortfolio.
+
 ### Income and Coinbase sync status
 
 `openportfolio_income` reports booked `DIVIDEND` events (gross, taxes, net), including staking rewards that were
@@ -228,7 +247,7 @@ functionality remains blocked; the image can be built and smoke-tested locally a
 | `openportfolio_credit` | read | `GET /api/v1/credit`, `/credit/risk`, `/credit/history`, `/credit/rates`, `/credit/reported-snapshots`, `/credit/scenarios` |
 | `openportfolio_collateral` | read | `GET /api/v1/credit/collateral`, `/credit/lending-factors` |
 | `openportfolio_credit_simulation` | read | `POST /api/v1/credit/stress`, `/credit/simulate-trade` (read-only simulations) |
-| `openportfolio_imports` | read | `GET /api/v1/imports[/{batchId}]`, `/imports/migration/plan`, `/integrations/coinbase` (sync status subset) |
+| `openportfolio_imports` | read | `GET /api/v1/imports[/{batchId}]` (paged, row status filter), `/imports/migration/plan`, `/integrations/coinbase` (sync status subset) |
 | `openportfolio_operations` | read (write key) | `GET /api/v1/operations[/{id}]` (own proposals only; list includes `requestId`; no `request_id` filter) |
 | `openportfolio_operation_prepare` | write | `POST /api/v1/operations` (idempotent replay returns actual status) |
 | `openportfolio_operation_cancel` | write | `POST /api/v1/operations/{id}/cancel` |
@@ -242,7 +261,7 @@ blindly.
 
 ## Tests
 
-- `tests/test_openportfolio.py` (69 tests, offline): configuration and CA/URL refusals before any request, key
+- `tests/test_openportfolio.py` (offline): configuration and CA/URL refusals before any request, key
   separation, allowlist over the real MCP transport with two OAuth clients, LAN/legacy hiding and refusal, scopes,
   TLS verification, redirects, timeouts and per-tool hints, replay approval states, size limits, token echo,
   argument validation including view-specific costs/performance/allocation rules, cash aggregation and the
@@ -253,16 +272,19 @@ blindly.
   a built image (imports `server`/`openportfolio_client` and dispatches all 15 tools inside the real image).
   The smoke test failed against the pre-fix image (`ModuleNotFoundError: openportfolio_client`).
 - `tests/test_openportfolio_reference.py` (opt-in): real REST contract checks against an isolated OpenPortfolio
-  `8533c3c` reference server, including a real Parqet import preview with unchanged ledger, costs
+  reference server (since M6.3b a build with the compact import contract, no longer `8533c3c`), including a real Parqet import preview with unchanged ledger, costs
   global-vs-account equality, stress/trade accepted fields versus rejected old fields, all 13 operation kinds
-  known by the registry, exact registry parity with `internal/api/operations_http.go`, and all 15 tools reaching
+  known by the registry, an import approval bound to the owner review (M6.3b), exact registry parity with `internal/api/operations_http.go`, and all 15 tools reaching
   their REST contracts. It is skipped unless `M6_REFERENCE_URL` is set.
 
 ### Reference-server setup (local, isolated, not committed)
 
+Shortcut on Linux, WSL or Git Bash: `scripts/m6-e2e/run.sh <openportfolio> <ck-mcp> <python>` in the OpenPortfolio
+checkout performs all steps below, runs its own end-to-end script and then this test file.
+
 Do not modify `D:\open-portfolio`. In a temporary directory outside both repositories:
 
-1. `git -C D:\open-portfolio archive --format=zip -o <tmp>\op.zip 8533c3c`, extract it, create a stub
+1. `git -C D:\open-portfolio archive --format=zip -o <tmp>\op.zip <M6.3b commit>`, extract it, create a stub
    `web/dist/index.html` (the checkout has no built frontend) and run
    `go build -o <tmp>\openportfolio.exe ./cmd/openportfolio`. Build the TLS proxy from
    `D:\open-portfolio\scripts\m6-e2e\tlsproxy.go`.

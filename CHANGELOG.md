@@ -27,6 +27,11 @@ Keep a Changelog and the project uses semantic versioning for public releases.
   (F-07); document the `nas-admin` deployment gap, minimal extension and runbook (F-08); correct token-mode,
   costs, income, sync-status, operations, import and stress/trade documentation (F-09); treat a null account
   list from a fresh OpenPortfolio as empty in `openportfolio_cash`. No production deployment.
+- M6.3b OpenPortfolio contract (S-09): gateway errors, lost connections and unreadable or oversized answers to
+  writes are reported as unclear (`retryable: false`, `dispatch: possibly_sent`, `next: CHECK_STATUS`) instead of
+  retryable; only refusals that OpenPortfolio itself made before any effect stay retryable. `openportfolio_imports`
+  pages batches and rows and filters rows by status, matching the compact preview answers. Still 15 tools, no
+  automatic write retries, no deployment.
 
 ## [0.5.0] - 2026-12-22
 

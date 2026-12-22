@@ -1939,13 +1939,15 @@ async def openportfolio_credit_simulation(kind: str, request: dict) -> dict:
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
-async def openportfolio_imports(view: str = "batches", batch_id: str | None = None) -> dict:
-    """OAuth. OpenPortfolio import and sync state. view batches: recent import batches; batch (batch_id): items
-    with duplicate/conflict findings and version; migration_plan: Parqet cutover plan; sync_status: Coinbase
+async def openportfolio_imports(view: str = "batches", batch_id: str | None = None, status: str | None = None,
+                                limit: int = 50, offset: int = 0) -> dict:
+    """OAuth. OpenPortfolio import and sync state. view batches: summaries of recent import batches (limit up to
+    100); batch (batch_id): version, totals and one page of rows (limit up to 200, offset, itemsPage.hasMore) with
+    duplicate/conflict findings, optionally filtered by row status such as CONFLICT_REVIEW; migration_plan: Parqet cutover plan; sync_status: Coinbase
     sync status with latest run, recent runs, lastCursor, reconciliation, pending transfers and open
     sync conflicts."""
     from openportfolio_client import dispatch, imports
-    return await dispatch(imports, view, batch_id)
+    return await dispatch(imports, view, batch_id, status, limit, offset)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -1992,7 +1994,9 @@ async def openportfolio_import_preview(source_type: str, target_account_id: str,
                                        cash_account_id: str | None = None, cutover_date: str | None = None) -> dict:
     """OAuth write. Uploads one statement as base64 (max 10 MiB) for an OpenPortfolio import PREVIEW with
     duplicate and conflict detection. source_type: FLATEX_PDF, or PARQET_HISTORICAL_SYNTHETIC for a CSV whose
-    first data row carries the format marker PARQET_SYNTHETIC_EXAMPLE_V0. The ledger stays unchanged;
+    first data row carries the format marker PARQET_SYNTHETIC_EXAMPLE_V0. Returns a summary with batch id, version
+    and totals; read the rows with openportfolio_imports. OpenPortfolio limits rows per batch and open and daily
+    previews. After an unclear answer check openportfolio_imports before uploading again. The ledger stays unchanged;
     committing needs openportfolio_operation_prepare kind import.commit and owner approval. Only use
     documents the user explicitly provided for this purpose."""
     from openportfolio_client import dispatch, import_preview

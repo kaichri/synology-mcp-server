@@ -272,6 +272,75 @@ def test_timeouts_and_connection_errors_report_dispatch_state(wired):
     assert "example.test" not in json.dumps(error)
 
 
+def _writes():
+    content = base64.b64encode(b"format_marker;external_id\n").decode()
+    return [
+        (op.operation_prepare, ("account.create", "request-0009", {"name": "x"}, None, None), "openportfolio_operations"),
+        (op.operation_cancel, ("op_1",), "openportfolio_operations"),
+        (op.import_preview, ("PARQET_HISTORICAL_SYNTHETIC", "acc1", "synthetic.csv", content, None, None),
+         "openportfolio_imports"),
+    ]
+
+
+@pytest.mark.parametrize("status", [408, 500, 502, 503, 504, 520])
+def test_gateway_errors_on_writes_are_unclear_not_retryable(wired, status):
+    """S-09: the proxy may answer 502/504 after OpenPortfolio stored the write."""
+    wired.responder = lambda r: httpx2.Response(status, text="<html>gateway</html>")
+    for operation, args, tool in _writes():
+        error = run(operation, *args)["error"]
+        assert error["code"] == "UPSTREAM" and error["status"] == status
+        assert error["retryable"] is False and error["dispatch"] == "possibly_sent"
+        assert error["next"] == "CHECK_STATUS" and tool in error["detail"]
+        assert "do not assume" in error["detail"].lower()
+    assert len(wired.requests) == 3  # never retried automatically
+
+
+@pytest.mark.parametrize("status, code, retryable, unclear", [
+    (429, "RATE_LIMITED", True, False), (429, "IMPORT_PREVIEW_QUOTA_EXCEEDED", True, False),
+    (429, "IMPORT_BUSY", True, False), (503, "IMPORT_PREVIEW_TIMEOUT", True, False),
+    (503, "SQLITE_BUSY", False, True), (500, "INTERNAL_ERROR", False, True),
+    (422, "RESOLUTION_NOT_APPLICABLE", False, False), (409, "OPERATION_REQUEST_CONFLICT", False, False),
+    (404, "", False, True), (429, "", False, True),
+])
+def test_only_definite_refusals_of_writes_are_retryable(wired, status, code, retryable, unclear):
+    body = {"code": code, "detail": "synthetic", "requestId": "rid-9"} if code else {}
+    wired.responder = lambda r: httpx2.Response(status, json=body, headers={"Retry-After": "30"})
+    for operation, args, _ in _writes():
+        error = run(operation, *args)["error"]
+        assert error["retryable"] is retryable and ("dispatch" in error) is unclear, error
+        assert error.get("retry_after_seconds") == (30 if status in (429, 503) else None)
+        if unclear and code:
+            assert error["upstream_detail"] == "synthetic"
+
+
+def test_unreadable_answers_to_writes_ask_for_a_status_check(wired):
+    for response in (httpx2.Response(201, text="not json"),
+                     httpx2.Response(201, content=b'{"x":"' + b"a" * (op.MAX_RESPONSE_BYTES + 10) + b'"}')):
+        wired.responder = lambda r, response=response: response
+        error = run(op.operation_prepare, "account.create", "request-0010", {"name": "x"}, None, None)["error"]
+        assert error["code"] in ("RESPONSE", "RESPONSE_TOO_LARGE")
+        assert error["dispatch"] == "possibly_sent" and error["next"] == "CHECK_STATUS"
+    # Reading a status with the write key and read-only simulations never changed anything.
+    wired.responder = lambda r: httpx2.Response(504, text="gateway")
+    for result in (run(op.operations, "op_1", None, 20, 0), run(op.credit_simulation, "stress", {})):
+        assert result["error"]["retryable"] is True and "dispatch" not in result["error"]
+
+
+def test_import_rows_are_paged_and_filtered(wired):
+    wired.responder = lambda r: httpx2.Response(200, json={"items": []})
+    run(op.imports, "batches", None)
+    assert wired.requests[-1].url.path == "/api/v1/imports"
+    assert dict(wired.requests[-1].url.params) == {"limit": "50", "offset": "0"}
+    run(op.imports, "batch", "batch-1", "CONFLICT_REVIEW", 200, 400)
+    assert wired.requests[-1].url.path == "/api/v1/imports/batch-1"
+    assert dict(wired.requests[-1].url.params) == {"status": "CONFLICT_REVIEW", "limit": "200", "offset": "400"}
+    sent = len(wired.requests)
+    for args in (("batches", None, "READY", 50, 0), ("batches", None, None, 101, 0), ("batch", "b", "WRONG", 50, 0),
+                 ("batch", "b", None, 201, 0), ("batch", None, None, 50, 0)):
+        assert run(op.imports, *args)["error"]["code"] == "ARGUMENT", args
+    assert len(wired.requests) == sent
+
+
 def test_write_timeout_hints_match_the_available_status_queries(wired):
     def timeout(request):
         raise httpx2.ReadTimeout("synthetic", request=request)
