@@ -1,9 +1,11 @@
 # OpenPortfolio integration (optional)
 
 Status: M6.3c NAS-Admin integration and deployment preparation are implemented and locally tested on 2026-12-22.
-M6.4d closes the M6.4c findings SC-07, SC-01 and SC-02 locally and requalifies the CK MCP production image.
-**Not deployed.** No productive NAS, key or OpenPortfolio change was made. Independent final confirmation of
-M6.4d and an explicit deployment approval (M6.5) remain required.
+M6.4d closes the M6.4c findings SC-07, SC-01 and SC-02 locally and requalifies the CK MCP production image;
+M6.4e confirms them independently (SC-07, SC-01 and SC-02 are closed). M6.5-P2 aligns the NAS-Admin baseline with
+the installed generation-36 artifacts and adds static IPv4/IPAM preservation for the existing OpenPortfolio
+network profile. **Not deployed.** No productive NAS, key, network or OpenPortfolio change was made. Each M6.5
+stage still requires explicit operator approval; no operation or key activation follows from this preparation.
 
 CK MCP connects AI clients to a private [OpenPortfolio](https://github.com/kaichri/open-portfolio) instance,
 similar to how the separate Parqet connector works for Parqet. CK MCP is a technical **API client of the
@@ -159,7 +161,14 @@ verify: the Docker version supports `host-gateway`; the DSM firewall allows the 
 port 443 of the host; `GET /healthz` returns 200 and `GET /api/v1/summary` without a token returns 401 from
 inside the container. A shared plain-HTTP Docker network between both containers is not recommended.
 
-## Deployment (M6.3c · implemented in `nas-admin`, not applied)
+The existing OpenPortfolio production profile may instead use an internal Docker bridge without published host
+ports and with one fixed IPv4 address that the Synology reverse proxy targets directly (synthetic example:
+`10.253.255.2` on `10.253.255.0/29`). This architecture stays unchanged: no host port, subnet, gateway, network or
+reverse-proxy target is added or edited. NAS-Admin preserves the static address, network identity and IPAM
+configuration across enrollment plans, drift checks, configure, promote and rollback; see the static IPv4 profile
+section in [nas-deployment-management.md](nas-deployment-management.md).
+
+## Deployment (M6.3c/M6.4d/M6.5-P2 · implemented in `nas-admin`, not applied)
 
 **No deployment has been performed.** Production uses `nas-admin`; a manual `docker compose up` bypass is not
 a safe shortcut. `nas-admin` would see a recreated container as unmanaged, and `nas plan update/deploy/configure/
@@ -192,15 +201,23 @@ archive stay unchanged.
      DSM firewall reachability from the CK MCP bridge network to host port 443 must be verified on the NAS during M6.5.
 4. **S-15 & S-11 OpenPortfolio recipe (`local_cli.py`, `operations.py`, `resources.py`):**
    - `RECIPES["openportfolio"]` pinned to `430f80fcb4d9674b0e0edf84b7f3ed6657d197f1e6e9cdc39d48ef4cdad5e0ea`
-     (`RECIPE_REVISIONS["openportfolio"] = "bbb002f40e9780df597301b320f4f781dc0469d3"`), while
-     `INSTALLED_ARTIFACTS["openportfolio.Dockerfile"]` remains pinned to the currently installed NAS baseline
-     (`9a68af03…`) for `nas update`.
+      (`RECIPE_REVISIONS["openportfolio"] = "bbb002f40e9780df597301b320f4f781dc0469d3"`), while
+      `INSTALLED_ARTIFACTS["openportfolio.Dockerfile"]` remains pinned to the currently installed NAS baseline
+      (`9a68af03…`) for `nas update`.
    - `recipe("openportfolio", item)` allows `/data` (required volume), `/backups` (optional volume), `/tmp` (tmpfs),
      and read-only secret binds `/run/secrets/openportfolio_owner_password_hash` and
      `/run/secrets/openportfolio_api_clients`; rejects all other mounts and enforces `10001:10001`, `read_only`,
      `cap_drop: ALL`, `no-new-privileges`, `mem_limit <= 256m`, loopback-only `127.0.0.1` port bindings, and
-     mandatory single-host `OPENPORTFOLIO_TRUSTED_PROXIES` (`/32` or `/128`, 1–2 entries, no broad private CIDRs or
-     wildcards — S-11).
+      mandatory single-host `OPENPORTFOLIO_TRUSTED_PROXIES` (`/32` or `/128`, 1–2 entries, no broad private CIDRs or
+      wildcards — S-11).
+   - **Static IPv4/IPAM profile (M6.5-P2):** the existing portless internal-network profile with one fixed IPv4
+     address is accepted only for OpenPortfolio's primary endpoint (`IPAMConfig` with exactly one valid canonical
+     `IPv4Address`). IPv6, extra IPAM keys, `Links`, `DriverOpts`, static addresses on secondary networks and static
+     profiles for CK MCP, Worker MCP or OpenClaw remain rejected. Network identity and IPAM configuration are bound
+     into status/plans (`isolation.networks`, `network_match`, candidate `network`), verified on created and started
+     candidates, pinned for rollback and preserved across configure/promote. Address conflicts are refused by Docker
+     when starting the candidate and remain recoverable through rollback. No network, subnet, gateway, host-port binding
+     or reverse-proxy target is changed.
    - **Security scan note for M6.4:** The M6.3b-Q Trivy `0.77.0` scan of the CK MCP production image recorded 0 Python
      package findings (`pip-audit 2.10.1`: 0), 0 secrets, and 211 Debian 13.8 OS package findings with 0 available
      fix versions. Risk-based assessment of these OS findings belongs to M6.4; do not filter or dismiss them blanketly.
@@ -228,20 +245,38 @@ archive stay unchanged.
   `tests/test_nas_openportfolio_sc02.py`.
 - **Local requalification:** full offline CK MCP suite (`tests/test_session_binding.py` plus OAuth/scope/operator,
   OpenPortfolio, transport and NAS-Admin tests) and the rebuilt CK MCP production image were qualified locally. The
-  image is built from `197ea5469baa242a1b036e9ec67666fbc8278b06` (`sha256:b01409e49db711e48d5f06bbd3ac6c0ffeb2870504ffb866fad55c217b67df29`,
-  298,549,032 B, Python 3.14.11, UID/GID `10001`), with 0 Gitleaks findings in the new commits/build context and
-  211 unfixed Debian 13.8 OS findings (0 fixable, 0 Python package findings, 0 secrets) in Trivy 0.77.0.
+   image is built from `197ea5469baa242a1b036e9ec67666fbc8278b06` (`sha256:b01409e49db711e48d5f06bbd3ac6c0ffeb2870504ffb866fad55c217b67df29`,
+   298,549,032 B, Python 3.14.11, UID/GID `10001`), with 0 Gitleaks findings in the new commits/build context and
+   211 unfixed Debian 13.8 OS findings (0 fixable, 0 Python package findings, 0 secrets) in Trivy 0.77.0.
 
-### Staged deployment runbook (M6.5, only after M6.4 sign-off and operator approval)
+### M6.5-P2 baseline and static network preparation
+
+- **Generation-36 baseline:** live read-only status reports generation 36 from CK MCP v0.5.0 runtime revision
+  `09e897e` (`v0.5.0` tag on the child documentation commit `72919c8`). `INSTALLED_ARTIFACTS` now pins the installed
+  `control.py`, `operations.py`, `resources.py` and `ck-mcp.Dockerfile` hashes of `09e897e`; launchers, the Worker
+  MCP recipe and the OpenPortfolio Dockerfile pin are unchanged. `nas update --check` reports
+  `old_matches_installed=true` against that state; the update is not applied.
+- **Static IPv4/IPAM preservation:** described above and in
+  [nas-deployment-management.md](nas-deployment-management.md#static-ipv4-profile-for-openportfolio). Regression
+  tests use simulated Docker and an isolated synthetic Docker network; no live network change was made.
+- **Runtime code:** the CK MCP runtime image from `197ea5469baa242a1b036e9ec67666fbc8278b06` is unchanged; the
+  M6.5-P2 changes are NAS-Admin helpers, tests and documentation.
+
+### Staged deployment runbook (M6.5, M6.4e closed; each stage requires separate operator approval)
 
 1. **Update `nas-admin` generation first:** Run `nas update --check`; confirm `old_matches_installed=true`, approve
-   and apply once via `nas update --approved <digest>`.
-2. **Stufe A – OpenPortfolio update:** Take and verify a pre-update OpenPortfolio backup (and confirm an encrypted
-   Off-NAS backup with tested offline restore before real financial data). Build and promote OpenPortfolio from
-   `bbb002f40e9780df597301b320f4f781dc0469d3` via `nas-admin`; `nas-admin` now requires this qualified revision and
-   rejects older targets or a moved `HEAD`. Verify `/data` and `/backups` preservation,
-   `OPENPORTFOLIO_TRUSTED_PROXIES` single-host proxy IP, reverse-proxy timeout ≥ 65 s on `/api/v1/operations/*/approve`
-   and `/api/v1/imports*`, `/healthz` 200, login, and backup/restore compatibility. Do not import real financial data.
+   and apply once via `nas update --approved <digest>`. This installs the new helpers and recipes without container
+   downtime; recreate all later plans because generation and helpers changed.
+2. **Stufe A – OpenPortfolio update:** Take and verify a pre-update OpenPortfolio backup. The operator has confirmed
+   that the current ledger is empty; an encrypted Off-NAS backup with a tested offline restore remains required
+   before real financial data (M7), not before Stufe A while the ledger stays empty. The existing internal network
+   with its fixed IPv4 address, empty host-port bindings and reverse-proxy target stay unchanged. Build and promote
+   OpenPortfolio from `bbb002f40e9780df597301b320f4f781dc0469d3` via `nas-admin`; `nas-admin` requires this qualified
+   revision and rejects older targets or a moved `HEAD`. Verify `/data` and `/backups` preservation,
+   `OPENPORTFOLIO_TRUSTED_PROXIES` single-host proxy IP, unchanged static IP/network identity, reverse-proxy timeout
+   of 90 s on `/api/v1/operations/*/approve` and `/api/v1/imports*`, `/healthz` 200, login, and backup/restore
+   compatibility. Do not import real financial data. The private API-client file from D3 is prepared but not yet
+   transferred or activated.
 3. **Stufe B – CK MCP read-only integration (no write key):** Create only the read token (`portfolio:read`) on
    OpenPortfolio and store it on the NAS next to `worker_mcp_token` as `openportfolio_read_token`, owned by
    `10001:10001`, mode `0600` (regular file, 1 hardlink). Build and promote CK MCP, then apply a read-only
@@ -255,7 +290,7 @@ archive stay unchanged.
    from inside the CK MCP container without token: `GET https://<host>/healthz` → `200` and
    `GET https://<host>/api/v1/summary` → `401`, then verify an allowlisted read tool succeeds and a non-allowlisted
    OAuth client receives `FORBIDDEN`.
-4. **Stufe C – Write-key activation (only after M6.4 sign-off and separate operator approval):** Create a distinct
+4. **Stufe C – Write-key activation (only after Stufe B and separate operator approval):** Create a distinct
    write token (`operations:prepare,imports:preview`) as `openportfolio_write_token` (`10001:10001`, `0600`, distinct
    inode), add `OPENPORTFOLIO_WRITE_TOKEN_FILE` in a second approved `nas plan configure ck-mcp`, re-verify, and test
    proposal-only execution with owner approval on synthetic data.

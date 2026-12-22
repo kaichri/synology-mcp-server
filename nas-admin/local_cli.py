@@ -35,13 +35,15 @@ ARCHIVED_RECIPES = {
 }
 # Exact artifact hashes the next administration update expects to replace.
 # `nas update` refuses any other installed state; review before each update.
+# The generation-36 baseline pins the artifacts installed from the v0.5.0
+# release (09e897e); the next administration update replaces them.
 INSTALLED_ARTIFACTS = {
-    "control.py": "bd5ab571c3555ed4ab983b2c00978e614dc3e5a6eaed4dfce0983188b7c70a75",
-    "operations.py": "4be534089a82c448cfc82025b1bb7fc109b3ac95f92fd23a1065929fe728c6eb",
-    "resources.py": "094ed410cf73cc80b904e51ac9a7178da74a65efcf2742d0bc2c47f55e55a8d0",
+    "control.py": "d394d5026a3efa0c561490662c46e2c555e988e7d17ab25adfcd3fa8240ab183",
+    "operations.py": "fbb2de5f4704a4603d40868deda6357c272e8add438ae164f2dfd61b27394c2b",
+    "resources.py": "73739baafe099789a4053653142ec976bb31c178e17fee98672a0e8c998aa806",
     "backup.py": LAUNCHERS["backup.py"],
     "release.py": LAUNCHERS["release.py"],
-    "ck-mcp.Dockerfile": "119c5b7dd535e73db6f9ceb36b3bcbe5140ce945c996097a770e36eadb9a6af2",
+    "ck-mcp.Dockerfile": "7c1375446b3f25a4c501404a3a6e3ca5dcb461d38c99211a7432a6bac0fecfc9",
     "worker-mcp.Dockerfile": RECIPES["worker-mcp"],
     "openportfolio.Dockerfile": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
 }
@@ -382,6 +384,10 @@ def main():
         ops.require(args.service == "ck-mcp", "search ledger action is CK MCP only")
     status = invoke(settings, "status")
     ops.require(args.action == "enroll" or args.service in status["services"], "service not enrolled")
+    if args.action == "enroll":
+        ops.require(any(row.get("service") == args.service and row.get("id") == args.target
+                        for row in status.get("candidates") or []),
+                    "target is not eligible for enrollment")
     warnings = artifact_warnings(settings, status)
     scoped = args.action == "configure" and resources.scoped_profile(args.service, payload)
     if args.command == "apply" and (scoped or args.action in resources.CLAUDE_ACTIONS or

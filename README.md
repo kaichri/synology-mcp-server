@@ -256,10 +256,11 @@ existing REST API and propose bookings that the OpenPortfolio owner approves in 
 operator allowlist. OpenPortfolio has no MCP endpoint; CK MCP never accesses its database. An unset
 `OPENPORTFOLIO_URL` disables the tools without affecting anything else. The separate Parqet connector is not
 part of CK MCP and is unaffected. Setup, network path (HTTPS via the reverse proxy, NAT loopback), keys and
-tool reference: [docs/openportfolio-integration.md](docs/openportfolio-integration.md). The M6.1 review
-findings F-01 to F-09 are remediated locally (M6.1a); contract limits and the still-pending deployment
-prerequisites are documented in the integration document. Evidence outside the integration document is
-kept in the operator's private archive. Nothing is deployed.
+tool reference: [docs/openportfolio-integration.md](docs/openportfolio-integration.md). M6.4e closed the
+remaining M6.4c findings (SC-07, SC-01, SC-02); the generation-36 update baseline and static IPv4/IPAM
+preservation for the existing OpenPortfolio network profile are prepared locally. Deployment still requires
+separate operator approval and the operational prerequisites in the integration document. Evidence outside
+the integration document is kept in the operator's private archive. Nothing is deployed.
 
 ## Synology Reverse Proxy
 

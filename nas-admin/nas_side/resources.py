@@ -93,7 +93,7 @@ def additional(service):
     return bool(re.fullmatch(r"nas-app-[a-z0-9][a-z0-9-]{0,38}", service))
 
 
-def discover():
+def discover(include_network=False):
     """Only explicitly eligible containers, never a general Docker inventory."""
     candidates = []
     for name in sorted(ops.names()):
@@ -110,7 +110,10 @@ def discover():
             enrollment(service, item["Id"])
         except ops.Rejected:
             continue
-        candidates.append({"service": service, "id": item["Id"]})
+        candidate = {"service": service, "id": item["Id"]}
+        if include_network:
+            candidate["network"] = ops.network_identity(item)
+        candidates.append(candidate)
     return candidates
 
 

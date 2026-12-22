@@ -77,10 +77,12 @@ def save(value):
 def read_status():
     installation = json.loads((ops.BASE / "baseline.json").read_bytes())
     state = json.loads((ops.DATA / "state.json").read_bytes())
-    for service, enrolled in state.get("enrolled", {}).items():
+    enrolled = state.get("enrolled", {})
+    network_pins = {service: entry.get("network") for service, entry in enrolled.items()}
+    for service, entry in enrolled.items():
         ops.require(resources.additional(service) or service == "openportfolio", "invalid enrollment")
-        ops.SERVICES[service] = enrolled["name"]
-        installation["mounts"][service] = enrolled["mounts"]
+        ops.SERVICES[service] = entry["name"]
+        installation["mounts"][service] = entry["mounts"]
     # Approved mount changes (configure) re-pin the managed container's mounts.
     installation["mounts"].update(state.get("mounts", {}))
     present = ops.names()
@@ -92,6 +94,9 @@ def read_status():
             pinned = bool(item and ops.mount_identity(item) == installation["mounts"][service])
         except (ValueError, OSError):
             pinned = False
+        network_pin = network_pins.get(service)
+        network_match = network_pin is None or (item is not None and
+                                                ops.network_identity(item) == network_pin)
         restriction = None
         if item:
             info["isolation"] = ops.isolation(item)
@@ -105,6 +110,7 @@ def read_status():
         saved = ops.summary(ops.inspect(previous)) if previous in present else None
         services[service] = {"current": info, "previous": saved,
                              "mounts_match": pinned, "restriction": restriction,
+                             "network_match": network_match,
                              "managed": bool(info and info["id"] == state["current"][service])}
         if service == "ck-mcp" and item:
             # Metadata only; binds a plan to the exact token file without reading it.
@@ -121,11 +127,16 @@ def read_status():
     valid = installation["files"] == inventory() and POLICY.read_bytes() == (ops.BASE / "policy").read_bytes()
     platform = platform_id()
     artifacts = {name: installation["files"].get(name) for name in ARTIFACTS}
+    try:
+        candidates = resources.discover(include_network=True)
+    except (ops.Rejected, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        candidates = []
     return dict(services=services, pending=state["pending"], generation=state["generation"],
                 installation=installation["installation"],
                 platform=platform, integrity=valid, builds=state.get("builds", {}),
                 last=state.get("last"), artifacts=artifacts, qualified=valid and
-                state.get("platform", installation["platform"]) == platform), state
+                state.get("platform", installation["platform"]) == platform,
+                candidates=candidates), state
 
 
 def request(action, raw, status):
@@ -260,6 +271,11 @@ def run(action, raw):
         ops.require(observed == profile["current"], "changed during preflight")
     if action == "enroll":
         current = resources.enrollment(service, payload)
+        candidate = next((row for row in status["candidates"]
+                          if row.get("service") == service and row.get("id") == payload), None)
+        ops.require(candidate is not None and
+                    candidate["network"] == ops.network_identity(current),
+                    "changed during preflight")
         name = current["Name"].lstrip("/")
         ops.require(current["Id"] == payload, "wrong enrollment ID")
     elif action == "reconnect":
@@ -275,12 +291,14 @@ def run(action, raw):
                     'productversion="7.4.1"' in Path("/etc/VERSION").read_text(),
                     "major or minor upgrade needs review")
         for key, info in status["services"].items():
-            ops.require(info["managed"] and info["mounts_match"], "container drift")
+            ops.require(info["managed"] and info["mounts_match"] and info.get("network_match", True),
+                        "container drift")
             ops.recipe(key, ops.inspect(ops.SERVICES[key]))
     elif action in ("backup", "deploy", "configure", "promote"):
         for member in group:
             info = status["services"][member]
-            ops.require(info["managed"] and info["mounts_match"] and info["current"]["status"] == "running",
+            ops.require(info["managed"] and info["mounts_match"] and info.get("network_match", True) and
+                        info["current"]["status"] == "running",
                         "unmanaged or stopped container")
             ops.recipe(member, ops.inspect(ops.SERVICES[member]))
         if action == "configure":
@@ -317,7 +335,8 @@ def run(action, raw):
         ops.recipe(service, current)
     elif action in ("start", "stop", "restart", "build", "restore", "save-profile", "repair-permissions"):
         if action in ("start", "stop", "restart", "build"):
-            ops.require(profile["managed"] and profile["mounts_match"], "service drift")
+            ops.require(profile["managed"] and profile["mounts_match"] and
+                        profile.get("network_match", True), "service drift")
             ops.recipe(service, current)
         elif action == "restore":
             ops.require(any(row["id"] == payload for row in resources.backups(service)), "backup not found")
@@ -330,6 +349,9 @@ def run(action, raw):
         pinned = (state.get("previous_mounts", {}).get(service) or installation["mounts"].get(service)
                   or state["enrolled"][service]["mounts"])
         ops.require(ops.mount_identity(saved) == pinned, "predecessor mount drift")
+        pinned_network = state.get("previous_networks", {}).get(service)
+        ops.require(pinned_network is None or ops.network_identity(saved) == pinned_network,
+                    "predecessor network drift")
         ops.require(not current or profile["managed"] or pending.get("replacement") == current["Id"] or
                     is_scoped_replacement(current, pending),
                     "unexpected replacement")
@@ -359,12 +381,14 @@ def run(action, raw):
             # Pin the predecessor in the same write, so a failed start stays recoverable.
             state.setdefault("mounts", {})[service] = pinned
             state.get("previous_mounts", {}).pop(service, None)
+            state.get("previous_networks", {}).pop(service, None)
         else:
             state["pending"]["replacement"] = container_id
         save(state)
 
     if action == "enroll":
-        state.setdefault("enrolled", {})[service] = dict(name=name, mounts=ops.mount_identity(current))
+        state.setdefault("enrolled", {})[service] = dict(
+            name=name, mounts=ops.mount_identity(current), network=ops.network_identity(current))
         state.get("mounts", {}).pop(service, None)
     elif action == "reconnect":
         ops.docker("network", "connect", "--alias", name, shared, current["Id"])
@@ -436,6 +460,7 @@ def run(action, raw):
         state["previous"][service] = current["Id"]
         # The running container still carries the pinned mounts (checked in preflight).
         state.setdefault("previous_mounts", {})[service] = ops.mount_identity(ops.inspect(name))
+        state.setdefault("previous_networks", {})[service] = ops.network_identity(ops.inspect(name))
         state["pending"]["candidate"] = image
         if scoped:
             state["pending"].update(cutover=operation, candidate_mounts=ops.mount_identity(current),

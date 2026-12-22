@@ -38,22 +38,31 @@ Still open:
 
 Not part of v0.5.0: aggregation by default in `web_search`, Firecrawl Keyless, SearXNG, Brave, and new providers for OpenClaw or scheduled jobs. Each needs its own evaluation and approval.
 
-## v0.5.1 — Specialized Research
+## v0.6.0 — OpenPortfolio Integration & NAS-Admin Baseline
+
+Status: release prepared on 2026-12-22; not tagged, pushed or deployed. The OpenPortfolio integration is optional and remains disabled unless explicitly configured.
+
+- [x] Optional OAuth-only, operator-allowlisted REST client for OpenPortfolio with 12 read tools and 3 proposal tools; owner approval happens in OpenPortfolio. Verified locally on 2026-12-22; see `docs/openportfolio-integration.md`.
+- [x] Independent M6.1 functional and security review; findings F-01 to F-09 remediated locally in M6.1a with production-image, reference-server and Python 3.14.11 verification; see `docs/openportfolio-integration.md`.
+- [x] M6.3b contract clarifications for unclear writes and paged import rows, and M6.3c `nas-admin` support for the bounded OpenPortfolio profile, token mounts, `extra_hosts` and the qualified recipe revision.
+- [x] M6.4d security corrections SC-07 (MCP session ownership), SC-01 (qualified recipe revision) and SC-02 (complete OpenPortfolio profile), locally tested.
+- [x] Static IPv4/IPAM configuration of the single-network OpenPortfolio profile is preserved by `nas-admin` and bound into plans, drift checks and candidate verification.
+- [x] Generation-36 NAS-Admin update baseline: `INSTALLED_ARTIFACTS` pins the artifacts installed from the v0.5.0 release (`09e897e`).
+- [x] Independent final confirmation of M6.4d (M6.4e): SC-07, SC-01, SC-02 and O1 are closed; no remaining implementation blocker.
+- [ ] Separately approved M6.5 deployment according to the runbook in `docs/openportfolio-integration.md` (keys, `extra_hosts` mapping, reverse-proxy and static IPAM checks). No deployment before approval.
+
+## Later
+
+### Specialized Research
 
 - [ ] Evaluate direct GitHub release/commit/PR/issue search, Hugging Face model and quantization discovery, and arXiv research search using supported upstream interfaces.
 - [ ] Prefer authoritative source APIs to generic search where appropriate. Keep tools bounded, read-only and independently qualified.
 
-## v0.6.0 — Extended Research & Monitoring
+### Extended Research & Monitoring
 
 - [ ] Evaluate RSS/Atom feeds and source-specific release monitoring.
 - [ ] Extend deep research with validated aggregation and fetch, source provenance and optional ranking improvements while preserving existing contracts.
 - [ ] Evaluate quota-aware caching only where appropriate; avoid stale time-critical financial data.
-
-## OpenPortfolio integration (OpenPortfolio M6, unreleased)
-
-- [x] Optional OAuth-only, operator-allowlisted REST client for OpenPortfolio with 12 read tools and 3 proposal tools; owner approval happens in OpenPortfolio. Verified locally on 2026-12-22; see `docs/openportfolio-integration.md`.
-- [x] Independent M6.1 functional and security review; findings F-01 to F-09 remediated locally in M6.1a with production-image, reference-server and Python 3.14.11 verification; see `docs/openportfolio-integration.md`. No deployment.
-- [ ] Independent M6.1a re-review, the minimal reviewed `nas-admin` extension for OpenPortfolio runtime configuration (or another explicitly approved safe route), then a separately approved release and deployment (keys, extra_hosts mapping, reverse proxy check). No deployment before approval.
 
 ## Separate maintenance backlog
 

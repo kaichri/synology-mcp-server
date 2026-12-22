@@ -3,6 +3,7 @@ import base64
 import contextlib
 import hashlib
 import http.client
+import ipaddress
 import io
 import json
 import math
@@ -801,6 +802,29 @@ def summary(item):
                 exit_code=state["ExitCode"])
 
 
+def endpoint_ipam(info):
+    """Expose static IPAM metadata for plan and drift checks without inventing defaults."""
+    ipam = info.get("IPAMConfig")
+    if ipam in (None, {}):
+        return None
+    if isinstance(ipam, dict):
+        return dict(sorted(ipam.items()))
+    return {"unsupported": str(ipam)}
+
+
+def network_identity(item):
+    """Stable network and IPAM identity for plan binding, drift and candidate checks."""
+    networks = (item.get("NetworkSettings") or {}).get("Networks") or {}
+    return {name: {"network_id": info.get("NetworkID") or "", "ipam": endpoint_ipam(info)}
+            for name, info in sorted(networks.items())}
+
+
+def network_config(item):
+    """Network names and IPAM configuration available before a created container starts."""
+    networks = (item.get("NetworkSettings") or {}).get("Networks") or {}
+    return {name: endpoint_ipam(info) for name, info in sorted(networks.items())}
+
+
 def isolation(item):
     host = item["HostConfig"]
     networks = item["NetworkSettings"]["Networks"]
@@ -816,7 +840,26 @@ def isolation(item):
         "no_new_privileges": any(option in ("no-new-privileges", "no-new-privileges:true",
                                              "no-new-privileges=true")
                                  for option in host.get("SecurityOpt") or []),
+        "networks": network_identity(item),
     }
+
+
+def static_ipv4(info):
+    """Return a validated static IPv4 address, or None for a dynamic endpoint."""
+    ipam = info.get("IPAMConfig")
+    if ipam in (None, {}):
+        return None
+    require(isinstance(ipam, dict) and set(ipam) == {"IPv4Address"} and
+            isinstance(ipam.get("IPv4Address"), str), "static network settings unsupported")
+    value = ipam["IPv4Address"]
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        raise Rejected("static network settings unsupported")
+    require(str(address) == value and not (
+        address.is_unspecified or address.is_loopback or address.is_link_local or
+        address.is_multicast or address.is_reserved), "static network settings unsupported")
+    return value
 
 
 def recipe(service, item):
@@ -891,10 +934,16 @@ def recipe(service, item):
                     policy["Source"] == str(resources.claude_policy_file()), "invalid Claude policy attachment")
     endpoints = {}
     for network, info in item["NetworkSettings"]["Networks"].items():
-        require(not info.get("IPAMConfig") and not info.get("Links"),
+        require(not info.get("Links") and not info.get("DriverOpts"),
+                "static network settings unsupported")
+        static = static_ipv4(info)
+        require(static is None or (service == "openportfolio" and network == limits["primary"]),
                 "static network settings unsupported")
         aliases = [a for a in info.get("Aliases") or [] if a != item["Id"][:12]]
-        endpoints[network] = {"Aliases": aliases}
+        endpoint = {"Aliases": aliases}
+        if static is not None:
+            endpoint["IPAMConfig"] = {"IPv4Address": static}
+        endpoints[network] = endpoint
     spec = dict(config, HostConfig=host, NetworkingConfig={"EndpointsConfig": endpoints})
     spec.pop("Image")
     if spec["Hostname"] == item["Id"][:12]:
@@ -1170,7 +1219,8 @@ def switch(service, image, old, release, checkpoint, home_migration=None, backup
     bindings = release.runtime(profile)
     spec = recipe(service, old)
     running = inspect(name)
-    require(running["Id"] == old["Id"], "container changed")
+    require(running["Id"] == old["Id"] and
+            network_identity(running) == network_identity(old), "container changed")
     # A configure can only add the two fixed CK binds or the fixed OpenClaw named volume.
     before = {m["Destination"]: m for m in running["Mounts"]}
     planned = {m["Destination"]: m for m in old["Mounts"]}
@@ -1207,7 +1257,8 @@ def switch(service, image, old, release, checkpoint, home_migration=None, backup
     require(check["Image"] == image and check["HostConfig"]["PortBindings"] ==
             old["HostConfig"]["PortBindings"] and check["HostConfig"].get("ExtraHosts") ==
             old["HostConfig"].get("ExtraHosts") and check["Config"]["User"] ==
-            old["Config"]["User"] and mount_identity(check) == expected_mounts,
+            old["Config"]["User"] and mount_identity(check) == expected_mounts and
+            network_config(check) == network_config(old),
             "candidate mismatch")
     if spec["Labels"].get(CUTOVER_LABEL):
         require((check["Config"].get("Labels") or {}).get(CUTOVER_LABEL) == spec["Labels"][CUTOVER_LABEL] and
@@ -1220,6 +1271,8 @@ def switch(service, image, old, release, checkpoint, home_migration=None, backup
     recipe(service, check)
     docker("start", created, timeout=90)
     release.healthy(profile, image, wait=125)
+    started = inspect(name)
+    require(network_identity(started) == network_identity(old), "candidate network mismatch")
     after = release.runtime(profile)
     extra = [m for m in after["mounts"] if m["Destination"] in added]
     after["mounts"] = [m for m in after["mounts"] if m["Destination"] not in added]

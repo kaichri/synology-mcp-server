@@ -25,10 +25,10 @@ In the table, `nas` denotes the invocation `python <CK-Checkout>/nas-admin/local
 | `nas update --approved <Update-Hash>` | One-time approved replacement of management files and pinned recipes on an existing installation. Creates a root-private backup first and restores it on failure. |
 | `nas qualify` | Compares CK and Worker Git blobs with archived reference package sets. |
 | `nas install --approved <Paket-Hash>` | One-time privileged bootstrap. Requires separate explicit approval. |
-| `nas status` | Service and image IDs, health, latest probe exit codes, restarts, OOM, predecessor, pending operation, prepared images, last successful action and platform check. |
+| `nas status` | Service and image IDs, health, latest probe exit codes, restarts, OOM, predecessor, pending operation, prepared images, last successful action, platform check, network/IPAM identity (`isolation.networks`), `network_match`, and enrollable candidates (`candidates`). |
 | `nas diagnose <Dienst>` | Permissions and mount targets, networks, port exposure, resources, Compose version, log patterns, CK OAuth or Worker model check. |
 | `nas export-image <Dienst> --target <Pfad>` | Exports the prepared (otherwise running) image of a managed service as a Docker archive to the caller's local path; returns image ID, OCI/downgrade labels and SHA-256. For unfiltered scanning/SBOM and label evidence; no NAS state change. |
-| `nas backups <Dienst>`, `nas profiles <Dienst>`, `nas discover` | Verified backups, versioned management configurations or containers eligible for enrollment. |
+| `nas backups <Dienst>`, `nas profiles <Dienst>`, `nas discover` | Verified backups, versioned management configurations or containers eligible for enrollment (`discover` returns service and container ID; status/plan candidates add the network identity). |
 | `nas plan <Aktion> <Dienst> [--target <Ziel>]` | Generates the proposal based on current state. The plan may still fail subsequent operational preconditions. |
 | `nas apply <Aktion> <Dienst> [--target <Ziel>] --approved <Plan-Hash>` | Repeats the read-only check and sends the explicitly approved order once. |
 
@@ -40,14 +40,14 @@ The placeholders in the commands denote package hash, service, path, action and 
 | `promote` | Last prepared image of this service. Compare the old and new image IDs before approval. |
 | `deploy` | Same target specification as build. Includes image preparation, cold backup and cutover. |
 | `start`, `stop`, `restart` | Only the registered container ID. Start and restart wait for health. |
-| `save-profile`, `configure` | Local JSON file with bounded Compose service fields or SHA-256 of a saved profile. Saving alone does not change containers. Applying creates a replacement container after backup with the same mounts and network attachments. For `ck-mcp`, an OpenPortfolio profile is complete: omitted inherited `OPENPORTFOLIO_*` variables and the fixed write mount are removed when the effective profile has no write key (SC-02). |
+| `save-profile`, `configure` | Local JSON file with bounded Compose service fields or SHA-256 of a saved profile. Saving alone does not change containers. Applying creates a replacement container after backup with the same mounts, network attachments and static IPAM profile. For `ck-mcp`, an OpenPortfolio profile is complete: omitted inherited `OPENPORTFOLIO_*` variables and the fixed write mount are removed when the effective profile has no write key (SC-02). |
 | `reconnect` | Reconnects CK or Worker to the shared network recorded during setup, provided name and ID match. |
 | `backup` | New backup under the operation ID with verification and checksums. |
 | `restore` | Backup ID from `backups`. Reconstructs data in isolation in a new private directory and records ownership and mode information separately. Switching production data is an independent administrative decision. |
 | `rollback` | Restarts the previous container of this service. Requires a predecessor retained by the management system itself. Subsequent data and revocations remain effective. |
 | `recover` | After an interrupted action, starts and checks still-registered containers in the affected group. If a replacement has already been deployed, the rollback path requiring approval is `rollback`. |
 | `repair-permissions` | Sets private profile and verified archive directories to 0700 and their root-owned regular files to 0600. |
-| `enroll` | Full container ID from `discover`. Enrollment checks service identity, isolation and scope. |
+| `enroll` | Full container ID from `discover`. Enrollment checks service identity, isolation, scope and network/IPAM profile. The plan binds the discovered candidate's network identity; missing, changed or unsupported candidates are refused before a plan is created. |
 | `requalify` | After separate review of a patch update, records the new platform identifier for the entire installation. The specified standard service serves as reference. |
 
 `nas check`/`nas install` form the installer for new installations and refuse an existing installation. Use `nas update` for recipe or management changes. Before any change it verifies known hashes of installed management files, recipes and launchers, the state of all three services, and an empty pending operation list. As with the installer, the new package file is first transferred without privileges to `/tmp`, checked against its hash under a one-time interactive `sudo` and executed. New files are atomically replaced, the installation's integrity list is updated and read/write self-tests are repeated. No new SSH users, keys, listeners, proxy rules or permanent sudo rules are created. The previous management installation is saved in `admin-update-*` under the private state directory; the update restores it automatically on error. After a hard interruption, check actual state through emergency access and restore the backup manually; there is no automatic restart.
@@ -82,7 +82,7 @@ In route mode, `nas diagnose worker-mcp` reports the non-secret route summary (`
 2. After approval, the agent starts `install`. It first transfers package bytes without privileges into a temporary file. A single interactive sudo call verifies the same bytes read into memory against the local hash and executes them. On success, the client removes the temporary file and checks access again in a fresh SSH connection.
 3. The [bootstrap](../nas-admin/install/bootstrap.py) checks DSM, engine, active include directive, parent directories, ACLs and existing containers. It refuses to overwrite an existing installation. Tools are in a root-owned installation directory; private state is in a root-private state directory. The sudo drop-in permits only the argument-free `read` and `write` entry points for the designated account, with `NOPASSWD: NOSETENV`. Both run using isolated system Python and a fixed path. The roles separate operation types. The operator may receive both permissions. [sudoers argument rules](https://man7.org/linux/man-pages/man5/sudoers.5.html)
 4. The installer checks with visudo where available. A separate watchdog removes its own drop-in after 150 seconds if the completion marker is missing. The installer checks with reduced privileges, an empty sudo cache, actual status and a deliberately invalid write call. On detected failure it removes the files it just created. A hard interruption may leave directories behind. In that case, check the actual state.
-5. After setup the agent verifies status, diagnostics, rejection of additional arguments, unauthorized roles and stale plans. In status, `qualified` denotes the verified platform and management integrity. Additionally evaluate `managed`, `mounts_match` and `restriction` for each service. Docker can specify the primary network by ID. The management system maps it to the already connected network. The `shareable` setting denotes a separate IPC namespace. Host IPC and joining another container remain prohibited. [Docker IPC modes](https://docs.docker.com/reference/cli/docker/container/run/#ipc-settings---ipc)
+5. After setup the agent verifies status, diagnostics, rejection of additional arguments, unauthorized roles and stale plans. In status, `qualified` denotes the verified platform and management integrity. Additionally evaluate `managed`, `mounts_match`, `network_match` and `restriction` for each service; `isolation.networks` reports each endpoint's network ID and IPAM configuration. Docker can specify the primary network by ID. The management system maps it to the already connected network. The `shareable` setting denotes a separate IPC namespace. Host IPC and joining another container remain prohibited. [Docker IPC modes](https://docs.docker.com/reference/cli/docker/container/run/#ipc-settings---ipc)
 
 <a id="ablauf-bei-änderungen-und-störungen"></a>
 
@@ -186,9 +186,37 @@ During regular provisioning by a Docker administrator, new stateless services ca
 
 To deactivate, use emergency access to check active orders, block new access by removing only the management system's own sudo drop-in, verify the effective policy, and then take the unambiguously identified program directory out of operation. Retain private backups, journal and audit for recovery. Before reverting to the previous launcher in an emergency, compare its old image IDs and actual mounts with the current state. After acceptance, interactive sudo procedures are restricted to such explicitly authorized emergencies.
 
-## Project status (generation 24)
+## Static IPv4 profile for OpenPortfolio
 
-**Generation 24: COMPLETE.** The management programs (`control.py`, `operations.py`, `resources.py`) were installed by one approved, hash-bound `nas update` and qualified (`integrity=true`, `qualified=true`, no pending operation). `nas check` and `nas qualify` passed, and CK MCP, Worker MCP and OpenClaw were healthy with unchanged containers, images and mounts, without restarts or OOM events. The local `INSTALLED_ARTIFACTS` pin set in `nas-admin/local_cli.py` now names the generation-24 files. It is the baseline for the next `nas update`. Before any further update, run `nas update --check`: `old_matches_installed` must be `true`.
+An existing OpenPortfolio installation may use an internal Docker network with one fixed IPv4 address and no
+published host ports, with the reverse proxy targeting that fixed address. `recipe("openportfolio", item)` accepts
+that profile only when the primary endpoint's `IPAMConfig` contains exactly one canonical unicast `IPv4Address`.
+IPv6, extra IPAM keys, `Links`, `DriverOpts`, static addresses on secondary networks and static profiles for CK MCP,
+Worker MCP or OpenClaw remain rejected with `static network settings unsupported`. Dynamic endpoints and the existing
+CK MCP, Worker MCP and OpenClaw network profiles remain accepted unchanged. No arbitrary network, subnet, gateway or
+host-port parameter can be supplied through an overlay.
+
+Synthetic example (not production values): internal bridge `10.253.255.0/29`, container address `10.253.255.2`,
+alias `portfolio`, no published ports. The management system never creates, recreates or edits that network. Each
+replacement uses the same network name/network ID and static address; host port bindings are compared and unchanged.
+
+`status` and every plan expose each endpoint's network ID and IPAM configuration in `isolation.networks`. Enrolled
+services carry a `network_match` pin; changing the network identity, static address or IPAM configuration blocks
+regular managed operations until rollback. Enrollment candidates in the plan include their `network` identity, so
+candidate invalidates the enrollment plan. `switch()` verifies the created candidate's network names and IPAM
+before start (a created container has no network ID yet) and the started candidate's full network ID/IPAM identity
+after start; a discrepancy stops at `candidate mismatch` or `candidate network mismatch` and remains recoverable
+through the retained predecessor. Rollback does not recreate
+the predecessor and verifies its network identity against the stored pin (`predecessor network drift`). Docker
+accepts the create request and detects an address conflict when starting the candidate (`docker-start-failed`); the
+old container remains the retained predecessor and the documented rollback path applies. Tests use simulated Docker
+and an isolated synthetic Docker network only; public examples contain synthetic addresses.
+
+## Project status (generation 36)
+
+**Generation 36: INSTALLED.** Live read-only status reports generation 36 with `integrity=true`, `qualified=true` and no pending operation. Its management files were installed from the CK MCP v0.5.0 runtime revision `09e897ebd2c65a0c7895878ebdeb396dfc9423a9`; the public `v0.5.0` tag resolves to the documentation commit `72919c83594cb39b9b52cd968967e715aa1a14fc`, a child of that runtime revision. The installed `control.py`, `operations.py`, `resources.py` and `ck-mcp.Dockerfile` match `09e897e`; launchers, the Worker MCP recipe and the OpenPortfolio Dockerfile pin remain unchanged.
+
+The local `INSTALLED_ARTIFACTS` pin set in `nas-admin/local_cli.py` now names those generation-36 files. It is the baseline for the next `nas update`. Before any further update, run `nas update --check`: `old_matches_installed` must be `true`. The prepared v0.6.0 administration and static IPAM support are local-only and are not installed until a separately approved `nas update`; after that update, all plans must be recreated because the generation and helpers have changed.
 
 **OpenClaw home migration: DEFERRED.** The `/home/node` inventory (`nas home-inventory openclaw`), the reviewed home profile mechanism (`configure openclaw` with `claude_home` and `home_revision`) and the Claude model policy profiles are implemented and tested, and are kept for possible later use. They are not part of the production state. The prepared cutover plan and its hash are on hold and **not released for execution**. Resuming requires a fresh inventory, a newly created plan with re-verified hash against the then-current status, and explicit operator approval for that plan.
 

@@ -353,14 +353,37 @@ def test_stop_is_only_trusted_with_the_completion_proof(value, accepted):
 
 
 def test_update_is_bound_to_the_installed_release():
-    """Keep the live baseline fixed even as the new management files change."""
+    """Keep the live generation-36 baseline fixed even as the new management files change."""
     expected = {
-        "control.py": "bd5ab571c3555ed4ab983b2c00978e614dc3e5a6eaed4dfce0983188b7c70a75",
-        "operations.py": "4be534089a82c448cfc82025b1bb7fc109b3ac95f92fd23a1065929fe728c6eb",
-        "resources.py": "094ed410cf73cc80b904e51ac9a7178da74a65efcf2742d0bc2c47f55e55a8d0",
-        "ck-mcp.Dockerfile": "119c5b7dd535e73db6f9ceb36b3bcbe5140ce945c996097a770e36eadb9a6af2",
+        "control.py": "d394d5026a3efa0c561490662c46e2c555e988e7d17ab25adfcd3fa8240ab183",
+        "operations.py": "fbb2de5f4704a4603d40868deda6357c272e8add438ae164f2dfd61b27394c2b",
+        "resources.py": "73739baafe099789a4053653142ec976bb31c178e17fee98672a0e8c998aa806",
+        "backup.py": "0ad4d1d6677cd3b546b8457b301ea5bb9c527888bf387da331415bca41a31b11",
+        "release.py": "08053864061241086fbfb73d31df34d12728c7d1b29f090fc804f5ee3b4ff28a",
+        "ck-mcp.Dockerfile": "7c1375446b3f25a4c501404a3a6e3ca5dcb461d38c99211a7432a6bac0fecfc9",
+        "worker-mcp.Dockerfile": "05ea2026e0b17603250af37b0634e5c3c86c345c822cefd9751db8e2573e3bf8",
+        "openportfolio.Dockerfile": "9a68af0317fa9e2e8079de8f6552ca1e69de5e3aad014cba25dc0210be7c4310",
     }
     assert {name: cli.INSTALLED_ARTIFACTS[name] for name in expected} == expected
+
+
+def test_update_manifest_matches_the_generation_36_baseline(monkeypatch):
+    """A simulated live status with the installed generation-36 artifacts matches the pinned baseline."""
+    files = {name: name.encode() for name in cli.INSTALLED_ARTIFACTS}
+    new = {name: ops.digest(value) for name, value in files.items()}
+    monkeypatch.setattr(cli, "release_files", lambda settings: files)
+    monkeypatch.setattr(cli, "expected_artifacts", lambda settings: new)
+    monkeypatch.setattr(cli, "invoke", lambda *args, **kwargs: pytest.fail("unexpected NAS access"))
+    status = {
+        "generation": 36, "installation": "i", "platform": "p", "integrity": True,
+        "qualified": True, "pending": None, "artifacts": dict(cli.INSTALLED_ARTIFACTS),
+    }
+    manifest = cli.update_manifest({}, b"approved update request", status=status)
+    assert manifest["old_matches_installed"] is True
+    assert manifest["old"] == cli.INSTALLED_ARTIFACTS
+    assert manifest["installed_artifacts"] == cli.INSTALLED_ARTIFACTS
+    assert manifest["new"] == new
+    assert manifest["status_snapshot"]["generation"] == 36
 
 
 def test_ck_recipe_matches_canonical_dockerfile():

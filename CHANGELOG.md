@@ -3,7 +3,15 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-22
+
+**v0.6.0 – OpenPortfolio Integration & NAS-Admin Baseline**
+
+See the [v0.6.0 release notes](docs/releases/v0.6.0.md) and the
+[OpenPortfolio integration documentation](docs/openportfolio-integration.md).
+No Docker images are published as part of this release. OpenPortfolio
+integration is optional and disabled unless configured. This entry prepares the
+release; it does not claim a tag, push or deployment.
 
 ### Added
 
@@ -12,8 +20,34 @@ Keep a Changelog and the project uses semantic versioning for public releases.
   credit, collateral, read-only credit simulation, import/sync status, operation status; proposals,
   cancellation and import previews). Writes are proposals that the OpenPortfolio owner approves in the
   OpenPortfolio UI. Operator allowlist, separate read/write keys, HTTPS with verification, no redirects or
-  retries, bounded responses. M6.1 review findings F-01 to F-09 are remediated locally in M6.1a. Not
-  deployed; awaiting independent re-review and a separately approved deployment.
+  retries, bounded responses. M6.1 review findings F-01 to F-09 are remediated locally in M6.1a, followed
+  by the M6.3b contract and M6.4d security corrections below. Not deployed; activation requires a
+  separately approved deployment.
+- `nas-admin` OpenPortfolio integration (M6.3c; S-11, S-13, S-15): bounded runtime profile for `ck-mcp`,
+  fixed read-only mounts for the read and optional write token files with metadata and TOCTOU checks,
+  controlled `extra_hosts`, the qualified OpenPortfolio recipe revision, and the OpenPortfolio hardening,
+  volume and secret checks.
+- Static IPv4/IPAM preservation for the single-network OpenPortfolio profile in `nas-admin`: exactly one
+  valid static IPv4 address in `IPAMConfig` on the primary network is accepted, while IPv6, extra IPAM
+  fields, `Links`/`DriverOpts`, static addresses on secondary networks and static profiles for CK MCP,
+  Worker MCP and OpenClaw remain rejected. Network identity (network and NetworkID) and IPAM configuration
+  are bound into plans, drift checks and candidate verification; enrollment plans require the target to
+  appear as a discovered candidate and reject other or unsupported targets before a plan is created;
+  `promote`/`configure` keep the profile and `rollback` restores the previous container with its original
+  profile. Address conflicts are rejected by Docker at candidate start and remain recoverable.
+- Generation-36 NAS-Admin update baseline: `INSTALLED_ARTIFACTS` in `nas-admin/local_cli.py` now pins the
+  artifacts installed on the NAS from the v0.5.0 release (`09e897e`): `control.py`, `operations.py`,
+  `resources.py` and `ck-mcp.Dockerfile`. Launchers, the Worker MCP recipe and the OpenPortfolio Dockerfile
+  pin remain unchanged. With matching installed artifacts, `nas update --check` reports
+  `old_matches_installed=true`.
+
+### Changed
+
+- Default tool discovery now includes the 15 OAuth-only OpenPortfolio tools: 54 registered tools and 48
+  tools for a normal `mcp:read`/`mcp:write` OAuth grant (55/49 when optional `web_search_multi` is enabled);
+  the LAN listener still exposes 29. The v0.5.0 search defaults and features are unchanged, and the
+  OpenPortfolio tools stay disabled while `OPENPORTFOLIO_URL` is unset. Refresh client discovery after
+  upgrading.
 
 ### Fixed
 
@@ -26,12 +60,17 @@ Keep a Changelog and the project uses semantic versioning for public releases.
   add two-client OAuth allowlist, exact operation-kind, reference-server and production-image smoke tests
   (F-07); document the `nas-admin` deployment gap, minimal extension and runbook (F-08); correct token-mode,
   costs, income, sync-status, operations, import and stress/trade documentation (F-09); treat a null account
-  list from a fresh OpenPortfolio as empty in `openportfolio_cash`. No production deployment.
+  list from a fresh OpenPortfolio as empty in `openportfolio_cash`.
 - M6.3b OpenPortfolio contract (S-09): gateway errors, lost connections and unreadable or oversized answers to
   writes are reported as unclear (`retryable: false`, `dispatch: possibly_sent`, `next: CHECK_STATUS`) instead of
   retryable; only refusals that OpenPortfolio itself made before any effect stay retryable. `openportfolio_imports`
   pages batches and rows and filters rows by status, matching the compact preview answers. Still 15 tools, no
-  automatic write retries, no deployment.
+  automatic write retries.
+- M6.4d security corrections: SC-07 binds MCP sessions to the authenticated client identity instead of a
+  session ID alone and rejects cross-identity and cross-path reuse; SC-01 restricts `nas-admin` builds and
+  deploys to the qualified OpenPortfolio recipe revision (older targets and a moved `HEAD` are refused);
+  SC-02 makes the OpenPortfolio profile complete, removing inherited `OPENPORTFOLIO_*` variables and the
+  fixed write mount when the effective profile has no write key while preserving foreign configuration.
 
 ## [0.5.0] - 2026-12-22
 
