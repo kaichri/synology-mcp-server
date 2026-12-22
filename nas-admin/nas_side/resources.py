@@ -80,7 +80,7 @@ CLAUDE_ACTIONS = ("claude-login", "claude-models", "claude-models-rollback")
 SEARCH_LEDGER_ACTIONS = ("search-ledger-lock", "search-ledger-unlock")
 CHANGES = ("build", "deploy", "promote", "configure", "start", "stop", "restart",
            "backup", "restore", "rollback", "recover", "requalify", "enroll",
-           "save-profile", "repair-permissions", "reconnect", *CLAUDE_ACTIONS, *SEARCH_LEDGER_ACTIONS)
+           "save-profile", "repair-permissions", "reconnect", "release", *CLAUDE_ACTIONS, *SEARCH_LEDGER_ACTIONS)
 
 
 # One reviewed entry per managed service with persistent data. "rollback" says when a
@@ -102,6 +102,29 @@ def group(service):
 def rollback_strategy(service, same_image):
     """A configuration change keeps the program, so its data stays readable for the predecessor."""
     return "automatic" if same_image else POLICY[service]["rollback"]
+
+
+def validate_release(payload):
+    """A bounded list of service changes. No commands, paths or Docker arguments."""
+    ops.require(isinstance(payload, dict) and set(payload) == {"units"} and isinstance(payload["units"], list) and
+                0 < len(payload["units"]) <= len(POLICY), "invalid release")
+    seen = set()
+    for unit in payload["units"]:
+        ops.require(isinstance(unit, dict) and set(unit) == {"service", "source", "profile", "rollback"} and
+                    isinstance(unit["service"], str) and unit["service"] in POLICY and
+                    unit["service"] in ops.SERVICES and unit["service"] not in seen, "invalid release unit")
+        service, source, profile = unit["service"], unit["source"], unit["profile"]
+        seen.add(service)
+        ops.require(source == "current" or (isinstance(source, dict) and len(source) == 1 and
+                    set(source) <= {"build", "image"}), "invalid release source")
+        if isinstance(source, dict) and (service == "openclaw" or "image" in source):
+            value = next(iter(source.values()))
+            ops.require(isinstance(value, str) and ops.DIGEST.fullmatch(value), "invalid release image")
+        if profile is not None:
+            ops.require(not scoped_profile(service, profile), "this profile needs its own reviewed action")
+            validate_overlay(service, profile)
+        ops.require(source != "current" or profile is not None, "release unit changes nothing")
+        ops.require(unit["rollback"] in ("automatic", "schema", "hold"), "invalid rollback strategy")
 
 
 def _schema(path):

@@ -144,7 +144,7 @@ def read_status():
     return dict(services=services, pending=state["pending"], generation=state["generation"],
                 installation=installation["installation"],
                 platform=platform, integrity=valid, builds=state.get("builds", {}),
-                last=state.get("last"), touched=state.get("touched", {}), time=int(time.time()),
+                last=state.get("last"), release=state.get("release"), touched=state.get("touched", {}), time=int(time.time()),
                 artifacts=artifacts, qualified=valid and
                 state.get("platform", installation["platform"]) == platform,
                 candidates=candidates), state
@@ -161,7 +161,10 @@ def request(action, raw, status):
         ops.require(service == "openclaw", "Claude action is OpenClaw only")
     if action in resources.SEARCH_LEDGER_ACTIONS:
         ops.require(service == "ck-mcp", "search ledger action is CK MCP only")
-    if action == "enroll":
+    if action == "release":
+        ops.require(service == "*" and status["qualified"], "unqualified request")
+        resources.validate_release(data["payload"])
+    elif action == "enroll":
         ops.require((resources.additional(service) or service == "openportfolio") and status["qualified"],
                     "unqualified enrollment")
     else:
@@ -182,6 +185,8 @@ def request(action, raw, status):
     if action in ("restore", "enroll"):
         ops.require(isinstance(payload, str) and len(payload) == 64 and
                     all(c in "0123456789abcdef" for c in payload), "invalid resource id")
+    elif action == "release":
+        build = check_release(payload, status)
     elif action == "rollback" and payload is not None:
         ops.require(isinstance(payload, str) and ops.BACKUP_ID.fullmatch(payload), "invalid backup id")
     elif action in ("configure", "save-profile"):
@@ -208,6 +213,11 @@ def stable(info):
 
 def scope(action, service, payload):
     """Services whose state an approval depends on. Others cannot invalidate it."""
+    if action == "release":
+        members = []
+        for unit in payload["units"]:
+            members.extend(member for member in resources.group(unit["service"]) if member not in members)
+        return members
     members = list(resources.group(service))
     if service == "ck-mcp" and action == "configure" and resources.scoped_profile(service, payload):
         members.append("openclaw")
@@ -228,6 +238,9 @@ def binding(status, action, service, payload):
     result.update(services=services, touched={member: touched.get(member, 0) for member in members})
     if action == "promote":
         result["image"] = (status.get("builds") or {}).get(service)
+    if action == "release":
+        result["images"] = {unit["service"]: (status.get("builds") or {}).get(unit["service"])
+                            for unit in payload["units"] if "image" in unit["source"]}
     if action == "enroll":
         result["candidate"] = [row for row in status.get("candidates") or [] if row.get("id") == payload]
     return result
@@ -409,12 +422,14 @@ def revert(service, original, pins, created, before, saved, state, backup_id, re
     if current and current["State"].get("StartedAt") != NEVER_STARTED:
         ops.docker("stop", "--time", "30", current["Id"], timeout=90)
         current = ops.inspect(name)
-        if mode != "automatic" and (mode == "hold" or not resources.data_compatible(
-                service, before, resources.schemas(current), current)):
+        readable = mode == "automatic" or resources.data_compatible(
+            service, before, resources.schemas(current), current)
+        if mode == "hold" or not readable:
             # Never start an older image against data it may not understand.
             state["current"][service] = current["Id"]
             state.setdefault("mounts", {})[service] = ops.mount_identity(current)
-            state.setdefault("data_barrier", {})[service] = {"backup": backup_id}
+            if not readable:
+                state.setdefault("data_barrier", {})[service] = {"backup": backup_id}
             state.setdefault("attention", {})[service] = "held"
             save(state)
             return {"status": "held", "container": current["Id"], "backup": backup_id}
@@ -426,6 +441,179 @@ def revert(service, original, pins, created, before, saved, state, backup_id, re
     resources.accept(service, ops.inspect(name))
     restore_state()
     return {"status": "rolled-back", "container": original["Id"]}
+
+
+def backup_id(operation, service):
+    """Known before the approval, so a plan can name the exact way back."""
+    return ops.digest((operation + ":" + service).encode())
+
+
+def check_release(payload, status):
+    """Compare the approved sources and rollback strategies with the reviewed policy."""
+    builds = {}
+    for unit in payload["units"]:
+        service, source = unit["service"], unit["source"]
+        current = status["services"][service]["current"]
+        ops.require(current is not None, "missing service container: " + service)
+        image = source.get("image") if isinstance(source, dict) else current["image"]
+        if image is not None and source != "current":
+            ops.require(image == status["builds"].get(service), "image was not prepared here: " + service)
+        expected = resources.rollback_strategy(service, image == current["image"])
+        ops.require(unit["rollback"] in (expected, "hold"), "rollback strategy does not match the policy: " + service)
+        if isinstance(source, dict) and "build" in source:
+            builds[service] = None if service == "openclaw" else ops.context(service, source["build"])
+    return builds
+
+
+def observe(service):
+    item = ops.inspect(ops.SERVICES[service])
+    return {"container": item["Id"], "image": item["Image"], "state": item["State"]["Running"],
+            "mounts": ops.mount_identity(item), "network": ops.network_identity(item)}
+
+
+def require_expected(expected):
+    """Only transitions made and verified by this operation were written to ``expected``."""
+    installation = json.loads((ops.BASE / "baseline.json").read_bytes())
+    ops.require(installation["files"] == inventory() and
+                POLICY.read_bytes() == (ops.BASE / "policy").read_bytes(), "administration changed during the release")
+    for service, before in expected.items():
+        try:
+            now = observe(service)
+        except (OSError, ValueError, StopIteration, subprocess.SubprocessError):
+            now = {}
+        found = [key for key in before if now.get(key) != before[key]]
+        ops.require(not found, "service drift: " + service + " (" + ",".join(found) + ")")
+
+
+def run_release(operation, payload, builds, status, state):
+    """Execute one approved bundle: preflight, builds, then backup and cutover per service."""
+    import backup
+    import release
+
+    members = scope("release", "*", payload)
+    units = payload["units"]
+    targets = [unit["service"] for unit in units]
+    require_pinned(status, members)
+    broken = set()
+    for member in members:
+        item = ops.inspect(ops.SERVICES[member])
+        ops.recipe(member, item)
+        row = status["services"][member]
+        try:
+            release.healthy({"container": ops.SERVICES[member]}, item["Image"],
+                            wait=125 if row["current"]["health"] == "starting" else 0)
+        except Exception:
+            # A repair may replace a service that the approved plan already showed as broken.
+            ops.require(member in targets and (row["current"]["health"] == "unhealthy" or
+                                               not item["State"]["Running"]), "service is not healthy: " + member)
+            broken.add(member)
+        if member in targets and member not in broken:
+            # A probe that cannot pass now would turn every cutover into a failed one.
+            resources.accept(member, item)
+    for unit in units:
+        service = unit["service"]
+        rehearsal = ops.inspect(ops.SERVICES[service])
+        if unit["profile"] is not None:
+            apply_profile(service, rehearsal, unit["profile"])
+        if isinstance(unit["source"], dict) and "image" in unit["source"]:
+            ops.require(release.image_id(unit["source"]["image"]) == unit["source"]["image"], "prepared image missing")
+        if service == "worker-mcp":
+            ops.require(resources.model_probe(resources.environment(rehearsal)) == "available",
+                        "worker model unavailable")
+    expected = {member: observe(member) for member in members}
+
+    event(action="release", operation=operation, result="started", services=targets)
+    state["generation"] += 1
+    generation = state["generation"]
+    report = {"operation": operation, "action": "release", "generation": generation, "units": []}
+
+    def progress(step, service):
+        state["pending"] = dict(state["pending"] or {}, service=service, action="release",
+                                operation=operation, step=step)
+        save(state)
+
+    def finish(result, reason=None, resolved=True):
+        report["status"] = result
+        if reason:
+            report["reason"] = reason
+        event(action="release", operation=operation, result=result, reason=reason, units=report["units"])
+        state["release"] = report
+        state["last"] = dict(operation=operation, action="release", service="*")
+        if resolved:
+            state["pending"] = None
+        save(state)
+        return report
+
+    # Phase 1: images. No service changes, so a failure keeps the approval usable.
+    images = {}
+    for unit in units:
+        service = unit["service"]
+        if service not in builds:
+            images[service] = expected[service]["image"] if unit["source"] == "current" else unit["source"]["image"]
+            continue
+        progress("build", service)
+        try:
+            images[service] = build_image(service, unit["source"]["build"], builds[service])
+        except Exception as error:
+            return finish("not-applied", failure_reason(error))
+        state.setdefault("builds", {})[service] = images[service]
+
+    # Phase 2: services. From here on the approval is consumed.
+    for member in members:
+        state.setdefault("touched", {})[member] = generation
+    for unit in units:
+        service = unit["service"]
+        name = ops.SERVICES[service]
+        started = time.monotonic()
+        entry = {"service": service, "from": expected[service]["image"], "to": images[service]}
+        report["units"].append(entry)
+        if images[service] == expected[service]["image"] and unit["profile"] is None:
+            entry["status"] = "already-current"
+            continue
+        entry["backup"] = backup_id(operation, service)
+        progress("backup", service)
+        try:
+            require_expected(expected)
+            if service in broken and expected[service]["state"]:
+                # A broken service cannot pass the health gate after the backup. Keep it stopped.
+                ops.docker("stop", "--time", "30", expected[service]["container"], timeout=90)
+                expected[service]["state"] = False
+            current = ops.inspect(name)
+            keys = apply_profile(service, current, unit["profile"]) if unit["profile"] is not None else []
+            ops.backup(service, entry["backup"], backup, release)
+            require_expected(expected)
+        except Exception as error:
+            entry["status"] = "unchanged"
+            reason = failure_reason(error)
+            try:
+                if service in broken and status["services"][service]["current"]["status"] == "running":
+                    ops.docker("start", expected[service]["container"], timeout=90)
+                    expected[service]["state"] = True
+                require_expected(expected)
+                for member in resources.group(service):
+                    if expected[member]["state"] and member not in broken:
+                        release.healthy({"container": ops.SERVICES[member]}, expected[member]["image"], wait=125)
+            except Exception:
+                return finish("operator-required", reason, resolved=False)
+            return finish("stopped" if len(report["units"]) > 1 else "not-applied", reason)
+        progress("cutover", service)
+        try:
+            outcome = exchange(service, images[service], current, status["services"][service], keys, state,
+                               entry["backup"], release, unit["rollback"])
+        except Exception as error:
+            entry["status"] = "operator-required"
+            return finish("operator-required", failure_reason(error), resolved=False)
+        entry.update(outcome, seconds=round(time.monotonic() - started, 1))
+        if outcome["status"] != "done":
+            return finish(outcome["status"], outcome["reason"])
+        expected[service] = observe(service)
+        if unit["profile"] is not None:
+            resources.save_profile(service, unit["profile"])
+    try:
+        require_expected(expected)
+    except Exception as error:
+        return finish("operator-required", failure_reason(error))
+    return finish("completed")
 
 
 def failure_reason(error):
@@ -477,6 +665,8 @@ def run(action, raw):
         return result
     service, payload, build = request(action, raw, status)
     ops.require((ops.DATA / "installed").exists(), "activation incomplete")
+    if action == "release":
+        return run_release(json.loads(raw)["approval"], payload, build, status, state)
     name = ops.SERVICES.get(service, service)
     profile = status["services"].get(service, {"current": None})
     previous = state["previous"].get(service)
@@ -809,13 +999,15 @@ def main():
                     ops.require(os.fstat(fd).st_uid == 0, "foreign lock")
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             result = run(action, raw)
-        print(json.dumps(result))
-        return 0
     except Exception as error:
         reason = failure_reason(error)
         event(action=action, result="rejected-or-failed", reason=reason)
         print(json.dumps({"error": reason}))
         return 1
+    with contextlib.suppress(BrokenPipeError):
+        # A lost connection never turns a finished operation into a failed one.
+        print(json.dumps(result), flush=True)
+    return 0
 
 
 if __name__ == "__main__":

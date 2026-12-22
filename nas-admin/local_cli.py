@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -73,6 +74,10 @@ def ssh(settings, command, tty=False):
             "-l", settings["ADMIN_USER"], settings["NAS_HOST"], command]
 
 
+class ConnectionLost(RuntimeError):
+    """The NAS sent no answer. The operation may still be running there."""
+
+
 def invoke(settings, action, data=b""):
     ops.require(action in control.ACTIONS and len(data) <= ops.MAX_REQUEST, "invalid action or size")
     role = "read" if action in resources.READS else "write"
@@ -84,8 +89,10 @@ def invoke(settings, action, data=b""):
     result = subprocess.run(ssh(settings, command), input=data, stdout=subprocess.PIPE,
                             timeout=timeout)
     if result.returncode:
-        raise RuntimeError("NAS call failed. Check status before any further action. " +
-                           (json.loads(result.stdout).get("error", "") if result.stdout else ""))
+        message = "NAS call failed. Check status before any further action. "
+        if not result.stdout:
+            raise ConnectionLost(message)
+        raise RuntimeError(message + json.loads(result.stdout).get("error", ""))
     return json.loads(result.stdout)
 
 
@@ -306,6 +313,110 @@ def claude_login_terminal(settings, packet):
     return invoke(settings, "status")
 
 
+ROLLBACK_TEXT = {
+    "automatic": "returns to the predecessor automatically, the data is not affected by this change",
+    "schema": "returns to the predecessor automatically only while every SQLite schema is unchanged",
+    "hold": "never returns automatically once the new image has started",
+}
+
+
+def release_payload(settings, manifest, status):
+    """Resolve a small manifest into the exact, hash-bound inputs of one release."""
+    ops.require(isinstance(manifest, dict) and set(manifest) == {"units"} and isinstance(manifest["units"], list),
+                "invalid release manifest")
+    units = []
+    for entry in manifest["units"]:
+        ops.require(isinstance(entry, dict) and set(entry) <= {"service", "revision", "image", "profile", "rollback"} and
+                    entry.get("service") in status["services"] and
+                    ("revision" in entry) != ("image" in entry), "invalid release manifest unit")
+        service = entry["service"]
+        current = (status["services"][service].get("current") or {}).get("image")
+        if "revision" in entry:
+            source_ = {"build": entry["revision"] if service == "openclaw" else
+                       source(settings, service, entry["revision"])}
+            same = False
+        elif entry["image"] == "current":
+            source_, same = "current", True
+        else:
+            source_, same = {"image": entry["image"]}, entry["image"] == current
+        ops.require(service in resources.POLICY, "no release policy for this service")
+        units.append({"service": service, "source": source_, "profile": entry.get("profile"),
+                      "rollback": entry.get("rollback", resources.rollback_strategy(service, same))})
+    payload = {"units": units}
+    # The NAS knows its enrolled services; validate against those here.
+    for service in status["services"]:
+        ops.SERVICES.setdefault(service, service)
+    resources.validate_release(payload)
+    ops.require(len(ops.encode(payload)) < ops.MAX_REQUEST - 1024, "release too large")
+    return payload
+
+
+def describe_release(status, payload, approved, expires, warnings):
+    """What the operator approves, without source contents."""
+    units = []
+    for unit in payload["units"]:
+        service, source_ = unit["service"], unit["source"]
+        row = status["services"][service]["current"]
+        target = source_ if source_ == "current" else next(iter(source_.values()))
+        backup = control.backup_id(approved, service)
+        back = {"strategy": unit["rollback"], "meaning": ROLLBACK_TEXT[unit["rollback"]], "verified_backup": backup}
+        if unit["rollback"] != "automatic":
+            back["if_not_returned"] = (
+                "service stays stopped, nothing is deleted; repair with a new release or return with: "
+                "nas plan rollback " + service + (" --target " + backup if service != "openclaw" else ""))
+        units.append({
+            "service": service, "container": row["id"], "image": row["image"], "health": row["health"],
+            "target": target.get("revision") if isinstance(target, dict) else target,
+            "profile": unit["profile"], "interrupts": resources.group(service), "rollback": back})
+    return {"plan": "%s.%d" % (approved, expires), "action": "release",
+            "expires": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires)),
+            "steps": ["build", "backup", "cutover", "healthcheck", "acceptance", "return or hold on failure"],
+            "units": units, "generation": status["generation"], "warnings": warnings}
+
+
+def follow_release(settings, operation, generation):
+    """Only read the status until the running operation has reported. Never send it again."""
+    absent = failures = 0
+    while True:
+        try:
+            status = invoke(settings, "status")
+            failures = 0
+        except (RuntimeError, ValueError, subprocess.SubprocessError):
+            failures += 1
+            ops.require(failures < 60, "NAS unreachable; the release may still be running, read status later")
+            time.sleep(15)
+            continue
+        result = status.get("release") or {}
+        if result.get("operation") == operation and result.get("generation", 0) > generation:
+            return result
+        absent = 0 if (status.get("pending") or {}).get("operation") == operation else absent + 1
+        ops.require(absent < 4, "the NAS did not start this release; its approval is still unused")
+        time.sleep(10)
+
+
+def release_command(settings, args):
+    ops.require(args.target and not args.service, "provide a release manifest JSON file")
+    status = invoke(settings, "status")
+    ops.require("touched" in status, "NAS administration outdated; prepare and approve the NAS update first")
+    payload = release_payload(settings, json.loads(Path(args.target).read_bytes()), status)
+    warnings = artifact_warnings(settings, status)
+    ops.require(status["qualified"] and not status["pending"], "NAS administration is busy or not qualified")
+    if args.command == "plan":
+        expires = status["time"] + control.APPROVAL_TTL
+        return describe_release(status, payload, control.approval(status, "release", "*", payload, expires),
+                                expires, warnings)
+    approved, expires = split_approval(args.approved)
+    ops.require(approved == control.approval(status, "release", "*", payload, expires),
+                "approval missing or plan changed")
+    ops.require(not warnings, "NAS administration or recipes outdated; prepare and approve the NAS update first: "
+                + "; ".join(warnings))
+    packet = dict(service="*", approval=approved, payload=payload, expires=expires)
+    try:
+        return invoke(settings, "release", ops.encode(packet))
+    except (ConnectionLost, subprocess.TimeoutExpired):
+        return follow_release(settings, approved, status["generation"])
+
+
 def split_approval(value):
     match = re.fullmatch(r"([0-9a-f]{64})\.([0-9]{10})", value or "")
     ops.require(match, "approval missing or plan changed")
@@ -357,6 +468,8 @@ def main():
     if args.command in resources.READS:
         ops.require(args.action and not args.service, "provide one service")
         return invoke(settings, args.command, ops.encode({"service": args.action}))
+    if args.action == "release":
+        return release_command(settings, args)
     ops.require(args.action in resources.CHANGES and args.service, "action and service required")
     ops.require(args.service in ops.SERVICES or resources.additional(args.service)
                 or args.service == "openportfolio", "unknown service")
@@ -444,6 +557,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(main(), indent=2))
+        outcome = main()
+        print(json.dumps(outcome, indent=2))
+        if isinstance(outcome, dict) and outcome.get("action") == "release" and "plan" not in outcome and \
+                outcome["status"] != "completed":
+            sys.exit(3)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error) if isinstance(error, (ValueError, RuntimeError)) else type(error).__name__)
