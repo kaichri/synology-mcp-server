@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 import jwt
 import uvicorn
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.auth.provider import AccessToken
 from mcp.types import CallToolResult, TextContent
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
@@ -428,6 +430,9 @@ class OpenClawSearchAuthorization:
         if "raw_path" in scope:
             scope["raw_path"] = b"/mcp"
         scope["ck_openclaw_search"] = True
+        # A session created with the search token is not a LAN /mcp session.
+        scope["user"] = AuthenticatedUser(
+            AccessToken(token="-", client_id="openclaw-search", scopes=["mcp:read"]))
         await self.app(scope, receive, send)
 
 
@@ -498,6 +503,10 @@ class ExternalAuthorization:
         if legacy_used:
             # Existing mcp_dart clients also use the legacy token over the Internet.
             scope["headers"] = _clamp_protocol_headers(scope["headers"])
+        # The SDK binds a session to this principal. Never put the real token here.
+        principal = "legacy" if legacy_used else scope["ck_owner"]
+        scope["user"] = AuthenticatedUser(
+            AccessToken(token="-", client_id=principal, scopes=sorted(token_scopes)))
         await self.app(scope, receive, send)
 
     async def peek_message(self, receive):
