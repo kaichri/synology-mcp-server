@@ -553,7 +553,9 @@ def main():
         ops.require(status["pending"]["service"] == args.service and args.action in ("recover", "rollback"),
                     "unresolved operation")
     if args.action == "rollback":
-        ops.require(status["services"][args.service]["previous"], "no retained predecessor")
+        row = status["services"][args.service]
+        ops.require(row["previous"], "no retained predecessor")
+        ops.require(args.target or row["rollback"]["ready"], control.unproven(row["rollback"]))
     if args.action == "promote":
         ops.require(args.service in status["builds"], "no prepared image")
     if args.command == "plan":

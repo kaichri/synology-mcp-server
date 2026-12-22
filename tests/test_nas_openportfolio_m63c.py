@@ -298,7 +298,9 @@ def _openportfolio_container(tmp_path, *, include_backups=True, include_secrets=
         Memory=memory,
         PortBindings={"8080/tcp": [{"HostIp": port_ip, "HostPort": "18080"}]} if port_ip is not None else {},
     )
-    mounts = [{"Type": "volume", "Destination": "/data", "Source": "/vol/data", "RW": True}]
+    data = tmp_path / "portfolio-data"
+    data.mkdir(exist_ok=True)
+    mounts = [{"Type": "volume", "Destination": "/data", "Source": str(data), "RW": True}]
     if include_backups:
         mounts.append({"Type": "volume", "Destination": "/backups", "Source": "/vol/backups", "RW": True})
     if include_secrets:

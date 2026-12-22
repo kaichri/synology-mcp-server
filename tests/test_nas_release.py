@@ -170,7 +170,7 @@ def test_incompatible_migration_is_held_and_repaired_by_a_new_release(engine):
     engine.on_start[name] = start
     result = control.run("release", release(built("openportfolio")))
     assert result["status"] == "held" and "openportfolio" not in engine.running()
-    assert result["units"][0]["backup"] == engine.status()["services"]["openportfolio"]["data_barrier"]["backup"]
+    assert result["units"][0]["backup"] == engine.status()["services"]["openportfolio"]["rollback"]["backup"]
     engine.on_start.clear()
     engine.builds = [image(4)]
     assert control.run("release", release(built("openportfolio")))["status"] == "completed"

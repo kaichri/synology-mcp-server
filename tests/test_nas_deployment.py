@@ -51,6 +51,11 @@ def system(tmp_path, monkeypatch):
     for service in ops.SOURCE:
         (base / (service + ".Dockerfile")).write_text("FROM fixed")
     items = {name: container(name) for name in ops.SERVICES.values()}
+    for name, item in items.items():
+        # A readable data volume. An unreadable one counts as unknown and blocks a rollback.
+        volume = tmp_path / ("data-" + name)
+        volume.mkdir()
+        item["Mounts"][0]["Source"] = str(volume)
     claw = items["openclaw-gateway"]
     claw["Mounts"] = []
     for i, dest in enumerate(ops.CLAW_DATA):

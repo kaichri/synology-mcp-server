@@ -1368,8 +1368,13 @@ def replace_data(service, item, folder, operation):
     mount = next((m for m in item["Mounts"] if m["Destination"] == "/data"), {})
     require(mount.get("Type") == "volume" and mount.get("Name"), "service has no restorable data volume")
     source = Path(mount["Source"])
-    require(source.resolve(strict=True) == source and source.is_dir(), "invalid data volume")
     require(not docker("ps", "-q", "--filter", "volume=" + mount["Name"]), "data volume is still in use")
+    if not source.exists():
+        # A crash between the two renames left only the retired copy. Undo it and start over.
+        retired = sorted(source.parent.glob("nas-retired-*"), key=lambda path: path.stat().st_ctime_ns)
+        require(retired, "data volume is missing")
+        retired[-1].rename(source)
+    require(source.resolve(strict=True) == source and source.is_dir(), "invalid data volume")
     archive_path = next((folder / name for name in (mount["Name"] + ".tar", "data-0.tar")
                          if (folder / name).is_file()), None)
     require(archive_path is not None, "backup has no archive for this volume")

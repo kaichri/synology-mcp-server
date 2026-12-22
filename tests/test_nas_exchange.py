@@ -72,8 +72,8 @@ def test_migrated_database_is_never_opened_by_the_older_image(engine, service):
     assert result["status"] == "held" and result["backup"] == BACKUP
     assert service not in engine.running()
     row = engine.status()["services"][service]
-    assert row["attention"] == "held" and row["data_barrier"] == {"backup": BACKUP} and row["managed"]
-    with pytest.raises(ops.Rejected, match="cannot read the current data"):
+    assert row["attention"] == "held" and row["rollback"] == {"ready": False, "backup": BACKUP} and row["managed"]
+    with pytest.raises(ops.Rejected, match="return with its backup: --target " + BACKUP):
         control.run("rollback", packet("rollback", service))
     assert service not in engine.running()
 
@@ -171,7 +171,7 @@ def test_rollback_with_backup_restores_data_and_keeps_the_replaced_copy(engine, 
     retired, = database.parent.parent.glob("nas-retired-*")
     assert ("new", "x") in query(retired / database.name, "SELECT * FROM rows")
     row = engine.status()["services"][service]
-    assert row["data_barrier"] is None and row["attention"] is None
+    assert row["rollback"] is None and row["attention"] is None
 
 
 def test_damaged_backup_stops_before_the_service_changes(engine):
@@ -193,8 +193,8 @@ def test_successful_migration_also_blocks_a_later_plain_rollback(engine):
         query(engine.database("openportfolio"), "INSERT INTO schema_version VALUES (2)")
     engine.on_start[NAMES["openportfolio"]] = start
     operation = control.run("promote", packet("promote", "openportfolio"))["operation"]
-    assert engine.status()["services"]["openportfolio"]["data_barrier"] == {"backup": operation}
-    with pytest.raises(ops.Rejected, match="cannot read the current data"):
+    assert engine.status()["services"]["openportfolio"]["rollback"] == {"ready": False, "backup": operation}
+    with pytest.raises(ops.Rejected, match="not proven"):
         control.run("rollback", packet("rollback", "openportfolio"))
     assert engine.running()["openportfolio"][1] == NEW
 
@@ -207,3 +207,63 @@ def test_reading_a_stopped_database_leaves_no_files_behind(engine):
     assert set(resources.schemas(item)) == {"oauth.sqlite3"}
     assert sorted(path.name for path in engine.data("ck-mcp").iterdir()) == before
     assert not list(ops.DATA.glob(".schema-*"))
+
+
+def test_predecessor_without_a_record_is_blocked_until_proven(engine):
+    """State written before this version: OpenPortfolio's retained container predates its migration."""
+    state = engine.state()
+    state["builds"] = {"openportfolio": NEW}
+    control.save(state)
+    control.run("promote", packet("promote", "openportfolio"))
+    state = engine.state()
+    del state["rollback_data"]
+    control.save(state)
+    before = engine.running()
+    with pytest.raises(ops.Rejected, match="no matching backup is recorded, deploy the wanted version"):
+        control.run("rollback", packet("rollback", "openportfolio"))
+    assert engine.running() == before and engine.status()["pending"] is None
+
+
+def test_same_image_needs_no_record(engine):
+    """A pure configuration change runs the same program, also for state of older versions."""
+    before = engine.running()["worker-mcp"]
+    control.run("configure", packet("configure", "worker-mcp", {"cpu_shares": 512}))
+    state = engine.state()
+    del state["rollback_data"]
+    control.save(state)
+    control.run("rollback", packet("rollback", "worker-mcp"))
+    assert engine.running()["worker-mcp"] == before
+
+
+def test_failed_single_action_returns_with_its_backup(engine):
+    before = engine.running()
+    state = engine.state()
+    state["builds"] = {"openportfolio": NEW}
+    control.save(state)
+    engine.on_start[NAMES["openportfolio"]] = migrate(engine, "openportfolio")
+    with pytest.raises(RuntimeError):
+        control.run("promote", packet("promote", "openportfolio"))
+    backup = engine.status()["services"]["openportfolio"]["rollback"]["backup"]
+    control.run("rollback", packet("rollback", "openportfolio", backup))
+    assert engine.running() == before and engine.status()["pending"] is None
+    assert query(engine.database("openportfolio"), "SELECT value FROM rows") == [("original",)]
+
+
+def test_restore_resumes_after_a_crash_between_the_two_renames(engine, monkeypatch):
+    engine.on_start[NAMES["openportfolio"]] = migrate(engine, "openportfolio")
+    exchange(engine, "openportfolio")
+    before = type(engine.root).rename
+
+    def crash(path, target):
+        if path.name.startswith("nas-restore-"):
+            raise KeyboardInterrupt
+        return before(path, target)
+
+    monkeypatch.setattr(type(engine.root), "rename", crash)
+    with pytest.raises(KeyboardInterrupt):
+        control.run("rollback", packet("rollback", "openportfolio", BACKUP))
+    assert not engine.data("openportfolio").exists()
+    monkeypatch.setattr(type(engine.root), "rename", before)
+    control.run("rollback", packet("rollback", "openportfolio", BACKUP))
+    assert engine.running()["openportfolio"][1] == OLD
+    assert query(engine.database("openportfolio"), "SELECT value FROM rows") == [("original",)]

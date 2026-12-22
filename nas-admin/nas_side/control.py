@@ -23,7 +23,7 @@ BUILD_ATTEMPTS = 3
 # These change with every regular probe and never describe a configuration.
 PROBE_FIELDS = ("probe_exit_codes", "failing_streak", "health")
 SERVICE_STATE = ("current", "previous", "previous_mounts", "previous_networks", "mounts",
-                 "data_barrier", "attention")
+                 "rollback_data", "attention")
 NEVER_STARTED = "0001-01-01T00:00:00Z"
 
 
@@ -114,13 +114,14 @@ def read_status():
             except OSError:
                 restriction = "mount inaccessible"
         previous = name + "-nas-previous"
-        saved = ops.summary(ops.inspect(previous)) if previous in present else None
-        services[service] = {"current": info, "previous": saved,
+        saved = ops.inspect(previous) if previous in present else None
+        services[service] = {"current": info, "previous": ops.summary(saved) if saved else None,
                              "mounts_match": pinned, "restriction": restriction,
                              "network_match": network_match,
                              "managed": bool(info and info["id"] == state["current"][service]),
-                             # The predecessor cannot read the current data without this backup.
-                             "data_barrier": state.get("data_barrier", {}).get(service),
+                             "rollback": saved and {
+                                 "ready": returnable(service, state, saved, item),
+                                 "backup": (state.get("rollback_data", {}).get(service) or {}).get("backup")},
                              "attention": state.get("attention", {}).get(service)}
         if service == "ck-mcp" and item:
             # Metadata only; binds a plan to the exact token file without reading it.
@@ -239,6 +240,9 @@ def binding(status, action, service, payload):
     for member in members:
         row = status["services"].get(member)
         services[member] = row and dict(row, current=stable(row.get("current")), previous=stable(row.get("previous")))
+        if row and action != "rollback":
+            # An application may extend its own schema at any time. Only a rollback depends on it.
+            services[member].pop("rollback", None)
         registry = (row or {}).get("registry")
         if registry and registry["match"]:
             # Content written here is trusted, so a revocation never blocks an approved release.
@@ -388,15 +392,27 @@ def apply_profile(service, current, payload):
     return keys
 
 
-def note_data(state, service, before, after, candidate, backup_id):
-    """Remember when the predecessor can no longer be started against the current data."""
-    changed = before is not None and after is not None and not resources.data_compatible(
-        service, before, after, candidate)
-    barriers = state.setdefault("data_barrier", {})
-    barriers.pop(service, None)
-    if changed:
-        barriers[service] = {"backup": backup_id}
-    return changed
+def remember_data(state, service, original, schemas, backup_id):
+    """Record before any other image can start what the predecessor is known to read."""
+    state.setdefault("rollback_data", {})[service] = {
+        "container": original["Id"], "schemas": schemas, "backup": backup_id}
+
+
+def returnable(service, state, saved, current):
+    """Positive proof that the predecessor can read the data as it is now. Unknown means no."""
+    if current and current["Image"] == saved["Image"]:
+        return True
+    record = state.get("rollback_data", {}).get(service) or {}
+    data = current or saved
+    return record.get("container") == saved["Id"] and resources.data_compatible(
+        service, record["schemas"], resources.schemas(data), data)
+
+
+def unproven(rollback):
+    """Say why a plain rollback is refused and which way is open."""
+    return "the predecessor is not proven to read the current data; " + (
+        "return with its backup: --target " + rollback["backup"] if rollback and rollback["backup"] else
+        "no matching backup is recorded, deploy the wanted version with a release")
 
 
 def reinstate(state, service, saved):
@@ -431,6 +447,7 @@ def exchange(service, image, current, profile, keys, state, backup_id, release, 
         state.setdefault("previous_mounts", {})[service] = pins[0]
         state.setdefault("previous_networks", {})[service] = pins[1]
         state["pending"].update(candidate=image, original=original["Id"])
+        remember_data(state, service, original, before, backup_id)
         save(state)
         secrets_unchanged(service, current, profile, keys)
         ops.switch(service, image, current, release, checkpoint)
@@ -448,9 +465,9 @@ def exchange(service, image, current, profile, keys, state, backup_id, release, 
     state["current"][service] = candidate["Id"]
     state.setdefault("mounts", {})[service] = mounts
     state.setdefault("attention", {}).pop(service, None)
-    changed = note_data(state, service, before, resources.schemas(candidate), candidate, backup_id)
     save(state)
-    return {"status": "done", "container": candidate["Id"], "data_changed": changed}
+    return {"status": "done", "container": candidate["Id"],
+            "data_changed": not resources.data_compatible(service, before, resources.schemas(candidate), candidate)}
 
 
 def revert(service, original, pins, created, before, saved, state, backup_id, release, mode):
@@ -485,8 +502,6 @@ def revert(service, original, pins, created, before, saved, state, backup_id, re
             # Never start an older image against data it may not understand.
             state["current"][service] = current["Id"]
             state.setdefault("mounts", {})[service] = ops.mount_identity(current)
-            if not readable:
-                state.setdefault("data_barrier", {})[service] = {"backup": backup_id}
             state.setdefault("attention", {})[service] = "held"
             save(state)
             return {"status": "held", "container": current["Id"], "backup": backup_id}
@@ -826,11 +841,12 @@ def run(action, raw):
         saved = ops.inspect(name + "-nas-previous")
         ops.require(saved["Id"] == previous and not saved["State"]["Running"],
                     "unmanaged predecessor")
-        barrier = profile.get("data_barrier")
+        record = state.get("rollback_data", {}).get(service) or {}
         if payload is None:
-            ops.require(not barrier, "predecessor cannot read the current data; roll back with its backup")
+            ops.require(returnable(service, state, saved, current), unproven(profile["rollback"]))
         else:
-            ops.require(barrier and barrier["backup"] == payload, "backup does not belong to this predecessor")
+            ops.require(record.get("container") == saved["Id"] and record["backup"] == payload,
+                        "backup does not belong to this predecessor")
             restore_folder = resources.verified_backup(service, payload, backup)
         ops.recipe(service, saved)
         installation = json.loads((ops.BASE / "baseline.json").read_bytes())
@@ -963,7 +979,8 @@ def run(action, raw):
             state["pending"]["retired"] = previous
             state["pending"]["retired_mounts"] = state.get("previous_mounts", {}).get(service)
             save(state)
-        data_before = resources.schemas(ops.inspect(name))
+        original = ops.inspect(name)
+        remember_data(state, service, original, resources.schemas(original), operation)
         archive(name, "-nas-previous", previous)
         state["previous"][service] = current["Id"]
         # The running container still carries the pinned mounts (checked in preflight).
@@ -1044,11 +1061,10 @@ def run(action, raw):
     if action in ("deploy", "configure", "promote"):
         replaced = ops.inspect(name)
         state.setdefault("mounts", {})[service] = ops.mount_identity(replaced)
-        note_data(state, service, data_before, resources.schemas(replaced), replaced, operation)
     if action in ("deploy", "configure", "promote", "rollback"):
         state.setdefault("attention", {}).pop(service, None)
     if action == "rollback":
-        state.setdefault("data_barrier", {}).pop(service, None)
+        state.setdefault("rollback_data", {}).pop(service, None)
     state["last"] = dict(operation=operation, action=action, service=service)
     event(action=action, service=service, operation=operation, result="ok", after=result)
     state["pending"] = None
