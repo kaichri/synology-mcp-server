@@ -323,6 +323,8 @@ def test_cli_plan_enroll_requires_discoverable_target_and_binds_network(
         portfolio_env, monkeypatch):
     monkeypatch.setattr(cli, "config", lambda: {})
     monkeypatch.setattr(cli, "invoke", lambda settings, action, raw=b"": control.run(action, raw))
+    # Enrollment/IPAM test: do not read operator-local worker deployment artifacts in CI.
+    monkeypatch.setattr(cli, "artifact_warnings", lambda settings, status: [])
     monkeypatch.setattr(sys, "argv", ["cli", "plan", "enroll", "openportfolio",
                                       "--target", "a" * 64])
     with pytest.raises(ops.Rejected, match="target is not eligible for enrollment"):
