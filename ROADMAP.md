@@ -1,6 +1,6 @@
 # CK MCP Roadmap
 
-Last updated: 2026-12-21. This is a living, tentative roadmap, not a release commitment. Provider availability, terms, security and qualification gates determine actual scope.
+Last updated: 2026-12-22. This is a living, tentative roadmap, not a release commitment. Provider availability, terms, security and qualification gates determine actual scope.
 
 ## v0.4.0 — Search Reliability & Security
 
@@ -10,7 +10,7 @@ Last updated: 2026-12-21. This is a living, tentative roadmap, not a release com
 
 ## v0.5.0 — Multi-Provider Search & Aggregation
 
-Status: locally qualified on the feature branch (M5.1/M5.2 complete: runtime, Unicode fix, M4-02 restore lock, Docker image, and local E8 NAS administration verified offline). Not yet deployed to production or publicly released; all new providers remain disabled by default.
+Status: released. All new providers remain disabled by default.
 
 Implemented scope:
 
@@ -33,7 +33,6 @@ Provider status:
 
 Still open:
 
-- [ ] Separately approved production NAS administration update and v0.5.0 container deployment (M5.3), followed by public GitHub release.
 - [ ] Per provider: clarify terms and data handling, run a bounded live qualification of relevance, latency, filter correctness and cost, then activate by explicit operator approval.
 - [ ] No new paid subscriptions, payment methods, paid proxies or automatic PAYGO/overages. The server cannot recognize confidential query text, so grants stay narrow and clients should confirm calls to paid providers.
 

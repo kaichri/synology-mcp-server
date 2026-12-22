@@ -34,8 +34,8 @@ ARCHIVED_RECIPES = {
     "ck-mcp": "299da8b6dd80edbe914048327913bb192f24c7a1d5c99b00b4c1df2d01be3db4",
     "worker-mcp": "2244e4499e2e3c7d96c81940802f95f0c26c31ef6b128d32bd44e06364eaa2c9",
 }
-# The live, qualified NAS artifacts on production (verified via read-only
-# `nas status` at generation 31; ck-mcp.Dockerfile is the live v0.4.0 recipe).
+# Exact artifact hashes the next administration update expects to replace.
+# `nas update` refuses any other installed state; review before each update.
 INSTALLED_ARTIFACTS = {
     "control.py": "bd5ab571c3555ed4ab983b2c00978e614dc3e5a6eaed4dfce0983188b7c70a75",
     "operations.py": "4be534089a82c448cfc82025b1bb7fc109b3ac95f92fd23a1065929fe728c6eb",

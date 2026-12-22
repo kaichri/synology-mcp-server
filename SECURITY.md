@@ -2,12 +2,12 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest `0.4.x` release line. Earlier release lines are not supported; the `v0.1.0` tag also predates the project's `LICENSE` and this security policy.
+Security fixes are provided for the latest `0.5.x` release line. Earlier release lines are not supported; the `v0.1.0` tag also predates the project's `LICENSE` and this security policy.
 
 | Version | Supported |
 | --- | --- |
-| `0.4.x` | Yes |
-| `< 0.4.0` | No |
+| `0.5.x` | Yes |
+| `< 0.5.0` | No |
 
 ## Reporting a vulnerability
 

@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
-## [0.5.0] - Unreleased (locally qualified)
+## [0.5.0] - 2026-12-22
 
 **v0.5.0 – Multi-Provider Search & Aggregation**
 

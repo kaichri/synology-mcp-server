@@ -3,8 +3,6 @@
 The first section confirms guarantees. The second holds one regression test per
 finding. They were strict xfails on the reviewed source and pass since M4.1;
 their assertions are unchanged. M4-02 stays an accepted, documented limit.
-Reports: docs/reports/web-search-v0.5.0-m4-independent-review.md,
-docs/reports/web-search-v0.5.0-m4.1-remediation.md
 """
 from __future__ import annotations
 
