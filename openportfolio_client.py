@@ -13,9 +13,11 @@ Security model:
   optional write key (``operations:prepare`` / ``imports:preview``) for proposals. Neither key can
   write to the ledger: every financial or master-data write is only *proposed* here and executes
   after the owner approves the exact payload in the OpenPortfolio UI.
-- One tool call is one upstream request: no retries, no redirects, bounded deadlines and
-  response sizes, tokens never logged or echoed.
+- One tool call is one upstream request, except for the explicitly bounded cash-account
+  aggregation: no retries, no redirects, shared deadlines and response budgets, tokens never
+  logged or echoed.
 """
+import asyncio
 import base64
 import hmac
 import json
@@ -76,6 +78,13 @@ class Config:
     write_token: str | None
     timeout: float
     ca_file: str | None
+
+
+class _ResponseBudget:
+    """Shared raw-response budget for a bounded multi-request read operation."""
+
+    def __init__(self):
+        self.remaining = MAX_RESPONSE_BYTES
 
 
 def _secret(path):
@@ -142,8 +151,11 @@ def _verify(config):
     return True
 
 
-async def _request(method, path, *, write=False, params=None, json_body=None, files=None, data=None):
-    config = _authorize()
+async def _request(method, path, *, write=False, params=None, json_body=None, files=None, data=None,
+                   config=None, response_budget=None):
+    config = config or _authorize()
+    if response_budget is not None:
+        check(response_budget.remaining > 0, "RESPONSE_TOO_LARGE")
     token = config.read_token
     if write:
         check(config.write_token, "WRITE_NOT_CONFIGURED")
@@ -162,6 +174,9 @@ async def _request(method, path, *, write=False, params=None, json_body=None, fi
                 chunks, size = [], 0
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
+                    if response_budget is not None:
+                        response_budget.remaining -= len(chunk)
+                        check(response_budget.remaining >= 0, "RESPONSE_TOO_LARGE", status=response.status_code)
                     check(size <= MAX_RESPONSE_BYTES, "RESPONSE_TOO_LARGE", status=response.status_code)
                     chunks.append(chunk)
                 status = response.status_code
@@ -292,19 +307,28 @@ async def cash(account_id):
     if account_id:
         balance = await _request("GET", "/api/v1/accounts/" + _id_path(account_id) + "/balance")
         return {"data": {"items": [{"accountId": account_id, "balance": balance}]}}
-    accounts = await _request("GET", "/api/v1/accounts")
-    items = accounts.get("items") if isinstance(accounts, dict) else None
-    check(isinstance(items, list), "RESPONSE")
-    cash_accounts = [a for a in items if isinstance(a, dict) and a.get("accountType") == "CASH"]
-    out = []
-    for account in cash_accounts[:MAX_CASH_ACCOUNTS]:
-        acc_id = account.get("id")
-        if not isinstance(acc_id, str) or not _ID.fullmatch(acc_id):
-            continue
-        balance = await _request("GET", "/api/v1/accounts/" + _id_path(acc_id) + "/balance")
-        out.append({"accountId": acc_id, "name": account.get("name"), "provider": account.get("provider"),
-                    "currency": account.get("currency"), "balance": balance})
-    return {"data": {"items": out, "truncated": len(cash_accounts) > MAX_CASH_ACCOUNTS}}
+    # Keep the aggregate operation inside one deadline and one raw-response budget.
+    # Each individual request still has its own configured timeout and hard response cap.
+    config = _authorize()
+    budget = _ResponseBudget()
+    try:
+        async with asyncio.timeout(config.timeout):
+            accounts = await _request("GET", "/api/v1/accounts", response_budget=budget)
+            items = accounts.get("items") if isinstance(accounts, dict) else None
+            check(isinstance(items, list), "RESPONSE")
+            cash_accounts = [a for a in items if isinstance(a, dict) and a.get("accountType") == "CASH"]
+            out = []
+            for account in cash_accounts[:MAX_CASH_ACCOUNTS]:
+                acc_id = account.get("id")
+                if not isinstance(acc_id, str) or not _ID.fullmatch(acc_id):
+                    continue
+                balance = await _request("GET", "/api/v1/accounts/" + _id_path(acc_id) + "/balance",
+                                         response_budget=budget)
+                out.append({"accountId": acc_id, "name": account.get("name"), "provider": account.get("provider"),
+                            "currency": account.get("currency"), "balance": balance})
+            return {"data": {"items": out, "truncated": len(cash_accounts) > MAX_CASH_ACCOUNTS}}
+    except TimeoutError:
+        raise Fault("TIMEOUT", dispatch="unknown") from None
 
 
 CREDIT_VIEWS = {"overview": "/api/v1/credit", "risk": "/api/v1/credit/risk", "history": "/api/v1/credit/history",

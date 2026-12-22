@@ -121,7 +121,9 @@ def test_refusals_happen_before_any_request(wired, monkeypatch, identity, env, c
 
 def test_secret_files_are_validated(wired, monkeypatch, tmp_path):
     monkeypatch.setenv("OPENPORTFOLIO_READ_TOKEN_FILE", secret(tmp_path, "open.token", READ_TOKEN, 0o644))
-    assert run(op.overview, "all", None, None)["error"]["code"] == "SECRET_MODE"
+    # NTFS does not carry POSIX permission bits; the deployed Linux container enforces them.
+    if os.name != "nt":
+        assert run(op.overview, "all", None, None)["error"]["code"] == "SECRET_MODE"
     monkeypatch.setenv("OPENPORTFOLIO_READ_TOKEN_FILE", secret(tmp_path, "legacy.token", "x" * 40))
     assert run(op.overview, "all", None, None)["error"]["code"] == "SECRET_FORMAT"
     monkeypatch.setenv("OPENPORTFOLIO_READ_TOKEN_FILE", secret(tmp_path, "same.token", WRITE_TOKEN))
@@ -239,6 +241,40 @@ def test_cash_tool_aggregates_only_cash_accounts(wired):
     result = run(op.cash, None)
     assert result["ok"] and [i["accountId"] for i in result["data"]["items"]] == ["c1"]
     assert [r.url.path for r in wired.requests] == ["/api/v1/accounts", "/api/v1/accounts/c1/balance"]
+
+
+def test_cash_aggregation_uses_one_shared_response_budget(wired):
+    accounts = {"items": [
+        {"id": "c1", "accountType": "CASH"},
+        {"id": "c2", "accountType": "CASH"},
+    ]}
+    # Each balance response is below the per-request cap, but together they exceed
+    # the aggregate cap. The old unbounded fan-out would incorrectly succeed here.
+    payload = b'{"padding":"' + b"a" * (op.MAX_RESPONSE_BYTES // 2) + b'"}'
+
+    def responder(request):
+        if request.url.path == "/api/v1/accounts":
+            return httpx2.Response(200, json=accounts)
+        return httpx2.Response(200, content=payload)
+
+    wired.responder = responder
+    result = run(op.cash, None)
+    assert result["ok"] is False and result["error"]["code"] == "RESPONSE_TOO_LARGE"
+    assert len(wired.requests) == 3
+
+
+def test_cash_aggregation_uses_one_shared_deadline(wired, monkeypatch):
+    monkeypatch.setenv("OPENPORTFOLIO_TIMEOUT_SECONDS", "1")
+
+    async def slow_request(method, path, **kwargs):
+        await asyncio.sleep(0.6)
+        if path == "/api/v1/accounts":
+            return {"items": [{"id": "c1", "accountType": "CASH"}, {"id": "c2", "accountType": "CASH"}]}
+        return {"balances": []}
+
+    monkeypatch.setattr(op, "_request", slow_request)
+    result = run(op.cash, None)
+    assert result["ok"] is False and result["error"]["code"] == "TIMEOUT"
 
 
 def test_import_preview_sends_multipart_with_write_key(wired):
