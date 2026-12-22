@@ -276,9 +276,11 @@ def drift(info):
             if not ok]
 
 
-def revocation(installation, payload, expires):
-    """A revocation depends on nothing but the installation, the client and its expiry."""
-    return ops.digest(ops.encode([installation, "api-client-revoke", payload, expires]))
+def revocation(installation, payload, expires, keys=None):
+    """A revocation depends on the exact keys of the client, not on services or deployments."""
+    if keys is None:
+        keys = resources.current_keys(payload["client"])
+    return ops.digest(ops.encode([installation, "api-client-revoke", payload, keys, expires]))
 
 
 def run_revocation(raw):
@@ -289,9 +291,13 @@ def run_revocation(raw):
     resources.validate_api_client("api-client-revoke", payload)
     installation = json.loads((ops.BASE / "baseline.json").read_bytes())["installation"]
     ops.require(type(expires) is int and 0 <= expires - now <= APPROVAL_TTL + 60, "approval expired")
-    ops.require(data["approval"] == revocation(installation, payload, expires), "missing approval or stale plan")
-    event(action="api-client-revoke", operation=data["approval"], result="started", client=payload["client"])
-    result = resources.revoke_api_client(payload["client"])
+
+    def check(keys):
+        ops.require(data["approval"] == revocation(installation, payload, expires, keys),
+                    "missing approval or the client's keys changed since the plan; create a new revocation plan")
+        event(action="api-client-revoke", operation=data["approval"], result="started", client=payload["client"])
+
+    result = resources.revoke_api_client(payload["client"], check)
     event(action="api-client-revoke", operation=data["approval"], result="ok", keys=result["revoked"])
     return {"operation": data["approval"], "result": result}
 

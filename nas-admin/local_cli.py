@@ -428,8 +428,11 @@ def revoke_command(settings, args):
         status = invoke(settings, "status")
         ops.require("time" in status, "NAS administration outdated; prepare and approve the NAS update first")
         expires = status["time"] + control.APPROVAL_TTL
-        return {"plan": "%s.%d" % (control.revocation(status["installation"], payload, expires), expires),
-                "service": args.service, "action": args.action, "target": args.target, "maintenance": [],
+        registry = (status["services"].get("openportfolio") or {}).get("registry") or {}
+        keys = resources.client_keys(registry.get("clients") or [], args.target)
+        ops.require(keys, "this client has no key")
+        return {"plan": "%s.%d" % (control.revocation(status["installation"], payload, expires, keys), expires),
+                "service": args.service, "action": args.action, "target": args.target, "keys": keys, "maintenance": [],
                 "effect": "every key of this client is refused at the latest 5 seconds after the registry is written"}
     approved, expires = split_approval(args.approved)
     return invoke(settings, args.action, ops.encode(dict(

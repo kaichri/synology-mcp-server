@@ -354,16 +354,18 @@ def _change_registry(change, item=None, trusted_only=False):
     with registry_lock():
         record = _registry_record(item)
         data = _read_registry(record["locations"][0])
-        # Without a reviewed digest there is nothing to carry forward.
-        trusted = record["digest"] == ops.digest(ops.encode(data))
-        ops.require(trusted or not trusted_only, "API registry changed outside")
+        before = ops.digest(ops.encode(data))
+        ops.require(record["digest"] == before or not trusted_only, "API registry changed outside")
         result = change(data)
         _check_registry(data)
+        after = ops.digest(ops.encode(data))
+        # Without a reviewed digest there is nothing to carry forward. The intended digest is
+        # saved first, so an interrupted change can be repeated and is not mistaken for a foreign one.
+        if record["digest"] in (before, after):
+            record["digest"] = after
+        _save_record(record)
         for location in record["locations"]:
             _write_registry(location, data)
-        if trusted:
-            record["digest"] = ops.digest(ops.encode(data))
-        _save_record(record)
         return result
 
 
@@ -574,14 +576,41 @@ def issue_api_client(portfolio, ck, client, days, rotate):
     return {"client": client, "key": key, "scopes": entry["scopes"], "expiresAt": entry["expiresAt"], "revoked": old}
 
 
-def revoke_api_client(client):
-    """Independent of deployments, qualification and drift. Never needs a restart."""
-    portfolio = None
-    if not (ops.DATA / "api-clients.json").exists():
-        names = [name for name in ("openportfolio-openportfolio-1", "openportfolio") if name in ops.names()]
-        ops.require(names, "no API client registry configured")
-        portfolio = ops.inspect(names[0])
-    keys = _revoke_keys(portfolio, lambda row: row["id"] == client and not row.get("revoked", False))
+def client_keys(clients, client):
+    """The identity a revocation is approved for: every key of the client, revoked or not."""
+    return sorted(row["keyId"] for row in clients if row["id"] == client)
+
+
+def _unrecorded_portfolio():
+    """Only needed until a release or a reviewed change has created the private record."""
+    if (ops.DATA / "api-clients.json").exists():
+        return None
+    names = [name for name in ("openportfolio-openportfolio-1", "openportfolio") if name in ops.names()]
+    ops.require(names, "no API client registry configured")
+    return ops.inspect(names[0])
+
+
+def current_keys(client):
+    with registry_lock():
+        record = _registry_record(_unrecorded_portfolio())
+        return client_keys(_read_registry(record["locations"][0])["clients"], client)
+
+
+def revoke_api_client(client, check):
+    """Independent of deployments, qualification and drift. Never needs a restart.
+
+    ``check`` receives the present keys under the registry lock. Repeating an interrupted
+    revocation is harmless, but a key issued after the approval can never be affected.
+    """
+    def change(data):
+        check(client_keys(data["clients"], client))
+        revoked = [row["keyId"] for row in data["clients"] if row["id"] == client and not row.get("revoked", False)]
+        for row in data["clients"]:
+            if row["id"] == client:
+                row["revoked"] = True
+        return revoked
+
+    keys = _change_registry(change, _unrecorded_portfolio())
     written = time.monotonic()
     result = {"client": client, "revoked": keys, "effective_after_seconds": None}
     # Everything below only measures the effect. The registry is already authoritative.

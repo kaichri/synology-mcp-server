@@ -342,6 +342,81 @@ def test_revocation_does_not_wait_for_the_deployment_lock(engine, monkeypatch, c
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["result"]["revoked"] == [CLIENT["keyId"]]
 
 
+def revocation_request(engine):
+    status = engine.status()
+    expires, payload = status["time"] + 600, {"client": "ck-mcp-read"}
+    keys = resources.client_keys(status["services"]["openportfolio"]["registry"]["clients"], "ck-mcp-read")
+    return ops.encode(dict(service="openportfolio", payload=payload, expires=expires,
+                           approval=control.revocation(status["installation"], payload, expires, keys)))
+
+
+@pytest.mark.parametrize("later", ["rotate", "revoke-create"])
+def test_revocation_never_reaches_a_key_issued_after_its_plan(engine, later):
+    migrate(engine)
+    raw = revocation_request(engine)
+    if later == "rotate":
+        key("rotate")
+    else:
+        control.run("api-client-revoke", raw)
+        key("create")
+    fresh = engine.token.read_text().strip()
+    file = engine.registry.with_suffix("") / "clients.json"
+    before = file.read_bytes()
+    with pytest.raises(ops.Rejected, match="create a new revocation plan"):
+        control.run("api-client-revoke", raw)
+    assert file.read_bytes() == before and works(engine, fresh)
+
+
+def test_revocation_planned_before_a_running_rotation_is_refused_and_a_new_plan_wins(engine, monkeypatch):
+    migrate(engine)
+    old, install, seen = revocation_request(engine), resources._install_token, []
+
+    def disturbed(ck, client, token):
+        install(ck, client, token)
+        if not seen:
+            seen.append(True)
+            with pytest.raises(ops.Rejected, match="keys changed"):
+                control.run("api-client-revoke", old)
+            control.run("api-client-revoke", revocation_request(engine))
+            engine.sleep(6)
+
+    monkeypatch.setattr(resources, "_install_token", disturbed)
+    with pytest.raises(ops.Rejected, match="was revoked"):
+        key("rotate")
+    assert all(row["revoked"] for row in clients(engine))
+
+
+def test_unrelated_client_change_keeps_a_revocation_valid(engine):
+    raw = revocation_request(engine)
+    data = json.loads(engine.registry.read_bytes())
+    data["clients"].pop()
+    resources._write_registry(str(engine.registry), data)
+    assert control.run("api-client-revoke", raw)["result"]["revoked"] == [CLIENT["keyId"]]
+
+
+def test_interrupted_revocation_can_be_repeated(engine, monkeypatch):
+    """While a service is held two locations must be written. The same approval completes both."""
+    engine.on_start[PORTFOLIO] = unhealthy
+    unit = dict(MIGRATION["units"][0], rollback="hold")
+    control.run("release", packet("release", "*", {"units": [unit]}))
+    raw, write, seen = revocation_request(engine), resources._write_registry, []
+
+    def interrupted(location, data):
+        if seen:
+            raise KeyboardInterrupt
+        seen.append(location)
+        write(location, data)
+
+    monkeypatch.setattr(resources, "_write_registry", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        control.run("api-client-revoke", raw)
+    monkeypatch.setattr(resources, "_write_registry", write)
+    control.run("api-client-revoke", raw)
+    for location in (str(engine.registry), str(engine.registry.with_suffix(""))):
+        assert resources._read_registry(location)["clients"][0]["revoked"] is True
+    assert engine.status()["services"]["openportfolio"]["registry"]["match"] is True
+
+
 def test_revocation_needs_its_own_unexpired_approval(engine):
     for change in ({"approval": "0" * 64}, {"expires": 1}, {"payload": {"client": "other-client"}}):
         status = engine.status()
