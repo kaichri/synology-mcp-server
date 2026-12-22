@@ -87,6 +87,10 @@ API_CLIENTS = {"ck-mcp-read": {"kind": "read", "scopes": ["portfolio:read"]}}
 API_CLIENTS_ENV = "OPENPORTFOLIO_API_CLIENTS_FILE"
 API_CLIENTS_FILE = "clients.json"
 API_CLIENT_RELOAD_SECONDS = 5
+# Limits of the OpenPortfolio parser. Beyond them it disables every client.
+API_CLIENT_ENTRIES = 32
+API_CLIENT_KEYS = 2
+API_CLIENT_BYTES = 64 * 1024
 API_CLIENT_FIELDS = {"id", "keyId", "tokenSha256", "scopes", "notBefore", "expiresAt"}
 CHANGES = ("build", "deploy", "promote", "configure", "start", "stop", "restart",
            "backup", "restore", "rollback", "recover", "requalify", "enroll",
@@ -258,6 +262,19 @@ def registry_lock():
         os.close(fd)
 
 
+def _check_registry(data):
+    """Never publish or accept a registry that OpenPortfolio would reject as a whole."""
+    ops.require(isinstance(data, dict) and set(data) == {"version", "clients"} and data["version"] == 1 and
+                isinstance(data["clients"], list) and all(
+                    isinstance(row, dict) and API_CLIENT_FIELDS <= set(row) <= API_CLIENT_FIELDS | {"revoked"}
+                    for row in data["clients"]), "invalid API registry")
+    rows = data["clients"]
+    ops.require(len(rows) <= API_CLIENT_ENTRIES and len(ops.encode(data)) < API_CLIENT_BYTES,
+                "API registry is full; remove an unused entry and review it with: nas plan accept openportfolio")
+    ops.require(all(len({row[key] for row in rows}) == len(rows) for key in ("keyId", "tokenSha256")) and
+                max(Counter(row["id"] for row in rows).values(), default=0) <= API_CLIENT_KEYS, "invalid API registry")
+
+
 def _registry_file(location):
     path = Path(location)
     return path / API_CLIENTS_FILE if path.is_dir() else path
@@ -272,10 +289,7 @@ def _read_registry(location):
                     (info.st_uid, info.st_gid) == (OPENPORTFOLIO_UID, OPENPORTFOLIO_GID) and
                     stat.S_IMODE(info.st_mode) == 0o600, "unsafe API registry file")
         data = json.loads(stream.read(65537))
-    ops.require(isinstance(data, dict) and set(data) == {"version", "clients"} and data["version"] == 1 and
-                isinstance(data["clients"], list) and all(
-                    isinstance(row, dict) and API_CLIENT_FIELDS <= set(row) <= API_CLIENT_FIELDS | {"revoked"}
-                    for row in data["clients"]), "invalid API registry")
+    _check_registry(data)
     return data
 
 
@@ -344,6 +358,7 @@ def _change_registry(change, item=None, trusted_only=False):
         trusted = record["digest"] == ops.digest(ops.encode(data))
         ops.require(trusted or not trusted_only, "API registry changed outside")
         result = change(data)
+        _check_registry(data)
         for location in record["locations"]:
             _write_registry(location, data)
         if trusted:
@@ -548,7 +563,9 @@ def issue_api_client(portfolio, ck, client, days, rotate):
         # A revocation during the rotation also covers the new key and must win.
         ops.require(portfolio_request(portfolio, "/api/v1/summary", token) == 200, "new API key was revoked")
     except BaseException:
-        _revoke_keys(portfolio, lambda row: row["keyId"] == key)
+        def drop(data):
+            data["clients"] = [row for row in data["clients"] if row["keyId"] != key]
+        _change_registry(drop, portfolio)
         if previous is not None:
             _install_token(ck, client, previous)
         raise

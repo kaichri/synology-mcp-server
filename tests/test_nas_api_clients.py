@@ -207,6 +207,25 @@ def test_unaccepted_new_key_keeps_the_old_one_working(engine, monkeypatch):
     monkeypatch.setattr(resources, "portfolio_request", direct)
     assert engine.token.read_text().strip() == TOKEN and works(engine, TOKEN)
     assert engine.status()["pending"] is None
+    assert [row["keyId"] for row in clients(engine)] == [CLIENT["keyId"], REVOKED["keyId"]]
+
+
+@pytest.mark.parametrize("count, accepted", [(31, True), (32, False)])
+def test_rotation_at_the_capacity_limit(engine, count, accepted):
+    data = json.loads(engine.registry.read_bytes())
+    data["clients"] += [dict(CLIENT, id="fixture-%d" % i, keyId="fixture-%d" % i, tokenSha256=ops.digest(b"%d" % i))
+                        for i in range(2, count)]
+    engine.registry.write_bytes(ops.encode(data))
+    file = migrate(engine) / "clients.json"
+    before, info = file.read_bytes(), file.stat()
+    if accepted:
+        key("rotate")
+        assert len(clients(engine)) == 32 and works(engine, engine.token.read_text().strip())
+        return
+    with pytest.raises(ops.Rejected, match="registry is full"):
+        key("rotate")
+    assert file.read_bytes() == before and file.stat().st_ino == info.st_ino
+    assert engine.token.read_text().strip() == TOKEN and works(engine, TOKEN)
 
 
 def test_revocation_during_a_rotation_wins(engine, monkeypatch):
