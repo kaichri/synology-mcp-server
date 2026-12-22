@@ -1,6 +1,7 @@
 """Resource policies shared by the read and change entry points."""
 import base64
 from collections import Counter
+import contextlib
 import hashlib
 import http.client
 import ipaddress
@@ -8,12 +9,14 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import sqlite3
 import stat
 import subprocess
 import tarfile
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+import time
 from urllib.parse import urlsplit
 
 import operations as ops
@@ -78,9 +81,17 @@ CONFIG_FILE_PATH = re.compile(r"/data/[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 READS = ("status", "diagnose", "backups", "profiles", "discover", "export-image", "home-inventory", "search-ledger")
 CLAUDE_ACTIONS = ("claude-login", "claude-models", "claude-models-rollback")
 SEARCH_LEDGER_ACTIONS = ("search-ledger-lock", "search-ledger-unlock")
+# Technical API clients of OpenPortfolio that NAS administration may create for CK MCP.
+API_CLIENT_ACTIONS = ("api-client-create", "api-client-rotate", "api-client-revoke", "api-client-accept")
+API_CLIENTS = {"ck-mcp-read": {"kind": "read", "scopes": ["portfolio:read"]}}
+API_CLIENTS_ENV = "OPENPORTFOLIO_API_CLIENTS_FILE"
+API_CLIENTS_FILE = "clients.json"
+API_CLIENT_RELOAD_SECONDS = 5
+API_CLIENT_FIELDS = {"id", "keyId", "tokenSha256", "scopes", "notBefore", "expiresAt"}
 CHANGES = ("build", "deploy", "promote", "configure", "start", "stop", "restart",
            "backup", "restore", "rollback", "recover", "requalify", "enroll",
-           "save-profile", "repair-permissions", "reconnect", "release", *CLAUDE_ACTIONS, *SEARCH_LEDGER_ACTIONS)
+           "save-profile", "repair-permissions", "reconnect", "release", *CLAUDE_ACTIONS, *SEARCH_LEDGER_ACTIONS,
+           *API_CLIENT_ACTIONS)
 
 
 # One reviewed entry per managed service with persistent data. "rollback" says when a
@@ -187,6 +198,380 @@ def accept(service, item):
     """Service-specific acceptance after the container healthcheck."""
     if service == "ck-mcp":
         ops.require(ck_probe() == [401, 200, 200], "OAuth acceptance failed")
+    if service == "openportfolio":
+        ops.require([portfolio_request(item, "/healthz"), portfolio_request(item, "/api/v1/summary")] == [200, 401],
+                    "portfolio acceptance failed")
+        if registry_mount(item) is not None:
+            ops.require(registry_view(item) == registry_state(item)["identity"], "container sees another API registry")
+
+
+def portfolio_request(item, path, token=None):
+    """One request over the internal bridge. Return only the status code."""
+    env = environment(item)
+    host, _, port = env.get("OPENPORTFOLIO_LISTEN_ADDR", "").rpartition(":")
+    addresses = [ops.static_ipv4(info) for info in item["NetworkSettings"]["Networks"].values()]
+    ops.require(port.isdigit() and host in [value for value in addresses if value], "portfolio address unavailable")
+    connection = http.client.HTTPConnection(host, int(port), timeout=4)
+    try:
+        connection.request("GET", path, headers={"Authorization": "Bearer " + token} if token else {})
+        return connection.getresponse().status
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        connection.close()
+
+
+# ---------------------------------------------------------------- OpenPortfolio API client registry
+#
+# The private record lists every location that must carry the current registry and the digest of
+# the content written here. During a cutover the old file and the new directory are both current,
+# so a revocation always reaches whichever container is running. The record has its own lock and
+# is never part of state.json, therefore a revocation works while a deployment is running.
+
+def registry_mount(item):
+    return next((m for m in item["Mounts"] if m["Destination"] == ops.OPENPORTFOLIO_API_CLIENTS_TARGET), None)
+
+
+def registry_directory(source):
+    """The fixed directory beside a registry file, or the directory itself."""
+    path = Path(source)
+    return str(path if path.suffix != ".json" else path.with_suffix(""))
+
+
+@contextlib.contextmanager
+def registry_lock():
+    import fcntl
+
+    fd = os.open(str(ops.DATA / "api-clients.lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        for attempt in range(100):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                ops.require(attempt < 99, "API client registry is busy")
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _registry_file(location):
+    path = Path(location)
+    return path / API_CLIENTS_FILE if path.is_dir() else path
+
+
+def _read_registry(location):
+    path = _registry_file(location)
+    ops.require(path.parent.resolve(strict=True) == path.parent, "redirected API registry")
+    with os.fdopen(os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        ops.require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 65536 and
+                    (info.st_uid, info.st_gid) == (OPENPORTFOLIO_UID, OPENPORTFOLIO_GID) and
+                    stat.S_IMODE(info.st_mode) == 0o600, "unsafe API registry file")
+        data = json.loads(stream.read(65537))
+    ops.require(isinstance(data, dict) and set(data) == {"version", "clients"} and data["version"] == 1 and
+                isinstance(data["clients"], list) and all(
+                    isinstance(row, dict) and API_CLIENT_FIELDS <= set(row) <= API_CLIENT_FIELDS | {"revoked"}
+                    for row in data["clients"]), "invalid API registry")
+    return data
+
+
+def _write_registry(location, data):
+    raw = ops.encode(data) + b"\n"
+    path = Path(location)
+    if path.is_dir():
+        target = path / API_CLIENTS_FILE
+        temporary = path / (".clients-" + secrets.token_hex(8))
+        fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                os.fchown(stream.fileno(), OPENPORTFOLIO_UID, OPENPORTFOLIO_GID)
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            temporary.replace(target)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            raise
+        with ops.open_directory(path) as directory:
+            os.fsync(directory)
+        return
+    _write_in_place(path, raw)
+
+
+def _write_in_place(path, raw):
+    """Keep the inode of a single-file bind. Trailing blanks replace a visible truncation."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_NOFOLLOW)
+    try:
+        raw = raw.rstrip(b"\n").ljust(os.fstat(fd).st_size - 1) + b"\n"
+        ops.require(os.pwrite(fd, raw, 0) == len(raw), "incomplete secret write")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _registry_record(item=None):
+    path = ops.DATA / "api-clients.json"
+    if path.exists():
+        return json.loads(path.read_bytes())
+    mount = registry_mount(item) if item else None
+    ops.require(mount is not None, "no API client registry configured")
+    return {"locations": [mount["Source"]], "digest": None}
+
+
+def _save_record(record):
+    path = ops.DATA / "api-clients.json"
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("wb") as stream:
+        os.chmod(str(temporary), 0o600)
+        stream.write(ops.encode(record))
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+
+
+def _change_registry(change, item=None):
+    """Apply one change to every current location. A foreign modification stays visible as drift."""
+    with registry_lock():
+        record = _registry_record(item)
+        data = _read_registry(record["locations"][0])
+        trusted = record["digest"] in (None, ops.digest(ops.encode(data)))
+        result = change(data)
+        for location in record["locations"]:
+            _write_registry(location, data)
+        if trusted:
+            record["digest"] = ops.digest(ops.encode(data))
+        _save_record(record)
+        return result
+
+
+def registry_state(item):
+    """Clients and permissions without token digests. ``match`` detects foreign modifications."""
+    mount = registry_mount(item)
+    if mount is None:
+        return None
+    result = {"layout": "directory" if Path(mount["Source"]).is_dir() else "file", "safe": False, "match": False}
+    try:
+        data = _read_registry(mount["Source"])
+        record = _registry_record(item)
+        identity = ops.digest(ops.encode(data))
+        result.update(safe=True, identity=identity, match=None if record["digest"] is None else
+                      record["digest"] == identity and mount["Source"] in record["locations"],
+                      clients=[{key: row.get(key, False) for key in
+                                ("id", "keyId", "scopes", "notBefore", "expiresAt", "revoked")}
+                               for row in data["clients"]])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return result
+
+
+def registry_view(item):
+    """Digest of the registry as the running container sees it, whatever the host path shows."""
+    pid = item["State"].get("Pid")
+    path = environment(item).get(API_CLIENTS_ENV, "")
+    ops.require(type(pid) is int and pid > 1 and path.startswith(ops.OPENPORTFOLIO_API_CLIENTS_TARGET),
+                "container registry unavailable")
+    with open("/proc/%d/root%s" % (pid, path), "rb") as stream:
+        return ops.digest(ops.encode(json.loads(stream.read(65537))))
+
+
+def adopt_registry(item):
+    """Record the approved content once, so later foreign changes are recognized."""
+    with registry_lock():
+        record = _registry_record(item)
+        record["digest"] = ops.digest(ops.encode(_read_registry(record["locations"][0])))
+        _save_record(record)
+
+
+def registry_to_directory(item):
+    """Plan the fixed directory bind. The files are prepared later by spread_registry."""
+    mount = registry_mount(item)
+    ops.require(mount is not None and mount["Type"] == "bind" and not mount["RW"], "no API client registry configured")
+    source, target = mount["Source"], ops.OPENPORTFOLIO_API_CLIENTS_TARGET
+    if Path(source).is_dir():
+        return
+    ops.require(source.endswith(".json"), "unsupported API registry path")
+    directory = registry_directory(source)
+    mount["Source"] = directory
+    host = item["HostConfig"]
+    for entry in host.get("Mounts") or []:
+        if entry.get("Target") == target:
+            entry["Source"] = directory
+    host["Binds"] = [directory + entry[len(source):] if entry.startswith(source + ":" + target) else entry
+                     for entry in host.get("Binds") or []] or host.get("Binds")
+    env = environment(item)
+    env[API_CLIENTS_ENV] = target + "/" + API_CLIENTS_FILE
+    item["Config"]["Env"] = [key + "=" + value for key, value in env.items()]
+
+
+def spread_registry(item):
+    """Give the location mounted by ``item`` the current registry before its container starts."""
+    location = registry_mount(item)["Source"]
+    with registry_lock():
+        record = _registry_record()
+        if location in record["locations"]:
+            return
+        data = _read_registry(record["locations"][0])
+        path = Path(location)
+        if location == registry_directory(location) and not path.is_dir():
+            path.mkdir(mode=0o750)
+            os.chown(str(path), -1, OPENPORTFOLIO_GID)
+            path.chmod(0o750)
+        _write_registry(location, data)
+        ops.require(_read_registry(location) == data, "API registry copy differs")
+        record["locations"].append(location)
+        _save_record(record)
+
+
+def settle_registry(item):
+    """Keep only the location of the accepted container. The other one grants no access any more."""
+    location = registry_mount(item)["Source"]
+    with registry_lock():
+        record = _registry_record()
+        if location not in record["locations"]:
+            return
+        for other in record["locations"]:
+            if other == location:
+                continue
+            if Path(other).is_dir():
+                (Path(other) / API_CLIENTS_FILE).unlink()
+            else:
+                # The retained predecessor still mounts this inode. Empty it instead of replacing it.
+                _write_registry(other, {"version": 1, "clients": []})
+        record["locations"] = [location]
+        _save_record(record)
+
+
+def validate_api_client(action, payload):
+    fields = {"client"} if action in ("api-client-revoke", "api-client-accept") else {"client", "days"}
+    ops.require(isinstance(payload, dict) and set(payload) == fields, "invalid API client request")
+    if action != "api-client-accept":
+        ops.require(isinstance(payload["client"], str) and payload["client"] in API_CLIENTS, "unknown API client")
+    else:
+        ops.require(payload["client"] == "*", "unknown API client")
+    if "days" in fields:
+        ops.require(type(payload["days"]) is int and 1 <= payload["days"] <= 400, "invalid API key lifetime")
+
+
+def _stamp(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def _active(row):
+    # Fixed-width UTC timestamps from this module and the OpenPortfolio CLI compare as text.
+    return not row.get("revoked", False) and row["expiresAt"] > _stamp(time.time())
+
+
+def _token_path(ck):
+    execute = next((m for m in ck["Mounts"] if m["Destination"] == EXECUTE_TARGET), None)
+    ops.require(execute is not None, "execute token mount missing")
+    return Path(execute["Source"]).parent
+
+
+def _install_token(ck, client, token):
+    """Rewrite an existing token on its inode, because the running CK container has it mounted."""
+    kind = API_CLIENTS[client]["kind"]
+    path = _token_path(ck) / _openportfolio_spec(kind)[2]
+    raw = token.encode() + b"\n"
+    if os.path.lexists(str(path)):
+        ops.require(openportfolio_token_safe(openportfolio_token_file(ck, kind)), "openportfolio token file unsafe")
+        _write_in_place(path, raw)
+        return
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        os.fchown(stream.fileno(), OPENPORTFOLIO_UID, OPENPORTFOLIO_GID)
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+    ops.require(openportfolio_token_safe(openportfolio_token_file(ck, kind)), "openportfolio token file unsafe")
+
+
+def _current_token(ck, client):
+    """The token stays in memory and is sent only over the internal bridge."""
+    kind = API_CLIENTS[client]["kind"]
+    if not openportfolio_token_safe(openportfolio_token_file(ck, kind)):
+        return None
+    return (_token_path(ck) / _openportfolio_spec(kind)[2]).read_text().strip()
+
+
+def _revoke_keys(item, matches):
+    def change(data):
+        keys = [row["keyId"] for row in data["clients"] if matches(row)]
+        for row in data["clients"]:
+            if matches(row):
+                row["revoked"] = True
+        return keys
+    return _change_registry(change, item)
+
+
+def issue_api_client(portfolio, ck, client, days, rotate):
+    """Create or rotate one key without restarting a container."""
+    ops.require(Path(registry_mount(portfolio)["Source"]).is_dir(),
+                "move the API registry to its directory with a release first")
+    token = "opk_" + secrets.token_urlsafe(32)
+    now = time.time()
+    key = "%s-%s-%s" % (client, time.strftime("%Y%m%d", time.gmtime(now)), secrets.token_hex(3))
+    entry = {"id": client, "keyId": key, "tokenSha256": ops.digest(token.encode()),
+             "scopes": list(API_CLIENTS[client]["scopes"]), "notBefore": _stamp(now),
+             "expiresAt": _stamp(now + days * 86400)}
+
+    def add(data):
+        active = [row["keyId"] for row in data["clients"] if row["id"] == client and _active(row)]
+        ops.require(bool(active) == rotate, "no active API key to rotate" if rotate else
+                    "an active API key exists; rotate or revoke it")
+        ops.require(len(active) < 2, "a rotation is incomplete; revoke the client first")
+        data["clients"] = [row for row in data["clients"] if row["id"] != client or _active(row)] + [entry]
+        return active
+
+    old = _change_registry(add, portfolio)
+    previous = _current_token(ck, client)
+    try:
+        # Few attempts only: OpenPortfolio limits failed authentications per address.
+        for _ in range(3):
+            time.sleep(API_CLIENT_RELOAD_SECONDS + 0.5)
+            if portfolio_request(portfolio, "/api/v1/summary", token) == 200:
+                break
+        else:
+            raise ops.Rejected("new API key was not accepted")
+        _install_token(ck, client, token)
+        # A revocation during the rotation also covers the new key and must win.
+        ops.require(portfolio_request(portfolio, "/api/v1/summary", token) == 200, "new API key was revoked")
+    except BaseException:
+        _revoke_keys(portfolio, lambda row: row["keyId"] == key)
+        if previous is not None:
+            _install_token(ck, client, previous)
+        raise
+    if old:
+        _revoke_keys(portfolio, lambda row: row["keyId"] in old)
+    return {"client": client, "key": key, "scopes": entry["scopes"], "expiresAt": entry["expiresAt"], "revoked": old}
+
+
+def revoke_api_client(client):
+    """Independent of deployments, qualification and drift. Never needs a restart."""
+    portfolio = None
+    if not (ops.DATA / "api-clients.json").exists():
+        names = [name for name in ("openportfolio-openportfolio-1", "openportfolio") if name in ops.names()]
+        ops.require(names, "no API client registry configured")
+        portfolio = ops.inspect(names[0])
+    keys = _revoke_keys(portfolio, lambda row: row["id"] == client and not row.get("revoked", False))
+    written = time.monotonic()
+    result = {"client": client, "revoked": keys, "effective_after_seconds": None}
+    # Everything below only measures the effect. The registry is already authoritative.
+    with contextlib.suppress(OSError, ValueError, LookupError, subprocess.SubprocessError):
+        state = json.loads((ops.DATA / "state.json").read_bytes())
+        portfolio = ops.inspect(state["enrolled"]["openportfolio"]["name"])
+        token = _current_token(ops.inspect(ops.SERVICES["ck-mcp"]), client)
+        while token and portfolio["State"]["Running"] and time.monotonic() - written < API_CLIENT_RELOAD_SECONDS + 3:
+            code = portfolio_request(portfolio, "/api/v1/summary", token)
+            if code == 401:
+                result["effective_after_seconds"] = round(time.monotonic() - written, 2)
+                break
+            time.sleep(0.25)
+    return result
 
 
 def verified_backup(service, backup_id, launcher):
@@ -1166,6 +1551,9 @@ def diagnose(service, item):
         details["configuration"] = worker_configuration(env)
         details["openrouter_key"] = secret_status(env, item)
         details["ledger"] = worker_ledger(item, env)
+    if service == "openportfolio":
+        details["api_clients"] = registry_state(item)
+        details["http_status"] = [portfolio_request(item, "/healthz"), portfolio_request(item, "/api/v1/summary")]
     if service == "ck-mcp":
         details["oauth_status"] = ck_probe()
         precheck = precheck_file(item)
@@ -1208,8 +1596,11 @@ def validate_overlay(service, changes):
     allowed_fields = {"environment", "cpu_shares", "mem_limit"}
     if service == "ck-mcp":
         allowed_fields = allowed_fields | {"extra_hosts"}
+    if service == "openportfolio":
+        allowed_fields = allowed_fields | {"api_clients_directory"}
     ops.require(isinstance(changes, dict) and changes and
                 set(changes) <= allowed_fields, "unsupported Compose field")
+    ops.require(changes.get("api_clients_directory", True) is True, "invalid API registry layout")
     patch = changes.get("environment", {})
     ops.require(isinstance(patch, dict), "invalid environment")
     if service == "ck-mcp":
@@ -1276,6 +1667,9 @@ def overlay(service, item, changes):
             if entry not in existing_hosts:
                 existing_hosts.append(entry)
         item["HostConfig"]["ExtraHosts"] = existing_hosts
+    if "api_clients_directory" in changes:
+        registry_to_directory(item)
+        changes = {key: value for key, value in changes.items() if key != "api_clients_directory"}
     # Feed only validated primitive fields to Compose, in an empty project context.
     model = {"services": {service: dict(changes, image="nas-validation:local")}}
     rendered = json.loads(ops.docker("compose", "-p", "nas-validation",

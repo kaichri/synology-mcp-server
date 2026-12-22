@@ -128,6 +128,8 @@ def read_status():
             services[service]["deepseek_key"] = resources.deepseek_key_file(item)
             services[service]["openportfolio_read_token"] = resources.openportfolio_token_file(item, "read")
             services[service]["openportfolio_write_token"] = resources.openportfolio_token_file(item, "write")
+        if service == "openportfolio" and item:
+            services[service]["registry"] = resources.registry_state(item)
         if service == "openclaw" and item:
             services[service]["claude_home"] = ops.home_state(installation["installation"])
             if pinned and item["State"]["Running"] and services[service]["managed"] and (
@@ -189,8 +191,12 @@ def request(action, raw, status):
         build = check_release(payload, status)
     elif action == "rollback" and payload is not None:
         ops.require(isinstance(payload, str) and ops.BACKUP_ID.fullmatch(payload), "invalid backup id")
+    elif action in resources.API_CLIENT_ACTIONS:
+        ops.require(service == "openportfolio", "API client action is OpenPortfolio only")
+        resources.validate_api_client(action, payload)
     elif action in ("configure", "save-profile"):
         resources.validate_overlay(service, payload)
+        ops.require("api_clients_directory" not in payload, "the API registry moves only with a release")
     elif action in resources.SEARCH_LEDGER_ACTIONS:
         resources.validate_search_ledger_payload(action, payload)
     elif action not in ("deploy", "build"):
@@ -218,6 +224,8 @@ def scope(action, service, payload):
         for unit in payload["units"]:
             members.extend(member for member in resources.group(unit["service"]) if member not in members)
         return members
+    if action in resources.API_CLIENT_ACTIONS:
+        return ["openportfolio", "ck-mcp"]
     members = list(resources.group(service))
     if service == "ck-mcp" and action == "configure" and resources.scoped_profile(service, payload):
         members.append("openclaw")
@@ -231,6 +239,10 @@ def binding(status, action, service, payload):
     for member in members:
         row = status["services"].get(member)
         services[member] = row and dict(row, current=stable(row.get("current")), previous=stable(row.get("previous")))
+        registry = (row or {}).get("registry")
+        if registry and registry["match"]:
+            # Content written here is trusted, so a revocation never blocks an approved release.
+            services[member]["registry"] = {"layout": registry["layout"], "safe": registry["safe"]}
     result = {key: status.get(key) for key in
               ("installation", "platform", "integrity", "qualified", "artifacts", "pending")}
     # The generation of the last operation per service prevents replays.
@@ -253,7 +265,52 @@ def approval(status, action, service, payload, expires):
 def drift(info):
     """Name the deviating property. Never include values."""
     return [label for label, ok in (("container", info["managed"]), ("mounts", info["mounts_match"]),
-                                    ("network", info.get("network_match", True))) if not ok]
+                                    ("network", info.get("network_match", True)),
+                                    ("registry", not info.get("registry") or (
+                                        info["registry"]["safe"] and info["registry"]["match"] is not False)))
+            if not ok]
+
+
+def revocation(installation, payload, expires):
+    """A revocation depends on nothing but the installation, the client and its expiry."""
+    return ops.digest(ops.encode([installation, "api-client-revoke", payload, expires]))
+
+
+def run_revocation(raw):
+    data = json.loads(raw)
+    ops.require(isinstance(data, dict) and set(data) == {"service", "approval", "payload", "expires"} and
+                data["service"] == "openportfolio", "invalid fields")
+    payload, expires, now = data["payload"], data["expires"], int(time.time())
+    resources.validate_api_client("api-client-revoke", payload)
+    installation = json.loads((ops.BASE / "baseline.json").read_bytes())["installation"]
+    ops.require(type(expires) is int and 0 <= expires - now <= APPROVAL_TTL + 60, "approval expired")
+    ops.require(data["approval"] == revocation(installation, payload, expires), "missing approval or stale plan")
+    event(action="api-client-revoke", operation=data["approval"], result="started", client=payload["client"])
+    result = resources.revoke_api_client(payload["client"])
+    event(action="api-client-revoke", operation=data["approval"], result="ok", keys=result["revoked"])
+    return {"operation": data["approval"], "result": result}
+
+
+def run_api_client(action, operation, payload, status, state):
+    require_pinned(status, ["ck-mcp"] if action == "api-client-accept" else ["openportfolio", "ck-mcp"])
+    portfolio = ops.inspect(ops.SERVICES["openportfolio"])
+    ck = ops.inspect(ops.SERVICES["ck-mcp"])
+    ops.recipe("openportfolio", portfolio)
+    event(action=action, operation=operation, result="started", client=payload["client"])
+    state["generation"] += 1
+    for member in ("openportfolio", "ck-mcp"):
+        state.setdefault("touched", {})[member] = state["generation"]
+    save(state)
+    if action == "api-client-accept":
+        resources.adopt_registry(portfolio)
+        result = {"clients": resources.registry_state(portfolio)["clients"]}
+    else:
+        result = resources.issue_api_client(portfolio, ck, payload["client"], payload["days"],
+                                            action == "api-client-rotate")
+    state["last"] = dict(operation=operation, action=action, service="openportfolio")
+    save(state)
+    event(action=action, operation=operation, result="ok", key=result.get("key"), revoked=result.get("revoked"))
+    return {"operation": operation, "result": result}
 
 
 def require_pinned(status, members, message="service drift"):
@@ -467,8 +524,11 @@ def check_release(payload, status):
 
 def observe(service):
     item = ops.inspect(ops.SERVICES[service])
-    return {"container": item["Id"], "image": item["Image"], "state": item["State"]["Running"],
-            "mounts": ops.mount_identity(item), "network": ops.network_identity(item)}
+    result = {"container": item["Id"], "image": item["Image"], "state": item["State"]["Running"],
+              "mounts": ops.mount_identity(item), "network": ops.network_identity(item)}
+    if service == "openportfolio" and resources.registry_mount(item) is not None:
+        result["registry"] = resources.registry_state(item)["match"]
+    return result
 
 
 def require_expected(expected):
@@ -520,6 +580,11 @@ def run_release(operation, payload, builds, status, state):
         if service == "worker-mcp":
             ops.require(resources.model_probe(resources.environment(rehearsal)) == "available",
                         "worker model unavailable")
+    if "openportfolio" in members:
+        portfolio = ops.inspect(ops.SERVICES["openportfolio"])
+        if resources.registry_mount(portfolio) is not None:
+            # The approval was bound to exactly this content.
+            resources.adopt_registry(portfolio)
     expected = {member: observe(member) for member in members}
 
     event(action="release", operation=operation, result="started", services=targets)
@@ -582,6 +647,9 @@ def run_release(operation, payload, builds, status, state):
             keys = apply_profile(service, current, unit["profile"]) if unit["profile"] is not None else []
             ops.backup(service, entry["backup"], backup, release)
             require_expected(expected)
+            moved = "api_clients_directory" in (unit["profile"] or {})
+            if moved:
+                resources.spread_registry(current)
         except Exception as error:
             entry["status"] = "unchanged"
             reason = failure_reason(error)
@@ -604,6 +672,9 @@ def run_release(operation, payload, builds, status, state):
             entry["status"] = "operator-required"
             return finish("operator-required", failure_reason(error), resolved=False)
         entry.update(outcome, seconds=round(time.monotonic() - started, 1))
+        if moved and outcome["status"] != "held":
+            # While a service is held, both locations stay current for either way forward.
+            resources.settle_registry(ops.inspect(name))
         if outcome["status"] != "done":
             return finish(outcome["status"], outcome["reason"])
         expected[service] = observe(service)
@@ -626,6 +697,8 @@ def failure_reason(error):
 
 
 def run(action, raw):
+    if action == "api-client-revoke":
+        return run_revocation(raw)
     import backup
     import release
 
@@ -667,6 +740,8 @@ def run(action, raw):
     ops.require((ops.DATA / "installed").exists(), "activation incomplete")
     if action == "release":
         return run_release(json.loads(raw)["approval"], payload, build, status, state)
+    if action in resources.API_CLIENT_ACTIONS:
+        return run_api_client(action, json.loads(raw)["approval"], payload, status, state)
     name = ops.SERVICES.get(service, service)
     profile = status["services"].get(service, {"current": None})
     previous = state["previous"].get(service)
@@ -926,7 +1001,14 @@ def run(action, raw):
                 ops.docker("stop", "--time", "30", current["Id"], timeout=90)
             retired = ops.replace_data(service, saved, restore_folder, operation)
             event(action="replace-data", service=service, operation=operation, result="ok", retained=retired)
+        moved = service == "openportfolio" and (ops.DATA / "api-clients.json").exists() and \
+            resources.registry_mount(saved) is not None
+        if moved:
+            # The predecessor receives today's clients and revocations, not those of its own time.
+            resources.spread_registry(saved)
         ops.rollback(service, saved, current, release, checkpoint)
+        if moved:
+            resources.settle_registry(ops.inspect(name))
     else:
         retired = pending.get("retired")
         if retired and not scope_recovery:
@@ -979,7 +1061,8 @@ def main():
 
     os.umask(0o077)
     os.environ.clear()
-    os.environ.update(PATH="/usr/bin:/bin:/usr/local/bin", HOME=str(ops.BASE),
+    # Docker clients may keep build state in HOME. The program directory is integrity-checked.
+    os.environ.update(PATH="/usr/bin:/bin:/usr/local/bin", HOME=str(ops.DATA),
                       DOCKER_HOST="unix:///var/run/docker.sock", LC_ALL="C")
     os.chdir(ops.BASE)
     if len(sys.argv) != 2 or sys.argv[1] not in ("read", "write") or os.geteuid() != 0:
@@ -991,7 +1074,7 @@ def main():
         signal.alarm(0)
         action, raw = decode_request(action, request_bytes)
         with contextlib.ExitStack() as stack:
-            if action in resources.CHANGES:
+            if action in resources.CHANGES and action != "api-client-revoke":
                 signal.signal(signal.SIGHUP, signal.SIG_IGN)
                 for path in [ops.DATA / "lock", "/tmp/worker-install.lock", "/tmp/ck-gateway.lock"]:
                     fd = os.open(str(path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -1004,9 +1087,11 @@ def main():
         event(action=action, result="rejected-or-failed", reason=reason)
         print(json.dumps({"error": reason}))
         return 1
-    with contextlib.suppress(BrokenPipeError):
-        # A lost connection never turns a finished operation into a failed one.
+    try:
         print(json.dumps(result), flush=True)
+    except BrokenPipeError:
+        # A lost connection never turns a finished operation into a failed one.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     return 0
 
 

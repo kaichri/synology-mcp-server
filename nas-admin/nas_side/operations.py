@@ -63,6 +63,8 @@ ADDABLE_BINDS = {"ck-mcp": {
     OPENPORTFOLIO_WRITE_TARGET,
 }}
 REMOVABLE_BINDS = {"ck-mcp": {OPENPORTFOLIO_WRITE_TARGET}}
+# The only bind whose source may change: registry file to its fixed sibling directory.
+REPLACEABLE_BINDS = {"openportfolio": {OPENPORTFOLIO_API_CLIENTS_TARGET}}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 BACKUP_ID = re.compile(r"[0-9a-f]{64}")
 SOURCE = {
@@ -1225,14 +1227,20 @@ def switch(service, image, old, release, checkpoint, home_migration=None, backup
     # A configure can only add the two fixed CK binds or the fixed OpenClaw named volume.
     before = {m["Destination"]: m for m in running["Mounts"]}
     planned = {m["Destination"]: m for m in old["Mounts"]}
-    added = set(planned) - set(before)
-    removed = set(before) - set(planned)
+    replaced = {d for d in set(before) & set(planned) if before[d] != planned[d]}
+    added = (set(planned) - set(before)) | replaced
+    removed = (set(before) - set(planned)) | replaced
     def allowed(destination, mount):
         if service == "openclaw" and destination == CLAW_HOME:
             return valid_home_mount(mount, home_path())
+        if destination in REPLACEABLE_BINDS.get(service, set()):
+            import resources
+            return (mount["Type"] == "bind" and not mount["RW"] and
+                    mount["Source"] == resources.registry_directory(before[destination]["Source"]))
         return (destination in ADDABLE_BINDS.get(service, set()) and mount["Type"] == "bind" and not mount["RW"])
 
-    require(removed <= REMOVABLE_BINDS.get(service, set()) and
+    require(replaced <= REPLACEABLE_BINDS.get(service, set()) and
+            removed - replaced <= REMOVABLE_BINDS.get(service, set()) and
             all(planned.get(d) == m for d, m in before.items() if d not in removed) and
             all(allowed(d, planned[d]) for d in added),
             "unexpected mount change")

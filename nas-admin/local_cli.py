@@ -417,6 +417,23 @@ def release_command(settings, args):
         return follow_release(settings, approved, status["generation"])
 
 
+def revoke_command(settings, args):
+    """No status round trip before the write: a revocation must not wait for anything."""
+    payload = {"client": args.target}
+    ops.require(args.service == "openportfolio", "API client action is OpenPortfolio only")
+    resources.validate_api_client(args.action, payload)
+    if args.command == "plan":
+        status = invoke(settings, "status")
+        ops.require("time" in status, "NAS administration outdated; prepare and approve the NAS update first")
+        expires = status["time"] + control.APPROVAL_TTL
+        return {"plan": "%s.%d" % (control.revocation(status["installation"], payload, expires), expires),
+                "service": args.service, "action": args.action, "target": args.target, "maintenance": [],
+                "effect": "every key of this client is refused at the latest 5 seconds after the registry is written"}
+    approved, expires = split_approval(args.approved)
+    return invoke(settings, args.action, ops.encode(dict(
+        service=args.service, approval=approved, payload=payload, expires=expires)))
+
+
 def split_approval(value):
     match = re.fullmatch(r"([0-9a-f]{64})\.([0-9]{10})", value or "")
     ops.require(match, "approval missing or plan changed")
@@ -431,6 +448,7 @@ def main():
     parser.add_argument("service", nargs="?")
     parser.add_argument("--target")
     parser.add_argument("--approved")
+    parser.add_argument("--days", type=int, default=90)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     settings = config()
@@ -470,6 +488,8 @@ def main():
         return invoke(settings, args.command, ops.encode({"service": args.action}))
     if args.action == "release":
         return release_command(settings, args)
+    if args.action == "api-client-revoke":
+        return revoke_command(settings, args)
     ops.require(args.action in resources.CHANGES and args.service, "action and service required")
     ops.require(args.service in ops.SERVICES or resources.additional(args.service)
                 or args.service == "openportfolio", "unknown service")
@@ -493,6 +513,11 @@ def main():
         ops.require(args.target, "provide a search ledger payload JSON file")
         payload = json.loads(Path(args.target).read_bytes())
         resources.validate_search_ledger_payload(args.action, payload)
+    elif args.action in resources.API_CLIENT_ACTIONS:
+        ops.require(args.service == "openportfolio", "API client action is OpenPortfolio only")
+        payload = {"client": "*"} if args.action == "api-client-accept" else {
+            "client": args.target, "days": args.days}
+        resources.validate_api_client(args.action, payload)
     elif args.action in ("restore", "enroll") or (args.action == "rollback" and args.target):
         ops.require(args.target and re.fullmatch("[0-9a-f]{64}", args.target), "provide resource id")
         payload = args.target

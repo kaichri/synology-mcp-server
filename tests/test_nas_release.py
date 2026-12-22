@@ -444,7 +444,7 @@ def test_running_release_is_visible_in_the_status(engine, monkeypatch):
     assert seen == ["backup"]
 
 
-@pytest.mark.parametrize("service", ["ck-mcp"])
+@pytest.mark.parametrize("service", ["ck-mcp", "openportfolio"])
 def test_acceptance_that_already_fails_blocks_before_any_change(engine, monkeypatch, service):
     """An unreachable probe would otherwise turn every cutover into a failed one."""
     if service == "ck-mcp":

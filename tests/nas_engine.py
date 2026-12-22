@@ -6,9 +6,13 @@ from pathlib import Path
 import sqlite3
 import sys
 import tarfile
+import time
 from types import SimpleNamespace
 
 import pytest
+
+if sys.platform == "win32":
+    pytest.skip("POSIX ownership, modes and locks", allow_module_level=True)
 
 from test_nas_deployment import cli, container, control, ops, packet, system  # noqa: F401
 
@@ -18,6 +22,14 @@ NAMES = {"ck-mcp": "synology-mcp", "worker-mcp": "worker-mcp", "openclaw": "open
 DATABASES = {"ck-mcp": "oauth.sqlite3", "worker-mcp": "worker.sqlite3", "openportfolio": "openportfolio.sqlite"}
 OLD = "sha256:" + "1" * 64
 NEW = "sha256:" + "2" * 64
+
+
+TOKEN = "opk_" + "s" * 43
+CLIENT = {"id": "ck-mcp-read", "keyId": "ck-mcp-read-20261222-aaaaaa", "tokenSha256": ops.digest(TOKEN.encode()),
+          "scopes": ["portfolio:read"], "notBefore": "2026-12-22T00:00:00Z", "expiresAt": "2099-01-01T00:00:00Z"}
+REVOKED = {"id": "other-client", "keyId": "other-1", "tokenSha256": "0" * 64, "revoked": True,
+           "scopes": ["operations:prepare", "imports:preview"], "notBefore": "2026-12-22T00:00:00Z",
+           "expiresAt": "2099-01-01T00:00:00Z"}
 
 
 def image(digit):
@@ -43,6 +55,16 @@ class Engine:
         self.oauth = [401, 200, 200]
         self.count = 0
         self.fresh = set()
+        self.clock = 1000.0
+        self.portfolio = None   # what the running OpenPortfolio process knows
+        self.requests = []
+        monkeypatch.setattr(resources, "OPENPORTFOLIO_UID", os.getuid())
+        monkeypatch.setattr(resources, "OPENPORTFOLIO_GID", os.getgid())
+        monkeypatch.setattr(resources, "portfolio_request", self.portfolio_request)
+        monkeypatch.setattr(resources, "registry_view", lambda item: ops.digest(ops.encode(self.registry_seen())))
+        monkeypatch.setattr(resources, "time", SimpleNamespace(
+            sleep=self.sleep, monotonic=lambda: self.clock, time=time.time, strftime=time.strftime,
+            gmtime=time.gmtime))
         for name in ("docker", "inspect", "engine_create", "candidate", "backup"):
             monkeypatch.setattr(ops, name, getattr(self, name))
         monkeypatch.setattr(ops, "names", lambda: set(self.items))
@@ -61,6 +83,38 @@ class Engine:
 
     def inspect(self, key):
         return copy.deepcopy(self.find(key)[1])
+
+    def sleep(self, seconds):
+        self.clock += seconds
+
+    def start_portfolio(self, item):
+        """Docker binds the inode of a file at start; a directory follows later renames."""
+        source = Path(resources.registry_mount(item)["Source"])
+        handle = None if source.is_dir() else source.open("rb")
+        self.portfolio = {"source": source, "handle": handle, "loaded": None, "checked": None}
+
+    def registry_seen(self):
+        handle = self.portfolio["handle"]
+        if handle is None:
+            return json.loads((self.portfolio["source"] / "clients.json").read_bytes())
+        handle.seek(0)
+        return json.loads(handle.read())
+
+    def portfolio_request(self, item, path, token=None):
+        """Mirror the lazy five second reload of the OpenPortfolio registry."""
+        if not self.items[NAMES["openportfolio"]]["State"]["Running"]:
+            return None
+        if path == "/healthz":
+            return 200
+        if token is None:
+            return 401
+        known = self.portfolio
+        if known["checked"] is None or self.clock - known["checked"] >= 5:
+            known.update(checked=self.clock, loaded=self.registry_seen())
+        ok = any(row["tokenSha256"] == ops.digest(token.encode()) and not row.get("revoked")
+                 for row in known["loaded"]["clients"])
+        self.requests.append((self.clock, 200 if ok else 401))
+        return self.requests[-1][1]
 
     def data(self, service):
         return self.root / "volumes" / service / "_data"
@@ -81,6 +135,8 @@ class Engine:
             name, item = self.find(args[-1])
             running = args[0] != "stop"
             item["State"].update(Running=running, Status="running" if running else "exited")
+            if running and name == NAMES["openportfolio"]:
+                self.start_portfolio(item)
             if running:
                 item["State"]["StartedAt"] = "2026-12-22T00:00:00Z"
                 for info in item["NetworkSettings"]["Networks"].values():
@@ -203,7 +259,19 @@ def engine(system, tmp_path, monkeypatch):  # noqa: F811
     system["synology-mcp"]["HostConfig"]["Mounts"].append(
         {"Type": "bind", "Target": token["Destination"], "Source": token["Source"], "ReadOnly": True})
     portfolio = system[NAMES["openportfolio"]]
-    portfolio["Config"]["Env"] = ["OPENPORTFOLIO_TRUSTED_PROXIES=172.18.0.1/32"]
+    registry = tmp_path / "private" / "openportfolio-api-clients.json"
+    registry.parent.mkdir()
+    registry.write_text(json.dumps({"version": 1, "clients": [CLIENT, REVOKED]}) + "\n")
+    registry.chmod(0o600)
+    portfolio["Config"]["Env"] = ["OPENPORTFOLIO_TRUSTED_PROXIES=172.18.0.1/32",
+                                  resources.API_CLIENTS_ENV + "=" + ops.OPENPORTFOLIO_API_CLIENTS_TARGET]
+    portfolio["Mounts"].append({"Type": "bind", "Destination": ops.OPENPORTFOLIO_API_CLIENTS_TARGET,
+                                "Source": str(registry), "RW": False})
+    portfolio["HostConfig"]["Mounts"].append({"Type": "bind", "Target": ops.OPENPORTFOLIO_API_CLIENTS_TARGET,
+                                              "Source": str(registry), "ReadOnly": True})
+    read_token = secrets / "openportfolio_read_token"
+    read_token.write_text(TOKEN + "\n")
+    read_token.chmod(0o600)
     portfolio["HostConfig"].update(CapDrop=["ALL"], ReadonlyRootfs=True, Memory=256 * 1024 * 1024)
     portfolio["NetworkSettings"]["Networks"] = {"primary": {
         "Aliases": ["portfolio"], "NetworkID": "net", "IPAMConfig": {"IPv4Address": "10.253.255.2"}}}
@@ -211,6 +279,8 @@ def engine(system, tmp_path, monkeypatch):  # noqa: F811
         for info in system[name]["NetworkSettings"]["Networks"].values():
             info["NetworkID"] = "net"
     result = Engine(system, tmp_path, monkeypatch)
+    result.registry, result.token = registry, read_token
+    result.start_portfolio(portfolio)
     state = result.state()
     baseline = json.loads((ops.BASE / "baseline.json").read_bytes())
     for service, name in NAMES.items():
