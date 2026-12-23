@@ -353,7 +353,7 @@ def test_stop_is_only_trusted_with_the_completion_proof(value, accepted):
 
 
 def test_update_is_bound_to_the_installed_release():
-    """The next update replaces the files installed with v0.6.1, not the generation-36 files."""
+    """The next update replaces the files installed with v0.6.1, not an older baseline."""
     expected = {
         "control.py": "ee6d9122e6053aae0479968800ef887912aa549b82f13151a6fd222426449ffd",
         "operations.py": "99cd75ef849a5f20c48b31097d5d24692249532f9c4051891808157bca5d9c40",
@@ -375,7 +375,7 @@ def test_update_manifest_matches_the_installed_v061_baseline(monkeypatch):
     monkeypatch.setattr(cli, "expected_artifacts", lambda settings: new)
     monkeypatch.setattr(cli, "invoke", lambda *args, **kwargs: pytest.fail("unexpected NAS access"))
     status = {
-        "generation": 42, "installation": "i", "platform": "p", "integrity": True,
+        "generation": 424242, "installation": "i", "platform": "p", "integrity": True,
         "qualified": True, "pending": None, "artifacts": dict(cli.INSTALLED_ARTIFACTS),
     }
     manifest = cli.update_manifest({}, b"approved update request", status=status)
@@ -383,7 +383,7 @@ def test_update_manifest_matches_the_installed_v061_baseline(monkeypatch):
     assert manifest["old"] == cli.INSTALLED_ARTIFACTS
     assert manifest["installed_artifacts"] == cli.INSTALLED_ARTIFACTS
     assert manifest["new"] == new
-    assert manifest["status_snapshot"]["generation"] == 42
+    assert manifest["status_snapshot"]["generation"] == 424242
 
 
 def test_ck_recipe_matches_canonical_dockerfile():
