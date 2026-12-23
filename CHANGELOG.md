@@ -3,7 +3,17 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
-## [Unreleased]
+## [0.7.0] - 2026-12-23
+
+**v0.7.0 – Simplified NAS-Admin Deployments, API Clients & Rollback Safety**
+
+See the [v0.7.0 release notes](docs/releases/v0.7.0.md) and the
+[NAS deployment management runbook](docs/nas-deployment-management.md).
+This release changes the NAS-Admin helpers, tests and documentation; the CK MCP
+runtime and MCP tool contracts are unchanged. The helper update and the
+OpenPortfolio registry-directory migration were verified on DSM; the isolated
+Docker qualification and the separately tracked functional Read-Key and ledger
+acceptance are described in the release notes. No Docker images are published.
 
 ### Added
 

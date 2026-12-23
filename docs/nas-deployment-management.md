@@ -1,6 +1,6 @@
 # Shared NAS Management
 
-As of December 16, 2026. This runbook describes optional shared NAS management for Synology NAS devices with LAN SSH access. Reads and writes use this SSH access without further password prompts. The [acceptance criteria](nas-qualification.md) specify the checks through which the operator approves this management system for their environment.
+As of December 23, 2026. This runbook describes optional shared NAS management for Synology NAS devices with LAN SSH access. Reads and writes use this SSH access without further password prompts. The [acceptance criteria](nas-qualification.md) specify the checks through which the operator approves this management system for their environment.
 
 <a id="betriebsmodell"></a>
 
@@ -262,7 +262,9 @@ and an isolated synthetic Docker network only; public examples contain synthetic
 
 ## Project status
 
-The local `INSTALLED_ARTIFACTS` pin set in `nas-admin/local_cli.py` names the helpers of the v0.6.1 release (`dc98442`). It is the baseline for the next `nas update`. Before any further update, run `nas update --check`: `old_matches_installed` must be `true`. Releases, API client management and the new approval binding become available only after a separately approved `nas update`; plans created before it are not valid afterwards.
+The local `INSTALLED_ARTIFACTS` pin set in `nas-admin/local_cli.py` names the helpers of the v0.6.1 release (`dc98442`). This is the supported upgrade baseline for v0.7.0: an installation with these artifacts can update once to the v0.7.0 helpers. The pin deliberately does not name the installed v0.7.0 helpers; a later helper update requires a new pin set. Before any update, run `nas update --check`: `old_matches_installed` must be `true`. Releases, API client management and the new approval binding become available only after the separately approved `nas update`; plans created before it are not valid afterwards.
+
+**v0.7.0 validation:** The v0.7.0 helpers were installed on a DSM system with one approval and one sudo password, without interrupting the managed services. A one-unit release then moved the OpenPortfolio API client registry to its directory layout with one approval and no password. The release completed; the approved registry content and Read-Token file identity were unchanged, the predecessor and a verified backup were retained, and a plain rollback was ready. The checks performed on DSM and the cases qualified only with isolated Docker or simulated tests are listed in the [v0.7.0 release notes](releases/v0.7.0.md).
 
 **OpenClaw home migration: DEFERRED.** The `/home/node` inventory (`nas home-inventory openclaw`), the reviewed home profile mechanism (`configure openclaw` with `claude_home` and `home_revision`) and the Claude model policy profiles are implemented and tested, and are kept for possible later use. They are not part of the production state. The prepared cutover plan and its hash are on hold and **not released for execution**. Resuming requires a fresh inventory, a newly created plan with re-verified hash against the then-current status, and explicit operator approval for that plan.
 

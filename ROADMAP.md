@@ -1,6 +1,6 @@
 # CK MCP Roadmap
 
-Last updated: 2026-12-22. This is a living, tentative roadmap, not a release commitment. Provider availability, terms, security and qualification gates determine actual scope.
+Last updated: 2026-12-23. This is a living, tentative roadmap, not a release commitment. Provider availability, terms, security and qualification gates determine actual scope.
 
 ## v0.4.0 — Search Reliability & Security
 
@@ -40,7 +40,7 @@ Not part of v0.5.0: aggregation by default in `web_search`, Firecrawl Keyless, S
 
 ## v0.6.0 — OpenPortfolio Integration & NAS-Admin Baseline
 
-Status: release prepared on 2026-12-22; not tagged, pushed or deployed. The OpenPortfolio integration is optional and remains disabled unless explicitly configured.
+Status: released as v0.6.0 on 2026-12-22; v0.6.1 is a test-only CI hotfix. The OpenPortfolio integration is optional and remains disabled unless explicitly configured.
 
 - [x] Optional OAuth-only, operator-allowlisted REST client for OpenPortfolio with 12 read tools and 3 proposal tools; owner approval happens in OpenPortfolio. Verified locally on 2026-12-22; see `docs/openportfolio-integration.md`.
 - [x] Independent M6.1 functional and security review; findings F-01 to F-09 remediated locally in M6.1a with production-image, reference-server and Python 3.14.11 verification; see `docs/openportfolio-integration.md`.
@@ -49,7 +49,19 @@ Status: release prepared on 2026-12-22; not tagged, pushed or deployed. The Open
 - [x] Static IPv4/IPAM configuration of the single-network OpenPortfolio profile is preserved by `nas-admin` and bound into plans, drift checks and candidate verification.
 - [x] Generation-36 NAS-Admin update baseline: `INSTALLED_ARTIFACTS` pins the artifacts installed from the v0.5.0 release (`09e897e`).
 - [x] Independent final confirmation of M6.4d (M6.4e): SC-07, SC-01, SC-02 and O1 are closed; no remaining implementation blocker.
-- [ ] Separately approved M6.5 deployment according to the runbook in `docs/openportfolio-integration.md` (keys, `extra_hosts` mapping, reverse-proxy and static IPAM checks). No deployment before approval.
+- [ ] Complete the separately approved M6.5 OpenPortfolio deployment and functional acceptance (M6.5-B/C) according to the runbook in `docs/openportfolio-integration.md`. M6.5-B/C and M7 remain separate from the v0.7.0 NAS-Admin release.
+
+## v0.7.0 — Simplified NAS-Admin Deployments, API Clients & Rollback Safety
+
+Status: released on 2026-12-23. See the [v0.7.0 release notes](docs/releases/v0.7.0.md) and the
+[NAS deployment management runbook](docs/nas-deployment-management.md).
+
+- [x] `nas plan release` / `nas apply release`: one approval and no password for regular deployments of one or more managed services, with cold backup, health/acceptance checks and an explicit rollback strategy.
+- [x] Automatic return on failed cutover with data barriers; incompatible migrations are held with their verified backup.
+- [x] OpenPortfolio API-client lifecycle (`api-client-create`, `-rotate`, `-revoke`) and the one-time registry-directory migration, without container restart or manual state re-pin.
+- [x] Controlled drift acceptance (`accept`) and approvals bound to relevant service state, with a four-hour expiry and a per-service operation counter.
+- [x] Rollback proof: same image or recorded compatible schema; `rollback --target` restores the verified cutover backup and predecessor together.
+- [x] Verification: helper update and registry-directory migration on DSM; isolated Docker acceptance (30 of 30); complete offline suite (1860 tests). Functional Read-Key and ledger acceptance remain part of the separate M6.5-B work.
 
 ## Later
 

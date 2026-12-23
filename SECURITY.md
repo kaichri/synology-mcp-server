@@ -2,15 +2,15 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest published release line. The `0.6.x` release line is prepared in
-this revision; until `v0.6.0` is tagged, `0.5.x` remains the latest published line. Earlier release lines are
+Security fixes are provided for the latest published release line. The `0.7.x` release line is prepared in
+this revision; until `v0.7.0` is tagged, `0.6.x` remains the latest published line. Earlier release lines are
 not supported; the `v0.1.0` tag also predates the project's `LICENSE` and this security policy.
 
 | Version | Supported |
 | --- | --- |
-| `0.6.x` (prepared, not yet tagged) | Yes after publication |
-| `0.5.x` | Yes until `v0.6.0` is published |
-| `< 0.5.0` | No |
+| `0.7.x` (prepared, not yet tagged) | Yes after publication |
+| `0.6.x` | Yes until `v0.7.0` is published |
+| `< 0.6.0` | No |
 
 ## Reporting a vulnerability
 

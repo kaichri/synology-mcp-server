@@ -90,3 +90,24 @@ Qualify these points after installing helpers that support `release`. Test failu
 - Moving the API client registry keeps every client. Creation, rotation and revocation leave container IDs, start times and mount pins unchanged. A rotation at 32 entries is refused with every existing key still working.
 - A revocation approval is refused after the client received another key.
 - An independent client measures at most five seconds from writing the registry to the first `401`, also during a running release.
+
+### v0.7.0 status
+
+The helper update and the OpenPortfolio registry-directory migration were performed on DSM using the documented
+approval flow. The release completed, the managed services remained healthy, the approved registry content and
+Read-Token file identity were unchanged, and rollback readiness was verified. The functional Read-Key HTTP probe and
+ledger verification were not repeated and remain part of the separate OpenPortfolio integration acceptance (M6.5-B).
+
+The following points were qualified only locally or with synthetic fixtures, not by inducing failures on the
+productive services:
+
+- **Isolated Docker acceptance (30 of 30):** synthetic containers on Linux with the unchanged helpers under Python
+  3.8; API-key creation, HTTP 200, revocation and HTTP 401 (revocation effective within five seconds, observed at
+  2.3 s and 1.1 s during a deployment, without restart); compatible rollback, migration lock, restore with a matching
+  backup and connection loss during a release; detection of a foreign network and a changed registry, acceptance of
+  a reviewed registry change, and rejection of a stale revocation approval. The isolated Docker run replaced the
+  full OpenPortfolio binary with a small test service that used the original registry code; the full OpenPortfolio
+  binary passed 9 of 9 independent tests.
+- **Automated tests with a simulated Docker engine only:** a hard abort during cutover, `accept` for a container or
+  mounts, and a stale release plan.
+- **Complete offline Python suite:** 1860 tests passed.
