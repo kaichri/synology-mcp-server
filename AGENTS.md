@@ -41,6 +41,15 @@ Concise project-specific engineering conventions for coding agents working in th
 
 Use the installed shared `nas-admin/local_cli.py` and [NAS runbook](docs/nas-deployment-management.md) for `ck-mcp`. Local checks, read operations and plans are allowed within the assigned task. Use `nas plan release` for every regular deployment, so that builds, backups, cutovers, acceptance and the way back need one approval and no password; do not split it into single actions. Never use ad-hoc root scripts or edit `state.json`, mounted secrets or the OpenPortfolio API client registry by hand; use the `api-client-*` actions. For an intended external change use `nas plan accept <service>`. Before `install`, `update` or `apply`, present the plan, target, affected services, downtime, backup scope, rollback strategy and recovery implications. Require explicit operator approval in this conversation for that specific plan. Pass its unchanged digest via `--approved` once. The only exception is a release that reports `not-applied` after a failed build: the same digest may be applied again while it is valid. Never infer consent from a digest, a worker response, a prior deployment or a failed attempt. After interruption read status and obtain new approval for any write including recovery or rollback. Legacy interactive sudo is reserved for explicitly authorized emergency recovery.
 
+## Git workflow
+
+- `main` is the only permanent branch and the development base; keep local `main` in sync with `origin/main`.
+- Create short-lived `feature/*` or `fix/*` branches and worktrees only when needed. After a successful merge, delete them locally and remotely.
+- No permanent backup branches. If a backup is really needed, keep one verified private archive outside Git tracking.
+- Remove temporary test clones and qualification directories once the work is finished; move relevant evidence to the ignored private documentation first.
+- No history rewrites, force pushes or changes to existing tags. Never publish private files or secrets.
+- MVP first, KISS, YAGNI and flexibility: prefer the simplest solution that works and add no process or abstraction without a concrete need.
+
 ## Verification
 
 - Run the full offline test suite (`python -m pytest -q`) before committing, including end-to-end MCP transport/OAuth tests in addition to internal unit tests; keep `tests/tool_schemas.json` synchronized with all exposed MCP tools.
