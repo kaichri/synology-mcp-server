@@ -49,7 +49,8 @@ Status: released as v0.6.0 on 2026-12-22; v0.6.1 is a test-only CI hotfix. The O
 - [x] Static IPv4/IPAM configuration of the single-network OpenPortfolio profile is preserved by `nas-admin` and bound into plans, drift checks and candidate verification.
 - [x] Generation-36 NAS-Admin update baseline: `INSTALLED_ARTIFACTS` pins the artifacts installed from the v0.5.0 release (`09e897e`).
 - [x] Independent final confirmation of M6.4d (M6.4e): SC-07, SC-01, SC-02 and O1 are closed; no remaining implementation blocker.
-- [ ] Complete the separately approved M6.5 OpenPortfolio deployment and functional acceptance (M6.5-B/C) according to the runbook in `docs/openportfolio-integration.md`. M6.5-B/C and M7 remain separate from the v0.7.0 NAS-Admin release.
+- [x] M6.5-B read-only OpenPortfolio integration: completed on DSM on 2026-12-23 with the existing read key.
+- [x] M6.5-C write-key activation and acceptance (v0.7.1): write key created and revoked without restart (effective in 0.05 s), synthetic proposal rejected in the UI with unchanged ledger, final read and write access confirmed; M7 remains separate.
 
 ## v0.7.0 — Simplified NAS-Admin Deployments, API Clients & Rollback Safety
 
@@ -62,6 +63,16 @@ Status: released on 2026-12-23. See the [v0.7.0 release notes](docs/releases/v0.
 - [x] Controlled drift acceptance (`accept`) and approvals bound to relevant service state, with a four-hour expiry and a per-service operation counter.
 - [x] Rollback proof: same image or recorded compatible schema; `rollback --target` restores the verified cutover backup and predecessor together.
 - [x] Verification: helper update and registry-directory migration on DSM; isolated Docker acceptance (30 of 30); complete offline suite (1860 tests). Functional Read-Key and ledger acceptance remain part of the separate M6.5-B work.
+
+## v0.7.1 — Write-Client Support for OpenPortfolio API Management
+
+Status: released on 2026-12-23. See the [v0.7.1 release notes](docs/releases/v0.7.1.md) and the
+[NAS deployment management runbook](docs/nas-deployment-management.md).
+
+- [x] `ck-mcp-write` added to the `nas-admin` API-client lifecycle: `api-client-create`, `-rotate` and `-revoke` support both clients independently; the write key carries only `operations:prepare` and `imports:preview`, never a direct booking scope.
+- [x] Client-kind-specific probes (`/api/v1/summary` for read, `/api/v1/operations` for write) for acceptance and the five-second revocation measurement; both clients can coexist and revoking one leaves the other working.
+- [x] `INSTALLED_ARTIFACTS` moved to the installed v0.7.0 helpers (`94ceb3f`) as the v0.7.1 upgrade baseline.
+- [x] M6.5-C productive activation and acceptance: helper update from v0.7.0, write key via `api-client-create`, CK MCP write profile with verified cold backup, synthetic proposal rejected in the UI, write-key revocation measured in 0.05 s without restart, final read and write access confirmed. One sudo password, no manual registry or state edits, no real booking.
 
 ## Later
 

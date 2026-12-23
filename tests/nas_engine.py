@@ -20,6 +20,8 @@ resources = cli.resources
 NAMES = {"ck-mcp": "synology-mcp", "worker-mcp": "worker-mcp", "openclaw": "openclaw-gateway",
          "openportfolio": "openportfolio-openportfolio-1"}
 DATABASES = {"ck-mcp": "oauth.sqlite3", "worker-mcp": "worker.sqlite3", "openportfolio": "openportfolio.sqlite"}
+# The allowlisted routes used by the lifecycle probes and their required scopes.
+ROUTE_SCOPES = {"/api/v1/summary": "portfolio:read", "/api/v1/operations": "operations:prepare"}
 OLD = "sha256:" + "1" * 64
 NEW = "sha256:" + "2" * 64
 
@@ -111,9 +113,17 @@ class Engine:
         known = self.portfolio
         if known["checked"] is None or self.clock - known["checked"] >= 5:
             known.update(checked=self.clock, loaded=self.registry_seen())
-        ok = any(row["tokenSha256"] == ops.digest(token.encode()) and not row.get("revoked")
-                 for row in known["loaded"]["clients"])
-        self.requests.append((self.clock, 200 if ok else 401))
+        digest = ops.digest(token.encode())
+        clients = [row for row in known["loaded"]["clients"]
+                   if row["tokenSha256"] == digest and not row.get("revoked")]
+        required = ROUTE_SCOPES.get(path)
+        if not clients:
+            status = 401
+        elif required is None or not any(required in row["scopes"] for row in clients):
+            status = 403
+        else:
+            status = 200
+        self.requests.append((self.clock, status))
         return self.requests[-1][1]
 
     def data(self, service):

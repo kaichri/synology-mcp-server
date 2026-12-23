@@ -3,6 +3,45 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
+## [0.7.1] - 2026-12-23
+
+**v0.7.1 – Write-Client Support for OpenPortfolio API Management**
+
+See the [v0.7.1 release notes](docs/releases/v0.7.1.md) and the
+[NAS deployment management runbook](docs/nas-deployment-management.md).
+This is a small functional follow-up to v0.7.0. It extends the existing
+`nas-admin` API-client lifecycle and the helper upgrade baseline; the CK MCP
+runtime, MCP tools and OAuth contracts are unchanged. No Docker images are
+published.
+
+### Added
+
+- `ck-mcp-write` as a second managed OpenPortfolio API client with the fixed scopes `operations:prepare` and
+  `imports:preview`. `api-client-create`, `-rotate` and `-revoke` manage the read and write clients
+  independently, with separate token files (`openportfolio_read_token`, `openportfolio_write_token`), registry
+  entries and approvals. The write key never receives a direct booking scope.
+- Client-kind-specific probes for key acceptance and the five-second revocation measurement: read keys use
+  `GET /api/v1/summary`, write keys use `GET /api/v1/operations`. Revoking one client leaves the other client's
+  key and token file untouched.
+- Targeted write-client regression tests for independent create/rotate/revoke, token-file permissions and
+  inodes, scope separation, capacity and drift handling, deployment-time revocation, write-profile mounts and
+  the CLI `--target ck-mcp-write` path.
+
+### Changed
+
+- `INSTALLED_ARTIFACTS` now pins the helpers installed with v0.7.0 (`94ceb3f`) as the upgrade baseline for
+  v0.7.1. A v0.6.1 installation updates to v0.7.0 first; v0.7.0 upgrades once to the v0.7.1 helpers.
+- `api-client-create` and `api-client-rotate` refuse to apply while the installed helpers or recipes are
+  outdated, so a write-client plan cannot be sent to helpers that do not know the target.
+- Documentation and release notes describe the v0.7.1 capability, the M6.5-B state and the separately approved
+  M6.5-C runbook (including revoking and recreating the write key without a container restart).
+
+### Fixed
+
+- API-client acceptance and revocation measurements use a route permitted for the client's own kind; the
+  previous single `/api/v1/summary` probe would reject a write-only key with `403 INSUFFICIENT_SCOPE` instead of
+  observing its effect.
+
 ## [0.7.0] - 2026-12-23
 
 **v0.7.0 – Simplified NAS-Admin Deployments, API Clients & Rollback Safety**

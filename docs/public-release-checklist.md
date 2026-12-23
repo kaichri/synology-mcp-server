@@ -2,7 +2,7 @@
 
 This checklist is a release gate, not evidence that checks have already passed. Do not tag or publish a release before maintainer approval.
 
-For CK MCP v0.7.0, see the [v0.7.0 release notes](releases/v0.7.0.md), the [NAS deployment management runbook](nas-deployment-management.md), the [NAS acceptance criteria](nas-qualification.md) and the [changelog](../CHANGELOG.md). The v0.7.0 release candidate has passed the project's local qualification and the DSM validation described in the release notes; public release still requires maintainer approval and a green CI run on the reviewed commit.
+For CK MCP v0.7.1, see the [v0.7.1 release notes](releases/v0.7.1.md), the [NAS deployment management runbook](nas-deployment-management.md), the [NAS acceptance criteria](nas-qualification.md) and the [changelog](../CHANGELOG.md). The v0.7.1 release candidate has passed the project's local qualification (targeted write-client regression tests and the complete offline suite) and the separately approved M6.5-C DSM activation and acceptance recorded in the release notes. Public release still requires maintainer approval and a green CI run on the reviewed commit.
 
 - [ ] Confirm copyright ownership and the chosen license, including rights to existing contributions and copied or vendored material; retain required third-party notices.
 - [ ] Review dependency licenses and distribution requirements.

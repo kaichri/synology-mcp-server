@@ -90,6 +90,9 @@ Qualify these points after installing helpers that support `release`. Test failu
 - Moving the API client registry keeps every client. Creation, rotation and revocation leave container IDs, start times and mount pins unchanged. A rotation at 32 entries is refused with every existing key still working.
 - A revocation approval is refused after the client received another key.
 - An independent client measures at most five seconds from writing the registry to the first `401`, also during a running release.
+- Read and write clients can exist at the same time with separate keys, token files (`openportfolio_read_token`, `openportfolio_write_token`, each `10001:10001`, `0600`, distinct inodes) and scopes (`portfolio:read` only for read; `operations:prepare` and `imports:preview` only for write). No direct booking scope exists.
+- Create, rotate and revoke work independently for `ck-mcp-write`: revoking the write key leaves the read key working and its token file and registry entry unchanged. The write key's acceptance and revocation are measured on `GET /api/v1/operations`; the read key uses `GET /api/v1/summary`. Rotating or revoking one client never affects the other.
+- A write key created through `api-client-create --target ck-mcp-write` enables only the proposal and import-preview tools after the approved read/write profile is applied; a synthetic proposal is rejected in the OpenPortfolio UI with no booking and an unchanged ledger.
 
 ### v0.7.0 status
 
@@ -111,3 +114,19 @@ productive services:
 - **Automated tests with a simulated Docker engine only:** a hard abort during cutover, `accept` for a container or
   mounts, and a stale release plan.
 - **Complete offline Python suite:** 1860 tests passed.
+
+### v0.7.1 status
+
+Local qualification for the write client (v0.7.1):
+
+- Targeted regression tests: `tests/test_nas_write_client.py` plus the existing `tests/test_nas_api_clients.py` (74 passed) cover independent create, rotate and revoke, scope separation, file permissions and inodes, capacity and drift, deployment-time revocation, write-profile mounts, CLI target handling and the outdated-helper gate.
+- Complete offline suite: 1874 passed, 14 skipped (Linux container, Python 3.14.11, clean bytecode cache).
+- The NAS-Admin suite (`tests/test_nas_*.py`) passes in the same environment with the new tests (603 passed, 6 skipped).
+
+The productive M6.5-C steps were performed on DSM after separate operator approvals: helper update from v0.7.0 to
+v0.7.1 with one sudo password and no service interruption; write key via `api-client-create` without restart;
+CK MCP write-profile release with verified cold backup; synthetic proposal rejected in the OpenPortfolio UI with
+`REJECTED` and unchanged ledger; write-key revocation measured at `effective_after_seconds=0.05` without restart
+while the read key stayed unchanged; final write key created and both `openportfolio_overview` and
+`openportfolio_operations` confirmed working. Measured values are recorded in the
+[v0.7.1 release notes](releases/v0.7.1.md) and the operator's private acceptance record.

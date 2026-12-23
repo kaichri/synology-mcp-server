@@ -257,12 +257,12 @@ operator allowlist. OpenPortfolio has no MCP endpoint; CK MCP never accesses its
 `OPENPORTFOLIO_URL` disables the tools without affecting anything else. The separate Parqet connector is not
 part of CK MCP and is unaffected. Setup, network path (HTTPS via the reverse proxy, NAT loopback), keys and
 tool reference: [docs/openportfolio-integration.md](docs/openportfolio-integration.md). M6.4e closed the
-remaining M6.4c findings (SC-07, SC-01, SC-02). The v0.7.0 release adds the simplified NAS-Admin deployment
-path, API-client lifecycle and registry-directory migration; see the
-[v0.7.0 release notes](docs/releases/v0.7.0.md) for the checks performed on DSM and those qualified only
-locally. The CK MCP OpenPortfolio runtime profile and the functional Read-Key and ledger acceptance remain a
-separate, explicitly approved deployment step. Evidence and deployment details outside the integration document
-are kept in the operator's private archive.
+remaining M6.4c findings (SC-07, SC-01, SC-02). The v0.7.0 release added the simplified NAS-Admin deployment
+path, API-client lifecycle and registry-directory migration. The v0.7.1 follow-up adds the independent
+`ck-mcp-write` lifecycle (`operations:prepare`, `imports:preview`) and the v0.7.0 helper upgrade baseline; see the
+[v0.7.1 release notes](docs/releases/v0.7.1.md). The write key only creates proposals and import previews that
+the owner approves or rejects in the OpenPortfolio UI; CK MCP cannot book directly. Evidence and deployment
+details outside the integration document are kept in the operator's private archive.
 
 ## Synology Reverse Proxy
 

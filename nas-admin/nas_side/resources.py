@@ -82,8 +82,17 @@ READS = ("status", "diagnose", "backups", "profiles", "discover", "export-image"
 CLAUDE_ACTIONS = ("claude-login", "claude-models", "claude-models-rollback")
 SEARCH_LEDGER_ACTIONS = ("search-ledger-lock", "search-ledger-unlock")
 # Technical API clients of OpenPortfolio that NAS administration may create for CK MCP.
+# The read and write clients stay independent; the write client only holds the
+# proposal and import-preview scopes, never a direct booking scope.
 API_CLIENT_ACTIONS = ("api-client-create", "api-client-rotate", "api-client-revoke")
-API_CLIENTS = {"ck-mcp-read": {"kind": "read", "scopes": ["portfolio:read"]}}
+API_CLIENTS = {
+    "ck-mcp-read": {"kind": "read", "scopes": ["portfolio:read"]},
+    "ck-mcp-write": {"kind": "write", "scopes": ["operations:prepare", "imports:preview"]},
+}
+# One route each client kind can call successfully while its key is valid. The
+# allowlisted OpenPortfolio routes answer 403 for a missing scope and 401 for a
+# revoked key, so the effect measurement must use a route of the client's own kind.
+API_CLIENT_PROBES = {"read": "/api/v1/summary", "write": "/api/v1/operations"}
 API_CLIENTS_ENV = "OPENPORTFOLIO_API_CLIENTS_FILE"
 API_CLIENTS_FILE = "clients.json"
 API_CLIENT_RELOAD_SECONDS = 5
@@ -553,17 +562,18 @@ def issue_api_client(portfolio, ck, client, days, rotate):
 
     old = _change_registry(add, portfolio, trusted_only=True)
     previous = _current_token(ck, client)
+    probe = API_CLIENT_PROBES[API_CLIENTS[client]["kind"]]
     try:
         # Few attempts only: OpenPortfolio limits failed authentications per address.
         for _ in range(3):
             time.sleep(API_CLIENT_RELOAD_SECONDS + 0.5)
-            if portfolio_request(portfolio, "/api/v1/summary", token) == 200:
+            if portfolio_request(portfolio, probe, token) == 200:
                 break
         else:
             raise ops.Rejected("new API key was not accepted")
         _install_token(ck, client, token)
         # A revocation during the rotation also covers the new key and must win.
-        ops.require(portfolio_request(portfolio, "/api/v1/summary", token) == 200, "new API key was revoked")
+        ops.require(portfolio_request(portfolio, probe, token) == 200, "new API key was revoked")
     except BaseException:
         def drop(data):
             data["clients"] = [row for row in data["clients"] if row["keyId"] != key]
@@ -618,8 +628,9 @@ def revoke_api_client(client, check):
         state = json.loads((ops.DATA / "state.json").read_bytes())
         portfolio = ops.inspect(state["enrolled"]["openportfolio"]["name"])
         token = _current_token(ops.inspect(ops.SERVICES["ck-mcp"]), client)
+        probe = API_CLIENT_PROBES[API_CLIENTS[client]["kind"]]
         while token and portfolio["State"]["Running"] and time.monotonic() - written < API_CLIENT_RELOAD_SECONDS + 3:
-            code = portfolio_request(portfolio, "/api/v1/summary", token)
+            code = portfolio_request(portfolio, probe, token)
             if code == 401:
                 result["effective_after_seconds"] = round(time.monotonic() - written, 2)
                 break

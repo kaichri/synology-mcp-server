@@ -36,12 +36,12 @@ ARCHIVED_RECIPES = {
 }
 # Exact artifact hashes the next administration update expects to replace.
 # `nas update` refuses any other installed state; review before each update.
-# The baseline pins the artifacts installed from the v0.6.1 release (dc98442);
+# The baseline pins the artifacts installed from the v0.7.0 release (94ceb3f);
 # the next administration update replaces them.
 INSTALLED_ARTIFACTS = {
-    "control.py": "ee6d9122e6053aae0479968800ef887912aa549b82f13151a6fd222426449ffd",
-    "operations.py": "99cd75ef849a5f20c48b31097d5d24692249532f9c4051891808157bca5d9c40",
-    "resources.py": "875e806229c36532c58a3757e26e95eb93194dd5838dc5a14245e17965141452",
+    "control.py": "9936c632435067595b052782a1d5c65abf727ca42071eff4bc8b01f6b90290f5",
+    "operations.py": "c91f0a44e81ab204fb8e69833725de6830de9987fd8a49c88a3c5f73f72c001c",
+    "resources.py": "b6beaa3439e074d755ccc10eb88ff7e541752451065b8514614b81edc9fc2672",
     "backup.py": LAUNCHERS["backup.py"],
     "release.py": LAUNCHERS["release.py"],
     "ck-mcp.Dockerfile": "6520642b922d65a9d78f131e4cbdf576bddc9f8478a8dd7986a7c0a0906e1c74",
@@ -541,7 +541,8 @@ def main():
     scoped = args.action == "configure" and resources.scoped_profile(args.service, payload)
     if args.command == "apply" and (scoped or args.action in resources.CLAUDE_ACTIONS or
                                     args.action in resources.SEARCH_LEDGER_ACTIONS or
-                                    args.action in ("build", "deploy", "promote", "rollback")):
+                                    args.action in ("build", "deploy", "promote", "rollback",
+                                                    "api-client-create", "api-client-rotate")):
         ops.require(not warnings, "NAS administration or recipes outdated; prepare and approve the NAS update first: "
                     + "; ".join(warnings))
     if args.command == "apply":
