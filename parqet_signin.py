@@ -132,7 +132,7 @@ class Pages:
         rows = "".join(f"<li><code>{html.escape(name)}</code>: {'mcp:read' if is_read_only(tool) else 'mcp:write'}</li>"
                        for name, tool in tools.items())
         since = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(status["since"]))
-        return _page(f"<p>Verbunden seit {since}. Rechte bei Parqet: {html.escape(status['scope'])}</p>"
+        return _page(f"<p>Verbunden seit {since}.</p>"
                      f"<p>{len(tools)} Tools und die n\u00f6tige CK-MCP-Berechtigung:</p><ul>{rows}</ul>")
 
     def routes(self):

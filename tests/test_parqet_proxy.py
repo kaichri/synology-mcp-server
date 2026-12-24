@@ -62,7 +62,7 @@ class Parqet:
                 self.verifier = form["code_verifier"]
             self.pair += 1
             return httpx2.Response(200, json={"access_token": self.access, "refresh_token": self.refresh, "expires_in": 3600,
-                                              "scope": "portfolio:read portfolio:write", "token_type": "Bearer"})
+                                              "scope": "", "token_type": "Bearer"})  # as Parqet really answers
         assert str(request.url) == pp.MCP_URL, "nothing but the MCP endpoint and the token endpoint"
         message = json.loads(body)
         method, params = message["method"], message.get("params") or {}

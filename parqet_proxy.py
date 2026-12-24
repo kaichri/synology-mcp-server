@@ -131,7 +131,7 @@ class ParqetProxy:
         """For the owner's page. Contains no token."""
         state = self._state or {}
         return {"connected": self.connected, "needs_sign_in": self.needs_sign_in, "client_id": state.get("client_id", ""),
-                "scope": state.get("scope", ""), "since": state.get("since")}
+                "since": state.get("since")}
 
     async def _save(self):
         value = None if self._state is None else json.dumps(self._state)
@@ -160,7 +160,7 @@ class ParqetProxy:
                 and isinstance(answer.get("refresh_token"), str) and type(answer.get("expires_in")) is int):
             raise Failure("the Parqet sign-in service sent an unreadable answer", sent=True)
         return {"access": answer["access_token"], "refresh": answer["refresh_token"],
-                "expires": time.time() + answer["expires_in"], "scope": str(answer.get("scope", ""))}
+                "expires": time.time() + answer["expires_in"]}
 
     async def _renew(self):
         await self._quiet.wait()  # running calls still use the old token
