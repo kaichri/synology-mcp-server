@@ -39,7 +39,7 @@ CSV_HEADER = (
 COST_KEYS = {"totalFeesEur", "totalTaxesEur", "netCashDeltaEur"}
 TARGET_KINDS = {
     "portfolio.update", "credit_facility.assign_collateral", "activity.revise",
-    "transfer.revise", "import.commit",
+    "transfer.revise", "import.commit", "parqet_sync.commit",
 }
 
 

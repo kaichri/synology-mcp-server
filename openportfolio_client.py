@@ -43,21 +43,27 @@ _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SCOPE = re.compile(r"all|flatex|coinbase|view:[A-Za-z0-9_-]{1,64}")
 # OpenPortfolio's sourceType enum. PARQET_SYNTHETIC_EXAMPLE_V0 is the CSV format marker inside the file.
 _SOURCE_TYPES = frozenset({"FLATEX_PDF", "PARQET_HISTORICAL_SYNTHETIC"})
+PARQET_SYNC = "PARQET_SYNC"
 MAX_RESPONSE_BYTES = 2 << 20
 MAX_REQUEST_BYTES = 64 << 10
 MAX_IMPORT_BYTES = 10 << 20
 MAX_CASH_ACCOUNTS = 20
+# Parqet sync (OpenPortfolio M7): plain text parts. The part that completes the upload also runs the check.
+MAX_SYNC_PART_BYTES = 64 << 10
+MAX_SYNC_PARTS = 100
+SYNC_TIMEOUT_SECONDS = 60.0
 IMPORT_ROW_STATUSES = ("READY", "COMMITTED", "SKIPPED", "DUPLICATE_EXACT", "CONFLICT_REVIEW", "UNSUPPORTED_FORMAT",
                        "PARSE_FAILED", "VALIDATION_FAILED")
 # OpenPortfolio rolled the write back before answering with one of these codes; a structured 429 (rate limit,
 # quota, busy) is refused before any effect. Every other 5xx on a write, above all one from the reverse proxy, proves nothing.
-_NOT_APPLIED = frozenset({"IMPORT_PREVIEW_TIMEOUT"})
+_NOT_APPLIED = frozenset({"IMPORT_PREVIEW_TIMEOUT", "SYNC_PREVIEW_TIMEOUT"})
 
 # Must match OpenPortfolio's closed operation registry (internal/api/operations_http.go).
 OPERATION_KINDS = (
     "account.create", "portfolio.create", "portfolio.update", "instrument.create",
     "credit_facility.create", "credit_facility.assign_collateral", "lending_factor.upsert", "credit_rate.upsert",
     "activity.create", "activity.revise", "transfer.create", "transfer.revise", "import.commit",
+    "parqet_sync.commit",
 )
 OPERATION_STATUSES = ("PENDING", "EXECUTING", "SUCCEEDED", "FAILED", "REJECTED", "CANCELLED", "EXPIRED",
                       "OUTCOME_UNKNOWN")
@@ -182,7 +188,7 @@ def _verify(config):
 
 
 async def _request(method, path, *, write=False, params=None, json_body=None, files=None, data=None,
-                   config=None, response_budget=None):
+                   config=None, response_budget=None, minimum_timeout=0.0):
     config = config or _authorize()
     if response_budget is not None:
         check(response_budget.remaining > 0, "RESPONSE_TOO_LARGE")
@@ -191,7 +197,7 @@ async def _request(method, path, *, write=False, params=None, json_body=None, fi
         check(config.write_token, "WRITE_NOT_CONFIGURED")
         token = config.write_token
     headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
-    timeout = httpx2.Timeout(config.timeout)
+    timeout = httpx2.Timeout(max(config.timeout, minimum_timeout))
     kwargs = {"headers": headers, "timeout": timeout, "trust_env": False, "follow_redirects": False,
               "verify": _verify(config)}
     if _transport is not None:
@@ -426,7 +432,7 @@ async def credit_simulation(kind, request):
 
 
 async def imports(view, batch_id, status=None, limit=50, offset=0):
-    _choice(view, ("batches", "batch", "migration_plan", "sync_status"), "view")
+    _choice(view, ("batches", "batch", "migration_plan", "sync_status", "parqet_sync"), "view")
     check(not status or view == "batch", "ARGUMENT", field="status", reason="only for view=batch")
     if view in ("batches", "batch"):
         limit, offset = _page(limit, offset, 200 if view == "batch" else 100)
@@ -437,6 +443,12 @@ async def imports(view, batch_id, status=None, limit=50, offset=0):
             params["status"] = _choice(status, IMPORT_ROW_STATUSES, "status")
         return {"data": await _request("GET", "/api/v1/imports/" + _id_path(_ident(batch_id, "batch_id", True)),
                                        params=params)}
+    if view == "parqet_sync":
+        run_id = _ident(batch_id, "batch_id")
+        if run_id:
+            return {"data": await _request("GET", "/api/v1/parqet-sync/" + _id_path(run_id))}
+        limit, offset = _page(limit, offset, 100)
+        return {"data": await _request("GET", "/api/v1/parqet-sync", params={"limit": limit, "offset": offset})}
     path = {"migration_plan": "/api/v1/imports/migration/plan", "sync_status": "/api/v1/integrations/coinbase"}[view]
     return {"data": await _request("GET", path)}
 
@@ -511,8 +523,40 @@ async def operation_cancel(operation_id):
     return {"data": await _request("POST", "/api/v1/operations/" + _id_path(operation_id) + "/cancel", write=True)}
 
 
-async def import_preview(source_type, target_account_id, filename, content_base64, cash_account_id, cutover_date):
-    _choice(source_type, tuple(sorted(_SOURCE_TYPES)), "source_type")
+async def _parqet_sync_part(content, content_sha256, part, parts):
+    """Forwards one unchanged text part; OpenPortfolio assembles, verifies and previews the whole."""
+    check(isinstance(content, str) and 0 < len(content.encode("utf-8", "replace")) <= MAX_SYNC_PART_BYTES, "ARGUMENT",
+          field="content", maximum_bytes=MAX_SYNC_PART_BYTES)
+    check(isinstance(content_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", content_sha256), "ARGUMENT",
+          field="content_sha256", reason="SHA-256 of the complete content, not of the part")
+    for field, value, maximum in (("parts", parts, MAX_SYNC_PARTS), ("part", part, parts)):
+        check(isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= maximum, "ARGUMENT",
+              field=field, minimum=1, maximum=MAX_SYNC_PARTS)
+    run = await _request("POST", "/api/v1/parqet-sync/parts", write=True, minimum_timeout=SYNC_TIMEOUT_SECONDS,
+                         json_body={"contentSha256": content_sha256, "part": part, "parts": parts, "content": content})
+    status = run.get("status") if isinstance(run, dict) else None
+    steps = {
+        "UPLOADING": "Upload the missingParts with the same content_sha256 and parts.",
+        "READY": "Nothing is booked yet. Report counts, warnings and reconciliation, then propose kind=parqet_sync.commit "
+                 "with target_id=<id> and body {planSha256}; the owner must approve it in OpenPortfolio.",
+        "UNCHANGED": "Parqet and OpenPortfolio agree. Nothing to approve.",
+        "BLOCKED": "Nothing can be applied. Report the blockers; never work around them.",
+        "COMMITTED": "This content was already applied.",
+    }
+    return {"data": run, "next": steps.get(status, "Check openportfolio_imports view=parqet_sync.")}
+
+
+async def import_preview(source_type, target_account_id, filename, content_base64, cash_account_id, cutover_date,
+                         content=None, content_sha256=None, part=None, parts=None):
+    _choice(source_type, (*sorted(_SOURCE_TYPES), PARQET_SYNC), "source_type")
+    if source_type == PARQET_SYNC:
+        for field, value in (("target_account_id", target_account_id), ("filename", filename),
+                             ("content_base64", content_base64), ("cash_account_id", cash_account_id),
+                             ("cutover_date", cutover_date)):
+            check(value in (None, ""), "ARGUMENT", field=field, reason="not used for PARQET_SYNC")
+        return await _parqet_sync_part(content, content_sha256, part, parts)
+    for field, value in (("content", content), ("content_sha256", content_sha256), ("part", part), ("parts", parts)):
+        check(value is None, "ARGUMENT", field=field, reason="only for PARQET_SYNC")
     target_account_id = _ident(target_account_id, "target_account_id", True)
     cash_account_id = _ident(cash_account_id, "cash_account_id")
     cutover_date = _date(cutover_date, "cutover_date")
@@ -553,7 +597,7 @@ _UNCLEAR_HINTS = {
     "import_preview": (
         "No usable answer from OpenPortfolio. An import preview batch may exist: check openportfolio_imports "
         "(view=batches) before uploading again. The preview never changes the ledger; do not assume the "
-        "upload failed."
+        "upload failed. A PARQET_SYNC part can simply be sent again unchanged."
     ),
 }
 

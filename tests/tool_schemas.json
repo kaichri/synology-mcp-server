@@ -2112,16 +2112,40 @@
           "type": "string"
         },
         "target_account_id": {
-          "title": "Target Account Id",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Account Id"
         },
         "filename": {
-          "title": "Filename",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filename"
         },
         "content_base64": {
-          "title": "Content Base64",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Base64"
         },
         "cash_account_id": {
           "anyOf": [
@@ -2146,16 +2170,61 @@
           ],
           "default": null,
           "title": "Cutover Date"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content"
+        },
+        "content_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Sha256"
+        },
+        "part": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Part"
+        },
+        "parts": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parts"
         }
       },
       "required": [
-        "source_type",
-        "target_account_id",
-        "filename",
-        "content_base64"
+        "source_type"
       ],
-      "type": "object",
-      "title": "openportfolio_import_previewArguments"
+      "title": "openportfolio_import_previewArguments",
+      "type": "object"
     },
     "outputSchema": null
   }

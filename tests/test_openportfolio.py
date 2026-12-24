@@ -538,7 +538,7 @@ def test_operation_kinds_match_the_openportfolio_registry_exactly():
         "account.create", "portfolio.create", "portfolio.update", "instrument.create",
         "credit_facility.create", "credit_facility.assign_collateral", "lending_factor.upsert",
         "credit_rate.upsert", "activity.create", "activity.revise", "transfer.create", "transfer.revise",
-        "import.commit",
+        "import.commit", "parqet_sync.commit",
     )
     assert op.OPERATION_STATUSES == (
         "PENDING", "EXECUTING", "SUCCEEDED", "FAILED", "REJECTED", "CANCELLED", "EXPIRED",
@@ -617,3 +617,54 @@ def test_operator_allowlist_is_enforced_end_to_end_over_mcp_transport(apps, monk
         assert result.get("isError") is True
         assert "authenticated OAuth listener" in result["content"][0]["text"]
     assert upstream.requests == []
+
+
+# ----------------------------------------------------------------------------- Parqet sync (M7)
+
+
+def _part(content="[]\n", sha="a" * 64, part=1, parts=2):
+    return ("PARQET_SYNC", None, None, None, None, None, content, sha, part, parts)
+
+
+def test_parqet_sync_part_is_forwarded_unchanged(wired):
+    text = '["Gebühr \\"x\\"",4.2e-7]\n'
+    wired.responder = lambda r: httpx2.Response(
+        202, json={"id": "run-1", "status": "UPLOADING", "missingParts": [2]})
+    out = run(op.import_preview, *_part(text))
+    assert out["ok"] and "missingParts" in out["next"]
+    request = wired.requests[-1]
+    assert request.method == "POST" and request.headers["authorization"] == "Bearer " + WRITE_TOKEN
+    assert json.loads(request.content) == {"contentSha256": "a" * 64, "part": 1, "parts": 2, "content": text}
+    wired.responder = lambda r: httpx2.Response(202, json={"id": "run-1", "status": "READY"})
+    assert "parqet_sync.commit" in run(op.import_preview, *_part(part=2))["next"]
+
+
+@pytest.mark.parametrize("args", [
+    _part(content=""), _part(content="x" * (op.MAX_SYNC_PART_BYTES + 1)), _part(content="ü" * (40 << 10)),
+    _part(content=None), _part(sha="A" * 64), _part(sha=None), _part(part=3), _part(part=0), _part(parts=101),
+    _part(part=True), _part(part=None), _part(parts=None),
+    ("PARQET_SYNC", "acc1", None, None, None, None, "x", "a" * 64, 1, 1),
+    ("FLATEX_PDF", "acc1", "a.pdf", "eA==", None, None, "x", None, None, None),
+])
+def test_parqet_sync_part_arguments_are_checked_before_any_request(wired, args):
+    before = len(wired.requests)
+    assert run(op.import_preview, *args)["error"]["code"] == "ARGUMENT"
+    assert len(wired.requests) == before
+
+
+def test_parqet_sync_state_and_run(wired):
+    run(op.imports, "parqet_sync", None, None, 20, 0)
+    assert wired.requests[-1].url.path == "/api/v1/parqet-sync"
+    assert dict(wired.requests[-1].url.params) == {"limit": "20", "offset": "0"}
+    run(op.imports, "parqet_sync", "run-1")
+    assert wired.requests[-1].url.path == "/api/v1/parqet-sync/run-1"
+    assert wired.requests[-1].headers["authorization"] == "Bearer " + READ_TOKEN
+
+
+def test_parqet_sync_timeout_is_retryable_only_with_proof(wired):
+    wired.responder = lambda r: httpx2.Response(504, json={"code": "SYNC_PREVIEW_TIMEOUT"})
+    error = run(op.import_preview, *_part())["error"]
+    assert error["retryable"] is True and "next" not in error
+    wired.responder = lambda r: httpx2.Response(504, text="<html>")
+    error = run(op.import_preview, *_part())["error"]
+    assert error["next"] == "CHECK_STATUS" and "sent again" in error["detail"]

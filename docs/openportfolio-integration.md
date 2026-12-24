@@ -100,6 +100,21 @@ Both kinds accept a JSON `request` object; unknown fields are rejected by OpenPo
 
 The former descriptions (`lendingHaircuts`, `creditDelta`, `rateChange`) were wrong and have been removed.
 
+### Parqet sync (`source_type` `PARQET_SYNC`, OpenPortfolio M7)
+
+Needs an OpenPortfolio release with `/api/v1/parqet-sync`; no new tool, key, scope or configuration. One complete
+Parqet read is packed by `scripts/parqet-sync/pack.py` (OpenPortfolio repository) into text parts of at most 64 KB.
+
+| Step | Tool | Input |
+| --- | --- | --- |
+| Upload a part | `openportfolio_import_preview` | `source_type=PARQET_SYNC`, `content` (part file, unchanged), `content_sha256` (whole content), `part`, `parts`; no other argument |
+| State and history | `openportfolio_imports` | `view=parqet_sync`; with `batch_id=<run id>` the full preview of one run |
+| Propose the commit | `openportfolio_operation_prepare` | `kind=parqet_sync.commit`, `target_id=<run id>`, `body={"planSha256": "<from the preview>"}` |
+
+Parts may arrive in any order and may be repeated. The last missing part returns the preview (`READY`, `UNCHANGED`
+or `BLOCKED`); its request waits up to 60 s. `UNCHANGED` needs no approval. Nothing is booked before the owner approves
+in OpenPortfolio. CK MCP forwards the text unchanged and never reads from Parqet.
+
 ### Import source type (`openportfolio_import_preview`)
 
 The OpenPortfolio `sourceType` enum is `FLATEX_PDF` or `PARQET_HISTORICAL_SYNTHETIC`. The Parqet CSV carries
@@ -375,11 +390,11 @@ verifications.
 | `openportfolio_credit` | read | `GET /api/v1/credit`, `/credit/risk`, `/credit/history`, `/credit/rates`, `/credit/reported-snapshots`, `/credit/scenarios` |
 | `openportfolio_collateral` | read | `GET /api/v1/credit/collateral`, `/credit/lending-factors` |
 | `openportfolio_credit_simulation` | read | `POST /api/v1/credit/stress`, `/credit/simulate-trade` (read-only simulations) |
-| `openportfolio_imports` | read | `GET /api/v1/imports[/{batchId}]` (paged, row status filter), `/imports/migration/plan`, `/integrations/coinbase` (sync status subset) |
+| `openportfolio_imports` | read | `GET /api/v1/imports[/{batchId}]` (paged, row status filter), `/imports/migration/plan`, `/parqet-sync[/{runId}]`, `/integrations/coinbase` (sync status subset) |
 | `openportfolio_operations` | read (write key) | `GET /api/v1/operations[/{id}]` (own proposals only; list includes `requestId`; no `request_id` filter) |
 | `openportfolio_operation_prepare` | write | `POST /api/v1/operations` (idempotent replay returns actual status) |
 | `openportfolio_operation_cancel` | write | `POST /api/v1/operations/{id}/cancel` |
-| `openportfolio_import_preview` | write | `POST /api/v1/imports` (multipart preview, ledger unchanged) |
+| `openportfolio_import_preview` | write | `POST /api/v1/imports` (multipart preview, ledger unchanged), `POST /api/v1/parqet-sync/parts` |
 
 Results are returned as `{"ok": true, "data": ...}`. Errors are structured, for example
 `{"ok": false, "error": {"code": "UPSTREAM", "status": 409, "upstream_code": "REQUEST_ID_REUSED", "retryable": false}}`.

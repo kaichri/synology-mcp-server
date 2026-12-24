@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning for public releases.
 
+## [Unreleased]
+
+### Added
+
+- OpenPortfolio Parqet sync: `openportfolio_import_preview` accepts `source_type` `PARQET_SYNC` with plain text parts,
+  `openportfolio_imports` shows its state and previews (`view=parqet_sync`) and `openportfolio_operation_prepare`
+  proposes `parqet_sync.commit`. No new tool, key, scope or setting; existing calls are unchanged. Needs an OpenPortfolio
+  release with `/api/v1/parqet-sync`.
+
 ## [0.7.1] - 2026-12-23
 
 **v0.7.1 – Write-Client Support for OpenPortfolio API Management**

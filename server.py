@@ -1945,7 +1945,8 @@ async def openportfolio_imports(view: str = "batches", batch_id: str | None = No
     100); batch (batch_id): version, totals and one page of rows (limit up to 200, offset, itemsPage.hasMore) with
     duplicate/conflict findings, optionally filtered by row status such as CONFLICT_REVIEW; migration_plan: Parqet cutover plan; sync_status: Coinbase
     sync status with latest run, recent runs, lastCursor, reconciliation, pending transfers and open
-    sync conflicts."""
+    sync conflicts; parqet_sync: state and history of the Parqet sync, with batch_id = run id the full preview of
+    one run (counts, changes, blockers, reconciliation)."""
     from openportfolio_client import dispatch, imports
     return await dispatch(imports, view, batch_id, status, limit, offset)
 
@@ -1970,7 +1971,8 @@ async def openportfolio_operation_prepare(kind: str, request_id: str, body: dict
     expected_version), instrument.create, credit_facility.create, credit_facility.assign_collateral (target_id),
     lending_factor.upsert, credit_rate.upsert, activity.create, activity.revise (target_id = activity id; body
     reason plus optional replacement = correction, without = reversal), transfer.create, transfer.revise
-    (target_id = transfer group), import.commit (target_id = batch id, body expectedVersion, resolutions).
+    (target_id = transfer group), import.commit (target_id = batch id, body expectedVersion, resolutions),
+    parqet_sync.commit (target_id = sync run id, body planSha256 from its preview).
     body is the OpenPortfolio REST input (decimal strings, YYYY-MM-DD); unknown fields are rejected. Use a
     fresh request_id per intended write; reusing request_id with an identical body returns the existing
     operation and its actual status. The approval block reflects that status: only PENDING requires owner
@@ -1990,18 +1992,26 @@ async def openportfolio_operation_cancel(operation_id: str) -> dict:
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
-async def openportfolio_import_preview(source_type: str, target_account_id: str, filename: str, content_base64: str,
-                                       cash_account_id: str | None = None, cutover_date: str | None = None) -> dict:
+async def openportfolio_import_preview(source_type: str, target_account_id: str | None = None,
+                                       filename: str | None = None, content_base64: str | None = None,
+                                       cash_account_id: str | None = None, cutover_date: str | None = None,
+                                       content: str | None = None, content_sha256: str | None = None,
+                                       part: int | None = None, parts: int | None = None) -> dict:
     """OAuth write. Uploads one statement as base64 (max 10 MiB) for an OpenPortfolio import PREVIEW with
     duplicate and conflict detection. source_type: FLATEX_PDF, or PARQET_HISTORICAL_SYNTHETIC for a CSV whose
     first data row carries the format marker PARQET_SYNTHETIC_EXAMPLE_V0. Returns a summary with batch id, version
     and totals; read the rows with openportfolio_imports. OpenPortfolio limits rows per batch and open and daily
     previews. After an unclear answer check openportfolio_imports before uploading again. The ledger stays unchanged;
     committing needs openportfolio_operation_prepare kind import.commit and owner approval. Only use
-    documents the user explicitly provided for this purpose."""
+    documents the user explicitly provided for this purpose.
+
+    source_type PARQET_SYNC takes part `part` of `parts` of a complete Parqet read in format parqet-sync/1: `content` =
+    the unchanged text of one part file (max 64 KB), content_sha256 = SHA-256 of all parts together. Both come from
+    scripts/parqet-sync/pack.py in the OpenPortfolio repository; pass the file content through mechanically and never
+    write, repair or shorten it yourself. Parts may be repeated. The last missing part returns the preview."""
     from openportfolio_client import dispatch, import_preview
     return await dispatch(import_preview, source_type, target_account_id, filename, content_base64,
-                          cash_account_id, cutover_date)
+                          cash_account_id, cutover_date, content, content_sha256, part, parts)
 
 
 if __name__ == "__main__":
