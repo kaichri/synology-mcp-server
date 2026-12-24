@@ -14,7 +14,7 @@ See the [v0.7.1 release notes](releases/v0.7.1.md) and the [v0.7.0 release notes
 checks were performed on DSM and which were qualified only locally. Each deployment stage requires explicit
 operator approval.
 
-CK MCP connects AI clients to a private [OpenPortfolio](https://github.com/kaichri/open-portfolio) instance,
+CK MCP connects AI clients to a private OpenPortfolio instance,
 independently of the [Parqet proxy](parqet-proxy.md). CK MCP is a technical **API client of the
 existing OpenPortfolio REST API** (`/api/v1`):
 

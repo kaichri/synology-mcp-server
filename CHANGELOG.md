@@ -5,15 +5,26 @@ Keep a Changelog and the project uses semantic versioning for public releases.
 
 ## [Unreleased]
 
+## [0.9.0] - Unreleased
+
+**v0.9.0 – Parqet Proxy and OpenClaw Read Access**
+
+See the [v0.9.0 release notes](docs/releases/v0.9.0.md). No Docker images are published.
+
 ### Added
 
-- Parqet proxy: mirrors all tools of the official Parqet MCP server for OAuth clients, unchanged and without a tool list.
-  Read-only tools need `mcp:read`, all others `mcp:write`. The owner connects a private Parqet integration at
+- Parqet proxy: mirrors all tools of the official Parqet MCP server for authenticated clients, unchanged and without a tool
+  list. Read-only tools need `mcp:read`, all others `mcp:write`. The owner connects a private Parqet integration at
   `/oauth/parqet`; without a connection nothing changes. See [docs/parqet-proxy.md](docs/parqet-proxy.md).
+- OpenClaw: the existing token of `/openclaw/mcp` is now a regular grant with the single scope `mcp:read`. Besides
+  `web_search` and `web_fetch` it reaches the read-only Parqet tools and, once allowlisted as an operator, the OpenPortfolio
+  read tools. Write and administrative tools stay refused.
 
 ### Changed
 
 - The Dockerfile copies two new modules, so the NAS helpers need one `nas update` before this version can be deployed.
+  `INSTALLED_ARTIFACTS` pins the installed v0.7.1 helpers as the baseline.
+- OpenPortfolio is a private project now; links to its repository were removed.
 
 ## [0.8.0] - 2026-12-24
 

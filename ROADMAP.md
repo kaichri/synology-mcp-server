@@ -1,6 +1,6 @@
 # CK MCP Roadmap
 
-Last updated: 2026-12-23. This is a living, tentative roadmap, not a release commitment. Provider availability, terms, security and qualification gates determine actual scope.
+Last updated: 2026-12-24. This is a living, tentative roadmap, not a release commitment. Provider availability, terms, security and qualification gates determine actual scope.
 
 ## v0.4.0 — Search Reliability & Security
 
@@ -76,11 +76,21 @@ Status: released on 2026-12-23. See the [v0.7.1 release notes](docs/releases/v0.
 
 ## v0.8.0 — OpenPortfolio Parqet Sync
 
-Status: prepared on 2026-12-24. See the [v0.8.0 release notes](docs/releases/v0.8.0.md).
+Status: released and deployed on 2026-12-24. See the [v0.8.0 release notes](docs/releases/v0.8.0.md).
 
 - [x] `PARQET_SYNC` in the existing OpenPortfolio tools: upload of text parts, state and history, proposal of the commit.
 - [x] `nas-admin` pins OpenPortfolio v0.2.0; recipes and installed helpers unchanged.
-- [ ] Separately approved deployment (OpenPortfolio first, then CK MCP) and data transport check on the deployed system.
+- [x] Separately approved deployment (OpenPortfolio first, then CK MCP).
+
+## v0.9.0 — Parqet Proxy and OpenClaw Read Access
+
+Status: prepared, not released. See the [v0.9.0 release notes](docs/releases/v0.9.0.md).
+
+- [x] Transparent proxy for the official Parqet MCP server with its own private integration; access by CK MCP scopes only.
+- [x] Compared with the official server: identical tool list, all read tools and errors; write tools in a test portfolio.
+- [x] OpenClaw token as a regular `mcp:read` grant, without write or administrative tools.
+- [ ] Separately approved helper update, deployment, Parqet sign-in and acceptance.
+- [ ] Known external limitation: a successful deletion with `parqet_delete_activities` is not proven.
 
 ## Later
 

@@ -353,11 +353,11 @@ def test_stop_is_only_trusted_with_the_completion_proof(value, accepted):
 
 
 def test_update_is_bound_to_the_installed_release():
-    """The next update replaces the files installed with v0.7.0, not an older baseline."""
+    """The next update replaces the files installed with v0.7.1, not an older baseline."""
     expected = {
         "control.py": "9936c632435067595b052782a1d5c65abf727ca42071eff4bc8b01f6b90290f5",
         "operations.py": "c91f0a44e81ab204fb8e69833725de6830de9987fd8a49c88a3c5f73f72c001c",
-        "resources.py": "b6beaa3439e074d755ccc10eb88ff7e541752451065b8514614b81edc9fc2672",
+        "resources.py": "3b6dac70f0b225b47a8eeb134f66b74136d4bfb049c919ecd88531963004d876",
         "backup.py": "0ad4d1d6677cd3b546b8457b301ea5bb9c527888bf387da331415bca41a31b11",
         "release.py": "08053864061241086fbfb73d31df34d12728c7d1b29f090fc804f5ee3b4ff28a",
         "ck-mcp.Dockerfile": "6520642b922d65a9d78f131e4cbdf576bddc9f8478a8dd7986a7c0a0906e1c74",
@@ -367,8 +367,8 @@ def test_update_is_bound_to_the_installed_release():
     assert {name: cli.INSTALLED_ARTIFACTS[name] for name in expected} == expected
 
 
-def test_update_manifest_matches_the_installed_v070_baseline(monkeypatch):
-    """A simulated live status with the installed v0.7.0 artifacts matches the pinned baseline."""
+def test_update_manifest_matches_the_installed_v071_baseline(monkeypatch):
+    """A simulated live status with the installed v0.7.1 artifacts matches the pinned baseline."""
     files = {name: name.encode() for name in cli.INSTALLED_ARTIFACTS}
     new = {name: ops.digest(value) for name, value in files.items()}
     monkeypatch.setattr(cli, "release_files", lambda settings: files)
