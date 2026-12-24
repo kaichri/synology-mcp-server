@@ -130,10 +130,13 @@ def sign_in(public, action="connect", client_id=CLIENT_ID, password=PASSWORD):
         "csrf": csrf, "username": "owner", "password": password, "client_id": client_id, "action": action})
 
 
+def parqet_url(reply):
+    assert reply.status_code == 200 and reply.headers["refresh"].startswith("0;url="), reply.text
+    return reply.headers["refresh"].removeprefix("0;url=")
+
+
 def connect(public):
-    reply = sign_in(public)
-    assert reply.status_code == 303, reply.text
-    query = parse_qs(urlsplit(reply.headers["location"]).query)
+    query = parse_qs(urlsplit(parqet_url(sign_in(public))).query)
     return public.get("/oauth/parqet/callback", params={"code": "good", "state": query["state"][0]})
 
 
@@ -458,10 +461,11 @@ def test_logs_contain_no_token_argument_or_result(apps, parqet, caplog):
 def test_sign_in_is_bound_single_use_and_shows_no_secret(apps, parqet):
     _, public, oauth = apps
     page = public.get("/oauth/parqet")
-    assert BASE + "/oauth/parqet/callback" in page.text and "form-action 'self' https://connect.parqet.com;" in (
-        page.headers["content-security-policy"])
+    assert BASE + "/oauth/parqet/callback" in page.text and "form-action 'self';" in page.headers["content-security-policy"]
     reply = sign_in(public)
-    target = urlsplit(reply.headers["location"])
+    # Chromium would block a redirect here, because Parqet redirects on to another host.
+    assert "location" not in reply.headers and "Zu Parqet" in reply.text
+    target = urlsplit(parqet_url(reply))
     query = {k: v[0] for k, v in parse_qs(target.query).items()}
     assert target._replace(query="").geturl() == "https://connect.parqet.com/oauth2/authorize"
     assert query["scope"] == "portfolio:read portfolio:write" and query["code_challenge_method"] == "S256"
@@ -478,7 +482,7 @@ def test_sign_in_is_bound_single_use_and_shows_no_secret(apps, parqet):
     assert public.get(callback, params={"code": "good", "state": query["state"]}).status_code == 403
     assert parqet.pair == 1
     assert "mcp:write" in sign_in(public, "status", "").text
-    assert sign_in(public, "connect", "").status_code == 303  # the client ID is remembered
+    assert parqet_url(sign_in(public, "connect", ""))  # the client ID is remembered
     assert "Getrennt" in sign_in(public, "disconnect", "").text and not oauth.parqet.connected
     assert oauth.store.one("SELECT 1 FROM settings WHERE name='parqet_connection'") is None
 

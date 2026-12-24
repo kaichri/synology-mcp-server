@@ -5,6 +5,16 @@ Keep a Changelog and the project uses semantic versioning for public releases.
 
 ## [Unreleased]
 
+## [0.9.1] - Unreleased
+
+**v0.9.1 – Parqet Sign-in in Chromium Browsers**
+
+### Fixed
+
+- The Parqet sign-in at `/oauth/parqet` did nothing visible in Chrome and Edge. Parqet redirects its authorization address on
+  to another host, and Chromium applies `form-action` of the Content Security Policy to the whole redirect chain of a form.
+  CK MCP now answers with a page that opens Parqet. No other behavior changes, and no `nas update` is needed.
+
 ## [0.9.0] - 2026-12-24
 
 **v0.9.0 – Parqet Proxy and OpenClaw Read Access**

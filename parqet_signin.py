@@ -13,15 +13,14 @@ import time
 from urllib.parse import urlencode
 
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import HTMLResponse, RedirectResponse
+from starlette.responses import HTMLResponse
 from starlette.routing import Route
 
-from oauth_server import SECURITY_HEADERS, consent_csp
+from oauth_server import SECURITY_HEADERS
 from oauth_store import digest
 from parqet_proxy import Failure, is_read_only
 
-AUTHORIZE_HOST = "connect.parqet.com"
-AUTHORIZE_URL = f"https://{AUTHORIZE_HOST}/oauth2/authorize"
+AUTHORIZE_URL = "https://connect.parqet.com/oauth2/authorize"
 SCOPE = "portfolio:read portfolio:write"
 PATH = "/oauth/parqet"
 COOKIE = "__Host-ck-parqet"
@@ -58,7 +57,7 @@ class Pages:
 <button name="action" value="connect">Mit Parqet verbinden</button>
 <button name="action" value="disconnect">Verbindung trennen</button></form>
 <p>Redirect-URL f\u00fcr die Parqet Developer Console: <code>{html.escape(self.redirect_uri)}</code></p>''',
-                         **{"Referrer-Policy": "strict-origin", "Content-Security-Policy": consent_csp(AUTHORIZE_HOST)})
+                         **{"Referrer-Policy": "strict-origin"})
         response.set_cookie(COOKIE, csrf, max_age=SIGN_IN_SECONDS, secure=True, httponly=True, samesite="lax", path="/")
         return response
 
@@ -88,9 +87,13 @@ class Pages:
             "parqet:" + digest(state), json.dumps({"client_id": client_id, "verifier": verifier}), digest(cookie),
             int(time.time()) + SIGN_IN_SECONDS))
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-        return RedirectResponse(AUTHORIZE_URL + "?" + urlencode({
+        target = AUTHORIZE_URL + "?" + urlencode({
             "response_type": "code", "client_id": client_id, "redirect_uri": self.redirect_uri, "scope": SCOPE,
-            "state": state, "code_challenge": challenge, "code_challenge_method": "S256"}), 303, headers=SECURITY_HEADERS)
+            "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
+        # Not a redirect: Chromium applies form-action to the whole redirect chain of a form and blocks it silently,
+        # and Parqet redirects on to further hosts. A page with Refresh is a new navigation.
+        return _page(f'<p>Weiter zur Anmeldung bei Parqet.</p><p><a href="{html.escape(target)}">Zu Parqet</a></p>',
+                     Refresh="0;url=" + target)
 
     def _take(self, state, cookie):
         store = self.oauth.store
