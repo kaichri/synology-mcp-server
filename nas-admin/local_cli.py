@@ -26,8 +26,8 @@ RECIPES = {
     "worker-mcp": "05ea2026e0b17603250af37b0634e5c3c86c345c822cefd9751db8e2573e3bf8",
     "openportfolio": "430f80fcb4d9674b0e0edf84b7f3ed6657d197f1e6e9cdc39d48ef4cdad5e0ea",
 }
-# OpenPortfolio recipe is pinned to the M6.4a-Q qualified product commit (S-15).
-RECIPE_REVISIONS = {"openportfolio": "bbb002f40e9780df597301b320f4f781dc0469d3"}
+# OpenPortfolio is pinned to the qualified release commit (v0.2.0, S-15).
+RECIPE_REVISIONS = {"openportfolio": "5cce0d669952b94b1fa9a04608ff8d58b80b3745"}
 # Archived v0.0.5 recipes remain bound to the release archives used by
 # `nas qualify`; they are never accepted for a new build.
 ARCHIVED_RECIPES = {

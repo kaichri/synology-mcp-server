@@ -261,7 +261,9 @@ remaining M6.4c findings (SC-07, SC-01, SC-02). The v0.7.0 release added the sim
 path, API-client lifecycle and registry-directory migration. The v0.7.1 follow-up adds the independent
 `ck-mcp-write` lifecycle (`operations:prepare`, `imports:preview`) and the v0.7.0 helper upgrade baseline; see the
 [v0.7.1 release notes](docs/releases/v0.7.1.md). The write key only creates proposals and import previews that
-the owner approves or rejects in the OpenPortfolio UI; CK MCP cannot book directly. Evidence and deployment
+the owner approves or rejects in the OpenPortfolio UI; CK MCP cannot book directly. v0.8.0
+adds the Parqet sync of OpenPortfolio v0.2.0 to the existing tools; see the
+[v0.8.0 release notes](docs/releases/v0.8.0.md). Evidence and deployment
 details outside the integration document are kept in the operator's private archive.
 
 ## Synology Reverse Proxy

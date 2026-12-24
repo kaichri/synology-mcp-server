@@ -315,7 +315,7 @@ def _openportfolio_container(tmp_path, *, include_backups=True, include_secrets=
 
 def test_s15_openportfolio_recipe_binding_and_installed_baseline():
     assert cli.RECIPES["openportfolio"] == "430f80fcb4d9674b0e0edf84b7f3ed6657d197f1e6e9cdc39d48ef4cdad5e0ea"
-    assert cli.RECIPE_REVISIONS["openportfolio"] == "bbb002f40e9780df597301b320f4f781dc0469d3"
+    assert cli.RECIPE_REVISIONS["openportfolio"] == "5cce0d669952b94b1fa9a04608ff8d58b80b3745"
     assert cli.INSTALLED_ARTIFACTS["openportfolio.Dockerfile"] == cli.RECIPES["openportfolio"]
 
 
@@ -447,7 +447,7 @@ def test_s15_openportfolio_candidate_passes_oci_build_args(monkeypatch):
         return ""
 
     monkeypatch.setattr(ops, "docker", fake_docker)
-    rev = "bbb002f40e9780df597301b320f4f781dc0469d3"
+    rev = "5cce0d669952b94b1fa9a04608ff8d58b80b3745"
     img = ops.candidate("openportfolio", {"revision": rev, "files": {}}, b"tar")
     assert img == "sha256:" + "9" * 64
     build_cmd = next(c for c in build_calls if c[0] == "build")
@@ -460,6 +460,6 @@ def test_s15_openportfolio_source_context_from_qualified_commit():
     if not (repo / ".git").exists():
         pytest.skip("OpenPortfolio checkout not present; set OPENPORTFOLIO_REPO")
     payload = cli.source({"PORTFOLIO_REPO": str(repo)}, "openportfolio", cli.RECIPE_REVISIONS["openportfolio"])
-    assert payload["revision"] == "bbb002f40e9780df597301b320f4f781dc0469d3"
+    assert payload["revision"] == "5cce0d669952b94b1fa9a04608ff8d58b80b3745"
     assert len(ops.encode(payload)) < ops.MAX_REQUEST - 256
     assert {"go.mod", "go.sum", "web/embed.go", "frontend/package.json"} <= set(payload["files"])

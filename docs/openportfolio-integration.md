@@ -1,6 +1,9 @@
 # OpenPortfolio integration (optional)
 
-Status (v0.7.1, 2026-12-23): M6.3c NAS-Admin integration and deployment preparation are implemented; M6.4d closes
+Status (v0.8.0, 2026-12-24): the Parqet sync of OpenPortfolio v0.2.0 is supported and `nas-admin` pins that release.
+Its deployment is a separately approved step, see the [v0.8.0 release notes](releases/v0.8.0.md).
+
+Earlier status (v0.7.1, 2026-12-23): M6.3c NAS-Admin integration and deployment preparation are implemented; M6.4d closes
 the M6.4c findings SC-07, SC-01 and SC-02 locally, M6.4e confirms them independently, and M6.5-P2 adds static
 IPv4/IPAM preservation for the existing OpenPortfolio network profile. v0.7.0 delivered the simplified NAS-Admin
 deployment path, the API-client lifecycle and the registry-directory migration; M6.5-B applied and accepted the
@@ -232,7 +235,7 @@ unchanged.
      reachability from the CK MCP bridge network to host port 443 were verified on the NAS in M6.5-B.
 4. **S-15 & S-11 OpenPortfolio recipe (`local_cli.py`, `operations.py`, `resources.py`):**
    - `RECIPES["openportfolio"]` pinned to `430f80fcb4d9674b0e0edf84b7f3ed6657d197f1e6e9cdc39d48ef4cdad5e0ea`
-      (`RECIPE_REVISIONS["openportfolio"] = "bbb002f40e9780df597301b320f4f781dc0469d3"`); the v0.7.1
+      (`RECIPE_REVISIONS["openportfolio"] = "5cce0d669952b94b1fa9a04608ff8d58b80b3745"`, OpenPortfolio v0.2.0); the v0.7.1
       `INSTALLED_ARTIFACTS["openportfolio.Dockerfile"]` pins the installed v0.7.0 baseline to the same recipe.
    - `recipe("openportfolio", item)` allows `/data` (required volume), `/backups` (optional volume), `/tmp` (tmpfs),
      and read-only secret binds `/run/secrets/openportfolio_owner_password_hash` and
@@ -307,7 +310,7 @@ verifications.
    that the current ledger is empty; an encrypted Off-NAS backup with a tested offline restore remains required
    before real financial data (M7), not before Stufe A while the ledger stays empty. The existing internal network
    with its fixed IPv4 address, empty host-port bindings and reverse-proxy target stay unchanged. Build and deploy
-   OpenPortfolio from `bbb002f40e9780df597301b320f4f781dc0469d3` with one `nas plan release`; `nas-admin` requires
+   OpenPortfolio from the pinned commit (M6.5: `bbb002f40e9780df597301b320f4f781dc0469d3`, since v0.8.0: `5cce0d669952b94b1fa9a04608ff8d58b80b3745`) with one `nas plan release`; `nas-admin` requires
    this qualified revision and rejects older targets or a moved `HEAD`. Verify `/data` and `/backups` preservation,
    `OPENPORTFOLIO_TRUSTED_PROXIES` single-host proxy IP, unchanged static IP/network identity, reverse-proxy timeout
    of 90 s on `/api/v1/operations/*/approve` and `/api/v1/imports*`, `/healthz` 200, login, and backup/restore

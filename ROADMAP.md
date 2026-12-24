@@ -74,6 +74,14 @@ Status: released on 2026-12-23. See the [v0.7.1 release notes](docs/releases/v0.
 - [x] `INSTALLED_ARTIFACTS` moved to the installed v0.7.0 helpers (`94ceb3f`) as the v0.7.1 upgrade baseline.
 - [x] M6.5-C productive activation and acceptance: helper update from v0.7.0, write key via `api-client-create`, CK MCP write profile with verified cold backup, synthetic proposal rejected in the UI, write-key revocation measured in 0.05 s without restart, final read and write access confirmed. One sudo password, no manual registry or state edits, no real booking.
 
+## v0.8.0 — OpenPortfolio Parqet Sync
+
+Status: prepared on 2026-12-24. See the [v0.8.0 release notes](docs/releases/v0.8.0.md).
+
+- [x] `PARQET_SYNC` in the existing OpenPortfolio tools: upload of text parts, state and history, proposal of the commit.
+- [x] `nas-admin` pins OpenPortfolio v0.2.0; recipes and installed helpers unchanged.
+- [ ] Separately approved deployment (OpenPortfolio first, then CK MCP) and data transport check on the deployed system.
+
 ## Later
 
 ### Specialized Research

@@ -2,13 +2,14 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest published release line. `v0.7.0` and `v0.7.1` are published; the
-`0.7.x` line is supported. Earlier release lines are not supported; the `v0.1.0` tag also predates the project's
+Security fixes are provided for the latest published release line. The `0.8.x` line is supported; `0.7.x`
+stays supported until `v0.8.0` is deployed. Earlier release lines are not supported; the `v0.1.0` tag also predates the project's
 `LICENSE` and this security policy.
 
 | Version | Supported |
 | --- | --- |
-| `0.7.x` (`v0.7.0`, `v0.7.1`) | Yes |
+| `0.8.x` | Yes |
+| `0.7.x` | Until `v0.8.0` is deployed |
 | `< 0.7.0` | No |
 
 ## Reporting a vulnerability
