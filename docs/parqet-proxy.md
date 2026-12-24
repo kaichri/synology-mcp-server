@@ -14,8 +14,9 @@ Only the granted CK MCP scopes count, for `tools/list` and for `tools/call`, and
 | Parqet sets `readOnlyHint: true` | `mcp:read` |
 | everything else, including a missing or unclear hint | `mcp:write` |
 
-An authenticated OAuth grant is required. The LAN listener, the static legacy token and the OpenClaw search endpoint have
-none and do not see these tools. A grant without `mcp:write` neither lists nor calls the write tools. CK MCP trusts the
+A grant that belongs to an authenticated client is required. The LAN listener and the static legacy token have none and do
+not see these tools. OpenClaw has a grant with the single scope `mcp:read` through its own token and sees the read tools
+([setup](openclaw-search-provider.md#regular-read-access-as-an-mcp-server)). A grant without `mcp:write` neither lists nor calls the write tools. CK MCP trusts the
 hint of Parqet. Only `_meta.securitySchemes` and `securitySchemes` are replaced by those of CK MCP.
 
 ## Connect
@@ -38,3 +39,10 @@ The same page shows the state and disconnects. No environment variable is needed
 - **Outage:** the last known tools stay listed, all other CK MCP tools are unaffected.
 - **Limits:** 60 seconds and 32 MB per call; the tool list is reused for five minutes.
 - Prompts and the server instructions of Parqet are not mirrored; a Parqet tool returns the same instructions.
+
+## Known limitation on the side of Parqet
+
+`parqet_delete_activities` is forwarded and answered correctly, but a successful deletion has not been proven. In a test
+portfolio on 2026-12-24 Parqet answered `none_deleted` for a valid activity, identically through CK MCP and through the
+official server. Parqet gave no reason; a limit of the plan is plausible but not confirmed. Holdings beyond such a limit
+can also show the value `1` in every amount. CK MCP passes both on unchanged.

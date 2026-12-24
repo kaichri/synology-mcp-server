@@ -164,6 +164,14 @@ def from_env():
     return Config(base_url, read_token, write_token, float(timeout), ca_file)
 
 
+def is_operator(owner):
+    """Whether this identity may use the configured integration. Used for listings, never raises."""
+    try:
+        return from_env() is not None and owner in _operators()
+    except Fault:
+        return False
+
+
 def _authorize():
     """Returns the configuration after checking the OAuth identity against the operator allowlist."""
     owner = actor.get()

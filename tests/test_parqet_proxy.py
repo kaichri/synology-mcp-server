@@ -498,3 +498,70 @@ def test_repository_names_no_parqet_tool_outside_the_tests():
     for module in (listeners, pp):
         source = open(module.__file__, encoding="utf-8").read()
         assert not re.search(r"parqet_(get|add|delete|create|list|query|faq|help)", source)
+
+
+# ------------------------------------------------------------------ OpenClaw: the existing token as a mcp:read grant
+
+
+@pytest.fixture
+def openclaw(config, parqet):
+    from dataclasses import replace
+    from starlette.testclient import TestClient
+    from test_oauth import CLIENT, META, create_apps, mcp
+    secret = "openclaw-token-" + "x" * 32
+    lan, external, oauth = create_apps(mcp, replace(config, openclaw_search_token=secret))
+    oauth.store.cache_client(CLIENT, META)
+    with TestClient(lan, base_url="http://192.168.1.50:8000") as client:
+        def request(message, session=None, token=secret):
+            headers = {"Accept": "application/json, text/event-stream", "Authorization": "Bearer " + token,
+                       "MCP-Protocol-Version": "2025-11-25", **({"Mcp-Session-Id": session} if session else {})}
+            return client.post("/openclaw/mcp", headers=headers, json={"jsonrpc": "2.0", **message})
+        start = request({"id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "openclaw", "version": "1"}}})
+        session = start.headers["mcp-session-id"]
+        request({"method": "notifications/initialized"}, session)
+
+        def names():
+            return {t["name"] for t in rpc_response(request({"id": 2, "method": "tools/list"}, session))["result"]["tools"]}
+
+        def use(name, arguments=None):
+            return rpc_response(request({"id": 3, "method": "tools/call", "params": {
+                "name": name, "arguments": arguments or {}}}, session))
+
+        async def link():
+            await oauth.parqet.connect(CLIENT_ID, "good", "v" * 64, BASE + "/oauth/parqet/callback")
+        yield names, use, lambda: asyncio.run(link()), request
+    oauth.store.close()
+
+
+def test_openclaw_reads_parqet_and_nothing_else_changes(openclaw, parqet):
+    names, use, link, request = openclaw
+    assert names() == {"web_search", "web_fetch"}
+    link()
+    assert names() == {"web_search", "web_fetch"} | {"parqet_" + n for n in READS}
+    assert use("parqet_query_portfolio", {"a": 1})["result"] == RESULT
+    for name in ["parqet_" + n for n in WRITES] + ["parqet_unknown"]:
+        refused = use(name)["result"]
+        assert refused["isError"] and "mcp:write" in refused["content"][0]["text"]
+    assert [c[0] for c in parqet.calls] == ["parqet_query_portfolio"]
+    for name in ("openclaw_status", "openclaw_cron_list", "openclaw_cron_add", "openrouter_get", "worker_status",
+                 "worker_config_get", "openclaw_topics_get", "web_search_multi", "current_time", "openportfolio_overview",
+                 "openportfolio_operation_prepare"):
+        assert "restricted" in use(name)["result"]["content"][0]["text"], name
+    assert request({"id": 4, "method": "tools/list"}, token="wrong" * 8).status_code == 401
+
+
+def test_openclaw_gets_openportfolio_reads_only_as_an_allowlisted_operator(openclaw, monkeypatch, tmp_path):
+    names, use, _, _ = openclaw
+    key = tmp_path / "read.token"
+    key.write_text("opk_" + "R" * 43)
+    key.chmod(0o600)
+    monkeypatch.setenv("OPENPORTFOLIO_URL", "https://openportfolio.example.test")
+    monkeypatch.setenv("OPENPORTFOLIO_READ_TOKEN_FILE", str(key))
+    monkeypatch.setenv("OPENPORTFOLIO_OPERATORS", "a" * 64)
+    assert names() == {"web_search", "web_fetch"}
+    monkeypatch.setenv("OPENPORTFOLIO_OPERATORS", listeners.OPENCLAW_OWNER)
+    writes = listeners.OPENPORTFOLIO_TOOLS & listeners.WRITE_TOOLS
+    assert names() == {"web_search", "web_fetch"} | (listeners.OPENPORTFOLIO_TOOLS - writes)
+    for name in writes:
+        assert use(name)["result"]["isError"]

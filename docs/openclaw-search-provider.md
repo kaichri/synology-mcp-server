@@ -21,7 +21,7 @@ ck-mcp-search plugin (OpenClaw extension, installed via plugins.install)
               |
 MCP Streamable HTTP, POST /openclaw/mcp + dedicated bearer token
               |
-CK MCP (LAN listener :8000) -- token gate, tool allowlist {web_search, web_fetch}
+CK MCP (LAN listener :8000) -- token gate, grant mcp:read, own tools {web_search, web_fetch}
               |
 CK MCP tool web_search (structured=true)
               |
@@ -56,6 +56,38 @@ The example configuration contains placeholders only; never commit real tokens.
 | `plugins.entries.ck-mcp-search.config.webSearch.baseUrl` | yes | Private URL ending exactly in `/openclaw/mcp`. Plain HTTP is restricted to loopback and RFC1918 LAN addresses. |
 | `plugins.entries.ck-mcp-search.config.webSearch.apiKey` | yes | Credential source: `file:/home/node/.openclaw/workspace/job-configs/.openclaw-search-token` (default auto-provisioned file), a literal token, or an env SecretRef `{ "source": "env", "id": "CK_MCP_SEARCH_TOKEN" }`. An explicit but unresolved value never falls back to an unrelated ambient token. Never reuse `MCP_AUTH_TOKEN`, OAuth tokens, gateway tokens or the Worker token. |
 | `plugins.entries.ck-mcp-search.config.webSearch.timeoutSeconds` | no | Per-provider override, 1-120 s. |
+
+## Regular read access as an MCP server
+
+Since v0.9.0 the token of this endpoint is a regular CK MCP grant with the single scope `mcp:read`. The search plugin is
+unaffected. A client that lists the tools of the endpoint gets:
+
+| Tools | Condition |
+| --- | --- |
+| `web_search`, `web_fetch` | always, as before |
+| read-only tools of the [Parqet proxy](parqet-proxy.md) | the owner has connected Parqet |
+| OpenPortfolio read tools | the identity of OpenClaw is listed in `OPENPORTFOLIO_OPERATORS` |
+
+Write tools are neither listed nor callable, because the grant has no `mcp:write`. All other CK MCP tools, in particular
+the OpenClaw, Worker and OpenRouter administration, stay refused. The identity is fixed and independent of the token:
+`python -c "import listeners; print(listeners.OPENCLAW_OWNER)"`.
+
+OpenClaw needs one configuration entry and no new code. Apply it with a revision-checked `config.patch`:
+
+```json
+{"mcp": {"servers": {"ck-mcp": {
+  "url": "http://<NAS_LAN_IP>:8000/openclaw/mcp",
+  "transport": "streamable-http",
+  "headers": {"Authorization": "Bearer ${CK_MCP_OPENCLAW_TOKEN}"},
+  "toolFilter": {"include": ["parqet_query_portfolio"]}
+}}}}
+```
+
+- `CK_MCP_OPENCLAW_TOKEN` is the content of the provisioned token file and belongs into `~/.openclaw/.env`, not into
+  `openclaw.json`. After a rotation both places change.
+- Tools appear as `ck-mcp__<tool>`. Jobs with a finite `toolsAllow` do not get them unless it names them. Jobs with
+  `toolsAllow: ["*"]` and chat sessions do, and every tool adds its schema to their context. So include only what is needed.
+- `"enabled": false` keeps the entry without connecting.
 
 ## CK MCP provision
 
@@ -128,7 +160,9 @@ container/mount configuration**.
   `0700` workspace directory (read-only probe: `Permission denied`);
   the file therefore is not readable by arbitrary NAS users. Within the
   OpenClaw workspace it is readable by the agent and in workspace backups.
-  Blast radius: only `web_search`/`web_fetch`.
+  Blast radius: `web_search`/`web_fetch` and, since v0.9.0, the read tools described in
+  [Regular read access](#regular-read-access-as-an-mcp-server), that is private portfolio data
+  once Parqet is connected. Never a write or administrative tool.
 - Possible alternatives, not implemented without operator approval:
   (a) `0640` with group `1000` through supplemental groups/setgid/ACL,
   (b) a Docker secret with an identical mount in CK MCP and OpenClaw,
@@ -196,7 +230,7 @@ returns 401 and OpenClaw reports a clear authentication error.
    auto-provisioned token file). If an explicit token is used, keep it out of
    logs and reports.
 5. Verify unauthenticated `/openclaw/mcp` returns 401 and a tool call with the
-   provisioned file token lists only `web_search`/`web_fetch`.
+   provisioned file token lists only `web_search`/`web_fetch` and the granted read tools.
 6. Run `/tools/invoke` `web_search` and, only with explicit operator approval
    and no unwanted Telegram delivery, an isolated cron run. Verify CK MCP
    receives the search endpoint request and no other provider is selected.

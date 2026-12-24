@@ -1,6 +1,7 @@
 """Two separate MCP applications sharing one tool registry and business logic."""
 import asyncio
 from contextlib import contextmanager
+import hashlib
 import logging
 import json
 import re
@@ -221,10 +222,14 @@ OPENPORTFOLIO_TOOLS = frozenset({
     "openportfolio_import_preview",
 })
 
-# Dedicated CK-MCP search client used by the OpenClaw provider adapter. It is
-# authenticated at the LAN HTTP boundary and limited to these read-only tools.
+# OpenClaw is authenticated with its own token at the LAN HTTP boundary and is a regular client with
+# the single scope mcp:read. Of CK MCP's own tools it gets these two, and the OpenPortfolio read tools
+# once its identity is an allowlisted operator; administrative tools stay closed. Mirrored upstream
+# tools follow the scope alone, as for every other client.
 OPENCLAW_SEARCH_PATH = "/openclaw/mcp"
 OPENCLAW_SEARCH_TOOLS = frozenset({"web_search", "web_fetch"})
+# The same derivation as for OAuth clients: SHA-256 of [subject, client].
+OPENCLAW_OWNER = hashlib.sha256(json.dumps(["openclaw", "openclaw-search"]).encode()).hexdigest()
 
 # Administrative Worker MCP tools. They require their own admin scope on top of
 # the operator allowlist and the separately provisioned upstream admin token:
@@ -269,6 +274,14 @@ def required_scope(name):
 STEP_UP_BODY_BYTES = 1 << 20
 
 
+def openclaw_may_use(name):
+    """CK MCP's own tools that the OpenClaw client may see and call, on top of the scope check."""
+    if name in OPENPORTFOLIO_TOOLS:
+        from openportfolio_client import is_operator
+        return required_scope(name) == SCOPE_READ and is_operator(OPENCLAW_OWNER)
+    return name in OPENCLAW_SEARCH_TOOLS
+
+
 def tool_error(text, challenge=None):
     meta = {"mcp/www_authenticate": [challenge]} if challenge else None
     return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True,
@@ -284,8 +297,10 @@ class ToolSecurityMetadata:
         )
         if ctx.method == "tools/call":
             params = ctx.params if isinstance(ctx.params, dict) else vars(ctx.params)
-            if search_client and params.get("name") not in OPENCLAW_SEARCH_TOOLS:
-                return tool_error("This client is restricted to CK MCP web_search and web_fetch.")
+            if (search_client and not openclaw_may_use(params.get("name"))
+                    and not await oauth.parqet.handles(params.get("name"))):
+                return tool_error("This client is restricted to CK MCP web_search and web_fetch and to "
+                                  "the read tools granted to it.")
             if params.get("name") in (
                 OAUTH_ONLY - WORKER_TOOLS - SEARCH_MULTI_TOOLS - OPENPORTFOLIO_TOOLS
             ):
@@ -327,7 +342,7 @@ class ToolSecurityMetadata:
                         mirrored.append({**tool, "securitySchemes": schemes,
                                          "_meta": {**(tool.get("_meta") or {}), "securitySchemes": schemes}})
             for tool in result["tools"]:
-                if search_client and tool.get("name") not in OPENCLAW_SEARCH_TOOLS:
+                if search_client and not openclaw_may_use(tool.get("name")):
                     continue
                 if not identity and tool.get("name") in OAUTH_ONLY:
                     continue
@@ -411,11 +426,12 @@ class OpenClawSearchAuthorization:
     """Token gate for the dedicated CK MCP endpoint used by OpenClaw.
 
     The existing LAN /mcp listener remains unchanged for trusted LAN clients.
-    Only /openclaw/mcp requires the dedicated bearer token and is rewritten to
-    the normal MCP route with a marker that restricts tools to web search/fetch.
+    Only /openclaw/mcp requires the dedicated bearer token. It is rewritten to
+    the normal MCP route as a grant with mcp:read, so the regular scope checks
+    apply, plus a marker that limits CK MCP's own tools (openclaw_may_use).
     """
-    def __init__(self, app, token):
-        self.app, self.token = app, token
+    def __init__(self, app, token, oauth):
+        self.app, self.token, self.oauth = app, token, oauth
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope.get("path") != OPENCLAW_SEARCH_PATH:
@@ -456,9 +472,12 @@ class OpenClawSearchAuthorization:
         if "raw_path" in scope:
             scope["raw_path"] = b"/mcp"
         scope["ck_openclaw_search"] = True
+        scope["mcp_external_oauth"] = self.oauth
+        scope["mcp_oauth_scopes"] = {SCOPE_READ}
+        scope["ck_owner"] = OPENCLAW_OWNER
         # A session created with the search token is not a LAN /mcp session.
         scope["user"] = AuthenticatedUser(
-            AccessToken(token="-", client_id="openclaw-search", scopes=["mcp:read"]))
+            AccessToken(token="-", client_id="openclaw-search", scopes=[SCOPE_READ]))
         await self.app(scope, receive, send)
 
 
@@ -519,7 +538,6 @@ class ExternalAuthorization:
         scope["mcp_external_oauth"] = self.oauth
         scope["mcp_oauth_scopes"] = token_scopes
         if not legacy_used:
-            import hashlib
             if (claims["client_id"] == CLAUDE_CLIENT_ID and SCOPE_WRITE not in token_scopes
                     and scope["method"] == "POST"):
                 message, receive = await self.peek_message(receive)
@@ -623,7 +641,7 @@ def create_apps(mcp, config):
     external = mcp.streamable_http_app(transport_security=external_security, stateless_http=False, json_response=False)
     lan.add_middleware(ProtocolCompatibility)
     if config.openclaw_search_token:
-        lan.add_middleware(OpenClawSearchAuthorization, token=config.openclaw_search_token)
+        lan.add_middleware(OpenClawSearchAuthorization, token=config.openclaw_search_token, oauth=oauth)
     async def health(request):
         try:
             row = await run_in_threadpool(oauth.store.one, "SELECT 1 FROM settings WHERE name='signing_key'")
