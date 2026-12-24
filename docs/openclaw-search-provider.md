@@ -163,7 +163,13 @@ container/mount configuration**.
   Blast radius: `web_search`/`web_fetch` and, since v0.9.0, the read tools described in
   [Regular read access](#regular-read-access-as-an-mcp-server), that is private portfolio data
   once Parqet is connected. Never a write or administrative tool.
-- Possible alternatives, not implemented without operator approval:
+- **Assessment for v0.9.0:** accepted, not a release blocker. The remaining risk is the confidentiality of
+  portfolio data; no transaction or transfer is possible with the token. The `0700` workspace already keeps other
+  NAS users away from the file, so a stricter file mode alone gains nothing against them. OpenClaw and CK MCP run on the same
+  NAS, so their plain HTTP traffic to `<NAS_LAN_IP>:8000` is delivered inside the host. It would cross the network
+  only if another device used the token. Do not copy the token to other devices, and rotate it if the workspace or
+  one of its backups is exposed.
+- Possible alternatives, deferred to a later release:
   (a) `0640` with group `1000` through supplemental groups/setgid/ACL,
   (b) a Docker secret with an identical mount in CK MCP and OpenClaw,
   (c) a separate authenticated token endpoint. All change container/mount
