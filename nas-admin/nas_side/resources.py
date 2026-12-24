@@ -83,11 +83,11 @@ CLAUDE_ACTIONS = ("claude-login", "claude-models", "claude-models-rollback")
 SEARCH_LEDGER_ACTIONS = ("search-ledger-lock", "search-ledger-unlock")
 # Technical API clients of OpenPortfolio that NAS administration may create for CK MCP.
 # The read and write clients stay independent; the write client only holds the
-# proposal and import-preview scopes, never a direct booking scope.
+# proposal, import-preview and sync-trigger scopes, never a direct booking scope.
 API_CLIENT_ACTIONS = ("api-client-create", "api-client-rotate", "api-client-revoke")
 API_CLIENTS = {
     "ck-mcp-read": {"kind": "read", "scopes": ["portfolio:read"]},
-    "ck-mcp-write": {"kind": "write", "scopes": ["operations:prepare", "imports:preview"]},
+    "ck-mcp-write": {"kind": "write", "scopes": ["operations:prepare", "imports:preview", "parqet:sync"]},
 }
 # One route each client kind can call successfully while its key is valid. The
 # allowlisted OpenPortfolio routes answer 403 for a missing scope and 401 for a

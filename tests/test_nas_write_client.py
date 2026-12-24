@@ -16,7 +16,7 @@ UPDATE = {"units": [{"service": "openportfolio", "source": {"image": "sha256:" +
 WRITE_TOKEN = "opk_" + "w" * 43
 WRITE = {"id": "ck-mcp-write", "keyId": "ck-mcp-write-20261222-bbbbbb",
          "tokenSha256": ops.digest(WRITE_TOKEN.encode()),
-         "scopes": ["operations:prepare", "imports:preview"],
+         "scopes": ["operations:prepare", "imports:preview", "parqet:sync"],
          "notBefore": "2026-12-22T00:00:00Z", "expiresAt": "2099-01-01T00:00:00Z"}
 READ_TOKEN = "/run/secrets/openportfolio_read_token"
 WRITE_TARGET = "/run/secrets/openportfolio_write_token"
@@ -99,13 +99,13 @@ def seed_both(engine, extra=0):
 
 # ---------------------------------------------------------------- definition and creation
 
-def test_write_client_is_separate_and_scoped_to_proposals_only():
+def test_write_client_is_separate_and_never_books():
     assert resources.API_CLIENTS == {
         "ck-mcp-read": {"kind": "read", "scopes": ["portfolio:read"]},
-        "ck-mcp-write": {"kind": "write", "scopes": ["operations:prepare", "imports:preview"]},
+        "ck-mcp-write": {"kind": "write", "scopes": ["operations:prepare", "imports:preview", "parqet:sync"]},
     }
     assert resources.API_CLIENT_PROBES == {"read": "/api/v1/summary", "write": "/api/v1/operations"}
-    assert set(resources.API_CLIENTS["ck-mcp-write"]["scopes"]) == {"operations:prepare", "imports:preview"}
+    assert set(resources.API_CLIENTS["ck-mcp-write"]["scopes"]) == {"operations:prepare", "imports:preview", "parqet:sync"}
 
 
 def test_create_write_client_keeps_read_key_file_row_and_pins(engine):
@@ -117,7 +117,7 @@ def test_create_write_client_keeps_read_key_file_row_and_pins(engine):
 
     created = key("create")
     assert created["client"] == "ck-mcp-write" and created["revoked"] == []
-    assert created["scopes"] == ["operations:prepare", "imports:preview"]
+    assert created["scopes"] == ["operations:prepare", "imports:preview", "parqet:sync"]
     assert re.fullmatch(r"ck-mcp-write-\d{8}-[0-9a-f]{6}", created["key"])
     assert created["expiresAt"].endswith("Z")
 
@@ -133,7 +133,7 @@ def test_create_write_client_keeps_read_key_file_row_and_pins(engine):
 
     assert write_entry(engine, "ck-mcp-read") == read_row
     row = write_entry(engine)
-    assert row["scopes"] == ["operations:prepare", "imports:preview"]
+    assert row["scopes"] == ["operations:prepare", "imports:preview", "parqet:sync"]
     assert row["tokenSha256"] == ops.digest(write_token.encode()) and not row.get("revoked")
 
     # The synthetic upstream enforces the same scope separation as OpenPortfolio.

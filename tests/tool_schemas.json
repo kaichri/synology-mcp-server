@@ -2227,5 +2227,13 @@
       "type": "object"
     },
     "outputSchema": null
+  },
+  "openportfolio_sync": {
+    "inputSchema": {
+      "properties": {},
+      "title": "openportfolio_syncArguments",
+      "type": "object"
+    },
+    "outputSchema": null
   }
 }

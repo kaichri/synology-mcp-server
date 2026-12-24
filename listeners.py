@@ -201,6 +201,7 @@ WRITE_TOOLS = frozenset({
     "openportfolio_operation_prepare",
     "openportfolio_operation_cancel",
     "openportfolio_import_preview",
+    "openportfolio_sync",
 })
 
 # OpenPortfolio (M6) exposes private financial data: OAuth listener only, operator allowlist on top.
@@ -220,12 +221,14 @@ OPENPORTFOLIO_TOOLS = frozenset({
     "openportfolio_operation_prepare",
     "openportfolio_operation_cancel",
     "openportfolio_import_preview",
+    "openportfolio_sync",
 })
 
 # OpenClaw is authenticated with its own token at the LAN HTTP boundary and is a regular client with
 # the single scope mcp:read. Of CK MCP's own tools it gets these two, and the OpenPortfolio read tools
 # once its identity is an allowlisted operator; administrative tools stay closed. Mirrored upstream
-# tools follow the scope alone, as for every other client.
+# tools follow the scope alone, as for every other client. Write tools such as openportfolio_sync need
+# mcp:write, which this token never carries: OpenClaw uses a regular OAuth grant for them.
 OPENCLAW_SEARCH_PATH = "/openclaw/mcp"
 OPENCLAW_SEARCH_TOOLS = frozenset({"web_search", "web_fetch"})
 # The same derivation as for OAuth clients: SHA-256 of [subject, client].

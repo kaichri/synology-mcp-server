@@ -36,15 +36,16 @@ ARCHIVED_RECIPES = {
 }
 # Exact artifact hashes the next administration update expects to replace.
 # `nas update` refuses any other installed state; review before each update.
-# The baseline pins the helpers installed from the v0.7.1 release (682539f). They
-# are versioned apart from the containers: v0.8.0 did not change them.
+# The baseline pins what `nas update` installed with v0.9.0: the unchanged v0.7.1
+# helpers (682539f) and the CK MCP recipe of v0.9.0. They are versioned apart from
+# the containers.
 INSTALLED_ARTIFACTS = {
     "control.py": "9936c632435067595b052782a1d5c65abf727ca42071eff4bc8b01f6b90290f5",
     "operations.py": "c91f0a44e81ab204fb8e69833725de6830de9987fd8a49c88a3c5f73f72c001c",
     "resources.py": "3b6dac70f0b225b47a8eeb134f66b74136d4bfb049c919ecd88531963004d876",
     "backup.py": LAUNCHERS["backup.py"],
     "release.py": LAUNCHERS["release.py"],
-    "ck-mcp.Dockerfile": "6520642b922d65a9d78f131e4cbdf576bddc9f8478a8dd7986a7c0a0906e1c74",
+    "ck-mcp.Dockerfile": "ca112d199cdff4a6821a2cf3f4d1468fb136b17d05c2e30a7cdd3f130195ca04",
     "worker-mcp.Dockerfile": RECIPES["worker-mcp"],
     "openportfolio.Dockerfile": "430f80fcb4d9674b0e0edf84b7f3ed6657d197f1e6e9cdc39d48ef4cdad5e0ea",
 }

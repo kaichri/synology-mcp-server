@@ -408,6 +408,9 @@ def test_reference_all_15_tools_reach_their_rest_contracts(reference):
         "openportfolio_operation_prepare": [("prepare", lambda: prepare)],
         "openportfolio_operation_cancel": [("cancel", lambda: cancel)],
         "openportfolio_import_preview": [("preview", lambda: preview)],
+        # A fresh reference server refuses: the owner has not allowed external triggers.
+        "openportfolio_sync": [("refused", lambda: {
+            "ok": run(op.sync)["error"].get("upstream_code") == "PARQET_EXTERNAL_SYNC_DISABLED"})],
     }
     assert set(coverage) == set(OPENPORTFOLIO_TOOLS)
     failures = []

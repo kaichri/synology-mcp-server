@@ -554,7 +554,8 @@ def test_openportfolio_tools_are_oauth_only_scoped_and_hidden_on_lan(apps):
     public_tools, _ = tools_list(public, tokens(public, scope="mcp:read mcp:write offline_access")["access_token"])
     names = {t["name"] for t in public_tools}
     assert listeners.OPENPORTFOLIO_TOOLS <= names
-    writes = {"openportfolio_operation_prepare", "openportfolio_operation_cancel", "openportfolio_import_preview"}
+    writes = {"openportfolio_operation_prepare", "openportfolio_operation_cancel", "openportfolio_import_preview",
+              "openportfolio_sync"}
     for tool in public_tools:
         if tool["name"] in listeners.OPENPORTFOLIO_TOOLS:
             expected = "mcp:write" if tool["name"] in writes else "mcp:read"
@@ -668,3 +669,45 @@ def test_parqet_sync_timeout_is_retryable_only_with_proof(wired):
     wired.responder = lambda r: httpx2.Response(504, text="<html>")
     error = run(op.import_preview, *_part())["error"]
     assert error["next"] == "CHECK_STATUS" and "sent again" in error["detail"]
+
+
+def test_sync_starts_the_openportfolio_sync_once_with_the_write_key(wired):
+    result = {"status": "APPLIED", "trigger": "EXTERNAL", "runId": "run-1", "valuationRevision": 7,
+              "changes": {"added": 1, "changed": 0, "deleted": 0}, "quotes": {"status": "SUCCEEDED", "updated": 2}}
+    wired.responder = lambda r: httpx2.Response(200, json=result)
+    assert run(op.sync) == {"ok": True, "data": result}
+    (request,) = wired.requests
+    assert (request.method, request.url.path) == ("POST", "/api/v1/integrations/parqet/trigger")
+    assert request.headers["authorization"] == "Bearer " + WRITE_TOKEN and json.loads(request.content) == {}
+    # OpenPortfolio answers after at most 45 seconds; the default deadline would cut that off.
+    assert request.extensions["timeout"]["read"] == op.SYNC_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize("status, hint", [
+    ("UNCHANGED", None), ("PENDING_APPROVAL", "owner reviews"), ("BLOCKED", "blockers"), ("FAILED", "in a loop"),
+    ("SKIPPED", "in a loop"), ("ALREADY_RUNNING", "no second one"), ("RUNNING", "no second one"),
+])
+def test_sync_status_tells_the_next_step(wired, status, hint):
+    wired.responder = lambda r: httpx2.Response(202 if "RUNNING" in status else 200, json={"status": status})
+    out = run(op.sync)
+    assert out["ok"] and out["data"] == {"status": status}
+    assert (hint in out["next"]) if hint else "next" not in out
+
+
+@pytest.mark.parametrize("response, code, text", [
+    (httpx2.Response(403, json={"code": "PARQET_EXTERNAL_SYNC_DISABLED", "detail": "x"}), "UPSTREAM", "Only the owner"),
+    (httpx2.Response(403, json={"code": "INSUFFICIENT_SCOPE", "detail": "x"}), "UPSTREAM", "rotate"),
+    (httpx2.Response(504, text="<html>"), "UPSTREAM", "before calling again"),
+    (httpx2.Response(200, json=[]), "RESPONSE", "before calling again"),
+])
+def test_sync_refusal_and_unclear_answer(wired, response, code, text):
+    wired.responder = lambda r: response
+    error = run(op.sync)["error"]
+    assert error["code"] == code and text in error["detail"] and len(wired.requests) == 1
+    assert ("next" in error) is ("before calling" in text)
+
+
+def test_sync_needs_mcp_write_and_stays_closed_to_the_openclaw_read_token(monkeypatch):
+    assert listeners.required_scope("openportfolio_sync") == "mcp:write"
+    monkeypatch.setattr(op, "is_operator", lambda owner: True)
+    assert listeners.openclaw_may_use("openportfolio_imports") and not listeners.openclaw_may_use("openportfolio_sync")

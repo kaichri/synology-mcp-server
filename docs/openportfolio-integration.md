@@ -33,11 +33,11 @@ AI client ──OAuth (mcp:read / mcp:write)──▶ CK MCP ──HTTPS + opk_ 
 
 | Control | Behaviour |
 | --- | --- |
-| Listener | All 15 `openportfolio_*` tools are OAuth-only: hidden from LAN `tools/list` and refused server-side on LAN and for legacy static tokens. |
-| Scopes | 12 read tools need `mcp:read`; `openportfolio_operation_prepare`, `openportfolio_operation_cancel` and `openportfolio_import_preview` need `mcp:write`. |
+| Listener | All 16 `openportfolio_*` tools are OAuth-only: hidden from LAN `tools/list` and refused server-side on LAN and for legacy static tokens. |
+| Scopes | 12 read tools need `mcp:read`; `openportfolio_operation_prepare`, `openportfolio_operation_cancel`, `openportfolio_import_preview` and `openportfolio_sync` need `mcp:write`. |
 | Operator allowlist | `OPENPORTFOLIO_OPERATORS` lists the allowed `ck_owner` digests (SHA-256 hex of `json.dumps([sub, client_id])`, as for the Worker admin allowlists). Empty or unset keeps every tool disabled (`NOT_CONFIGURED`); other identities get `FORBIDDEN`. The M6.1a transport test proves this with two independently authorized OAuth clients. |
-| OpenPortfolio keys | Two separate API client keys: read key (`portfolio:read`) for read tools, write key (`operations:prepare`, `imports:preview`) for proposals, import previews and their status. Keys must differ. `nas-admin` manages both as independent clients (`ck-mcp-read`, `ck-mcp-write`). Without a write key, `openportfolio_operations` and the three write tools return `WRITE_NOT_CONFIGURED`. |
-| Writes | No tool books anything. `openportfolio_operation_prepare` stores an immutable proposal in OpenPortfolio; only the OpenPortfolio owner (browser session + CSRF) can approve it, bound to the payload digest, and OpenPortfolio executes it exactly once. CK MCP has no approve/execute tool. |
+| OpenPortfolio keys | Two separate API client keys: read key (`portfolio:read`) for read tools, write key (`operations:prepare`, `imports:preview`, `parqet:sync`) for proposals, import previews, their status and the sync trigger. Keys must differ. `nas-admin` manages both as independent clients (`ck-mcp-read`, `ck-mcp-write`). Without a write key, `openportfolio_operations` and the four write tools return `WRITE_NOT_CONFIGURED`. |
+| Writes | No tool books anything itself. `openportfolio_sync` starts OpenPortfolio's own Parqet sync, which applies changes only while the owner has activated that ([Sync trigger](#sync-trigger-openportfolio_sync)). `openportfolio_operation_prepare` stores an immutable proposal in OpenPortfolio; only the OpenPortfolio owner (browser session + CSRF) can approve it, bound to the payload digest, and OpenPortfolio executes it exactly once. CK MCP has no approve/execute tool. |
 | Transport | HTTPS only, certificate verification always on (default trust store or `OPENPORTFOLIO_CA_FILE`), `follow_redirects=False`, `trust_env=False`, no retries. Ordinary tools use one request per call. The cash-account aggregation is the sole bounded fan-out: one shared deadline `OPENPORTFOLIO_TIMEOUT_SECONDS` (1–60, default 15) and one aggregate 2 MiB raw-response budget across the account list and balance responses, in addition to per-request caps. Request cap 64 KiB (imports 10 MiB). |
 | Secrets | Token files must be regular, non-symlink files and contain one `opk_` token. On POSIX all group/other permission bits must be clear (`mode & 0o077 == 0`; `0600` is recommended); NTFS has no POSIX permission bits, so that check is skipped on Windows. Tokens are never logged or returned; a response echoing a token is refused (`REDACTED`). |
 | Configuration errors | HTTP is rejected. `OPENPORTFOLIO_URL` must be bare `https://<host>[:port]` without path, query, fragment, credentials or trailing `?`/`#`; malformed IPv6, ports and authority values fail closed. An unreadable or unparsable private CA bundle fails closed before any request. URL/CA/token values and parser messages are not echoed: the error is `{"code": "CONFIG"}`, `SECRET_MODE` or `SECRET_FORMAT`. |
@@ -49,7 +49,7 @@ AI client ──OAuth (mcp:read / mcp:write)──▶ CK MCP ──HTTPS + opk_ 
 | --- | --- | --- |
 | `OPENPORTFOLIO_URL` | yes (else disabled) | Bare `https://<host>[:port]`; no path, query, fragment or credentials |
 | `OPENPORTFOLIO_READ_TOKEN_FILE` | yes | Secret file with the `portfolio:read` key |
-| `OPENPORTFOLIO_WRITE_TOKEN_FILE` | no | Secret file with the `operations:prepare,imports:preview` key; needed for status too |
+| `OPENPORTFOLIO_WRITE_TOKEN_FILE` | no | Secret file with the `operations:prepare,imports:preview,parqet:sync` key; needed for status too |
 | `OPENPORTFOLIO_OPERATORS` | yes | Comma-separated `ck_owner` digests |
 | `OPENPORTFOLIO_TIMEOUT_SECONDS` | no | 1–60, default 15 |
 | `OPENPORTFOLIO_CA_FILE` | no | Private CA bundle; verification is never disabled |
@@ -58,14 +58,14 @@ On a NAS-managed deployment, create and rotate both keys through the
 [API client actions](nas-deployment-management.md#openportfolio-api-clients):
 `nas plan/apply api-client-create openportfolio --target ck-mcp-read|ck-mcp-write [--days 90]`, with
 `api-client-rotate` and `api-client-revoke` for the same targets. The client IDs must be exactly `ck-mcp-read`
-and `ck-mcp-write`; the write client holds only `operations:prepare` and `imports:preview`, the read client only
+and `ck-mcp-write`; the write client holds only `operations:prepare`, `imports:preview` and `parqet:sync`, the read client only
 `portfolio:read`. Each client has its own token file, key ID and approval, so one can be rotated or revoked
 without affecting the other.
 
 For isolated reference setups or manual OpenPortfolio provisioning, keys can also be created on the OpenPortfolio
 side with `openportfolio api-client-token` (see OpenPortfolio `docs/operations/nas-deployment.md`, section 11),
 for example `--id ck-mcp-read --scopes portfolio:read` and
-`--id ck-mcp-write --scopes operations:prepare,imports:preview`. Mount both token files read-only for the CK MCP
+`--id ck-mcp-write --scopes operations:prepare,imports:preview,parqet:sync`. Mount both token files read-only for the CK MCP
 user (`mcp`, UID/GID `10001:10001`), **owned by `10001:10001` with mode `0600`** (regular files, no symlinks,
 single hardlink, distinct inodes for read and write); never commit them and never include them in service backups.
 Use synthetic keys on the reference server and delete them with the temporary server directory.
@@ -117,6 +117,27 @@ Parqet read is packed by `scripts/parqet-sync/pack.py` (OpenPortfolio repository
 Parts may arrive in any order and may be repeated. The last missing part returns the preview (`READY`, `UNCHANGED`
 or `BLOCKED`); its request waits up to 60 s. `UNCHANGED` needs no approval. Nothing is booked before the owner approves
 in OpenPortfolio. CK MCP forwards the text unchanged and never reads from Parqet.
+
+### Sync trigger (`openportfolio_sync`)
+
+Needs OpenPortfolio v0.4.0. The tool has no arguments and sends one `POST /api/v1/integrations/parqet/trigger` with the
+write key. Reading Parqet, all checks, the lock against parallel runs and the decision whether changes are applied stay in
+OpenPortfolio. Two switches there belong to the owner: **external triggers** (otherwise `PARQET_EXTERNAL_SYNC_DISABLED`)
+and **apply changes automatically** (otherwise `PENDING_APPROVAL`).
+
+| Status | Meaning |
+| --- | --- |
+| `APPLIED`, `UNCHANGED` | Done; `changes` holds the counts, `quotes` the quote update, `valuationRevision` the new state |
+| `PENDING_APPROVAL` | Nothing applied; the owner confirms in OpenPortfolio, also for unusually many deletions |
+| `BLOCKED`, `FAILED`, `SKIPPED` | Nothing applied; `error` holds the reason |
+| `ALREADY_RUNNING`, `RUNNING` | A sync is in progress (OpenPortfolio answers after 45 seconds at the latest); no second one was started |
+
+A running or past sync is read with `openportfolio_imports` (`view=parqet_sync`, field `automation`); there is no separate
+status tool. A key without `parqet:sync` answers `INSUFFICIENT_SCOPE`: rotate `ck-mcp-write` after the helper update. The
+tool deadline is 60 seconds; an unclear answer is reported with `CHECK_STATUS` and never repeated by CK MCP.
+
+**OpenClaw:** the token of `/openclaw/mcp` carries `mcp:read` only and therefore cannot call this tool. OpenClaw needs a
+regular OAuth grant with `mcp:write` whose identity is listed in `OPENPORTFOLIO_OPERATORS`.
 
 ### Import source type (`openportfolio_import_preview`)
 
@@ -334,7 +355,7 @@ verifications.
 4. **Stufe C – Write-key activation (v0.7.1, only after separate operator approval):**
    - **Create the write key through the regular API-client management:** `nas plan api-client-create openportfolio
      --target ck-mcp-write --days 90`, approve the plan and apply it once. This creates the registry entry with
-     scopes `operations:prepare`, `imports:preview` and the token file `openportfolio_write_token` next to
+     scopes `operations:prepare`, `imports:preview`, `parqet:sync` and the token file `openportfolio_write_token` next to
      `openportfolio_read_token` (`10001:10001`, mode `0600`, distinct inode). The read key, its token file and its
      registry entry stay untouched. Use the exact client ID `ck-mcp-write`; an externally created key under another
      client ID cannot be rotated or revoked through `nas-admin`. Do not edit the registry or token files by hand.
@@ -425,12 +446,12 @@ blindly.
   hiding, absence of Parqet tools and the 15-tool scope map.
 - `tests/test_docker_packaging.py`: always-on check that every root `*.py` runtime module is copied by the
   `Dockerfile` and whitelisted in `.dockerignore`; opt-in production-image smoke test when `M6_DOCKER_IMAGE` names
-  a built image (imports `server`/`openportfolio_client` and dispatches all 15 tools inside the real image).
+  a built image (imports `server`/`openportfolio_client` and dispatches all 16 tools inside the real image).
   The smoke test failed against the pre-fix image (`ModuleNotFoundError: openportfolio_client`).
 - `tests/test_openportfolio_reference.py` (opt-in): real REST contract checks against an isolated OpenPortfolio
   reference server (since M6.3b a build with the compact import contract, no longer `8533c3c`), including a real Parqet import preview with unchanged ledger, costs
   global-vs-account equality, stress/trade accepted fields versus rejected old fields, all 13 operation kinds
-  known by the registry, an import approval bound to the owner review (M6.3b), exact registry parity with `internal/api/operations_http.go`, and all 15 tools reaching
+  known by the registry, an import approval bound to the owner review (M6.3b), exact registry parity with `internal/api/operations_http.go`, and all 16 tools reaching
   their REST contracts. It is skipped unless `M6_REFERENCE_URL` is set.
 
 ### Reference-server setup (local, isolated, not committed)
@@ -449,7 +470,7 @@ Do not modify the OpenPortfolio checkout. In a temporary directory outside both 
    proxy on a loopback TLS port in front of the HTTP server.
 3. Create the owner password hash with `openportfolio hash-password` and the synthetic API tokens with
    `openportfolio api-client-token --id ck-mcp-read --scopes portfolio:read --token-out ...` and
-   `--id ck-mcp-write --scopes operations:prepare,imports:preview --token-out ...`; combine both JSON outputs
+   `--id ck-mcp-write --scopes operations:prepare,imports:preview,parqet:sync --token-out ...`; combine both JSON outputs
    into a clients file outside the data/backup directories. Drive the CLI through Python `subprocess` bytes on
    Windows to avoid PowerShell BOM/encoding issues.
 4. Run `openportfolio.exe serve` with `OPENPORTFOLIO_ENV=production`, the owner hash, fresh temp

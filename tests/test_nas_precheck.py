@@ -353,22 +353,22 @@ def test_stop_is_only_trusted_with_the_completion_proof(value, accepted):
 
 
 def test_update_is_bound_to_the_installed_release():
-    """The next update replaces the files installed with v0.7.1, not an older baseline."""
+    """The next update replaces the files installed with v0.9.0, not an older baseline."""
     expected = {
         "control.py": "9936c632435067595b052782a1d5c65abf727ca42071eff4bc8b01f6b90290f5",
         "operations.py": "c91f0a44e81ab204fb8e69833725de6830de9987fd8a49c88a3c5f73f72c001c",
         "resources.py": "3b6dac70f0b225b47a8eeb134f66b74136d4bfb049c919ecd88531963004d876",
         "backup.py": "0ad4d1d6677cd3b546b8457b301ea5bb9c527888bf387da331415bca41a31b11",
         "release.py": "08053864061241086fbfb73d31df34d12728c7d1b29f090fc804f5ee3b4ff28a",
-        "ck-mcp.Dockerfile": "6520642b922d65a9d78f131e4cbdf576bddc9f8478a8dd7986a7c0a0906e1c74",
+        "ck-mcp.Dockerfile": "ca112d199cdff4a6821a2cf3f4d1468fb136b17d05c2e30a7cdd3f130195ca04",
         "worker-mcp.Dockerfile": "05ea2026e0b17603250af37b0634e5c3c86c345c822cefd9751db8e2573e3bf8",
         "openportfolio.Dockerfile": "430f80fcb4d9674b0e0edf84b7f3ed6657d197f1e6e9cdc39d48ef4cdad5e0ea",
     }
     assert {name: cli.INSTALLED_ARTIFACTS[name] for name in expected} == expected
 
 
-def test_update_manifest_matches_the_installed_v071_baseline(monkeypatch):
-    """A simulated live status with the installed v0.7.1 artifacts matches the pinned baseline."""
+def test_update_manifest_matches_the_installed_v090_baseline(monkeypatch):
+    """A simulated live status with the installed v0.9.0 artifacts matches the pinned baseline."""
     files = {name: name.encode() for name in cli.INSTALLED_ARTIFACTS}
     new = {name: ops.digest(value) for name, value in files.items()}
     monkeypatch.setattr(cli, "release_files", lambda settings: files)

@@ -89,6 +89,8 @@ def main():
             return httpx2.Response(200, json={"id": "op_1", "status": "CANCELLED"})
         if path == "/api/v1/imports" and request.method == "POST":
             return httpx2.Response(202, json={"id": "batch_1", "status": "PREVIEW"})
+        if path == "/api/v1/integrations/parqet/trigger":
+            return httpx2.Response(200, json={"status": "UNCHANGED"})
         if path == "/api/v1/operations":
             return httpx2.Response(200, json={"items": [], "total": 0, "hasMore": False})
         return httpx2.Response(200, json={"ok": True, "items": []})
@@ -112,6 +114,7 @@ def main():
         ("openportfolio_operation_cancel", ("op_1",), {}),
         ("openportfolio_import_preview", ("FLATEX_PDF", "acc1", "smoke.pdf",
                                           base64.b64encode(b"synthetic").decode(), None, None), {}),
+        ("openportfolio_sync", (), {}),
     ]
     failed = []
     for name, args, kwargs in calls:
@@ -139,11 +142,11 @@ sys.exit(main())
 
 @pytest.mark.skipif(not os.environ.get("M6_DOCKER_IMAGE"),
                     reason="set M6_DOCKER_IMAGE to a built production image to run the image smoke test")
-def test_production_image_imports_and_dispatches_all_15_tools():
+def test_production_image_imports_and_dispatches_all_16_tools():
     image = os.environ["M6_DOCKER_IMAGE"]
     result = subprocess.run(
         ["docker", "run", "--rm", "-i", image, "python", "-"],
         input=_IMAGE_SMOKE, text=True, capture_output=True, timeout=180,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "M6_DOCKER_SMOKE_OK 15" in result.stdout
+    assert "M6_DOCKER_SMOKE_OK 16" in result.stdout

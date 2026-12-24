@@ -5,6 +5,20 @@ Keep a Changelog and the project uses semantic versioning for public releases.
 
 ## [Unreleased]
 
+Prepared as v0.10.0, see the [release notes](docs/releases/v0.10.0.md).
+
+### Added
+
+- `openportfolio_sync`: starts OpenPortfolio's own Parqet sync (OpenPortfolio v0.4.0) and returns status, change counts, quote
+  update and valuation revision. It has no arguments, needs `mcp:write` and the new key scope `parqet:sync`, and starts no
+  second run. Whether external triggers are allowed and changes are applied is decided by the owner in OpenPortfolio.
+
+### Changed
+
+- `nas-admin` gives new and rotated `ck-mcp-write` keys the additional scope `parqet:sync`. Existing keys keep working for
+  everything else.
+- The baseline for the next helper update is the installed v0.9.0 state.
+
 ## [0.9.1] - 2026-12-24
 
 **v0.9.1 – Parqet Sign-in in Chromium Browsers**

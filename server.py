@@ -1945,7 +1945,8 @@ async def openportfolio_imports(view: str = "batches", batch_id: str | None = No
     100); batch (batch_id): version, totals and one page of rows (limit up to 200, offset, itemsPage.hasMore) with
     duplicate/conflict findings, optionally filtered by row status such as CONFLICT_REVIEW; migration_plan: Parqet cutover plan; sync_status: Coinbase
     sync status with latest run, recent runs, lastCursor, reconciliation, pending transfers and open
-    sync conflicts; parqet_sync: state and history of the Parqet sync, with batch_id = run id the full preview of
+    sync conflicts; parqet_sync: state and history of the Parqet sync, plus schedule, running state and
+    last result (automation); with batch_id = run id the full preview of
     one run (counts, changes, blockers, reconciliation)."""
     from openportfolio_client import dispatch, imports
     return await dispatch(imports, view, batch_id, status, limit, offset)
@@ -2012,6 +2013,18 @@ async def openportfolio_import_preview(source_type: str, target_account_id: str 
     from openportfolio_client import dispatch, import_preview
     return await dispatch(import_preview, source_type, target_account_id, filename, content_base64,
                           cash_account_id, cutover_date, content, content_sha256, part, parts)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+async def openportfolio_sync() -> dict:
+    """OAuth write. Starts OpenPortfolio's own synchronization with Parqet, including quotes, and returns a compact
+    result: status, counts of new, changed and deleted entries, quote update and valuationRevision. The owner must have
+    allowed external triggers in OpenPortfolio; changes are applied only if the owner also activated automatic
+    application. Status APPLIED or UNCHANGED: done. PENDING_APPROVAL: the owner must confirm in OpenPortfolio. BLOCKED,
+    FAILED or SKIPPED: nothing was applied, see error. ALREADY_RUNNING or RUNNING: a sync is in progress and no second
+    one was started; read its result later with openportfolio_imports view=parqet_sync (automation.lastResult)."""
+    from openportfolio_client import dispatch, sync
+    return await dispatch(sync)
 
 
 if __name__ == "__main__":

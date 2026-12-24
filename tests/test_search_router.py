@@ -71,7 +71,7 @@ def _clean_breakers():
 
 def test_web_search_multi_schema_snapshot_and_default_invisibility(apps):
     lan, public, _ = apps
-    # Default: SEARCH_MULTI_ENABLED is unset -> hidden everywhere (54/48/29)
+    # Default: SEARCH_MULTI_ENABLED is unset -> hidden everywhere (55/49/29)
     admin_token = tokens(public, scope="mcp:read mcp:admin:read mcp:admin:write offline_access")["access_token"]
     normal_token = tokens(public, scope="mcp:read mcp:write offline_access")["access_token"]
 
@@ -79,8 +79,8 @@ def test_web_search_multi_schema_snapshot_and_default_invisibility(apps):
     public_tools, _ = tools_list(public, admin_token)
     normal_tools, _ = tools_list(public, normal_token)
 
-    assert len(public_tools) == 54
-    assert len(normal_tools) == 48
+    assert len(public_tools) == 55
+    assert len(normal_tools) == 49
     assert len(lan_tools) == 29
     assert "web_search_multi" not in {t["name"] for t in public_tools}
     assert "web_search_multi" not in {t["name"] for t in lan_tools}
@@ -104,7 +104,7 @@ def test_web_search_multi_visible_only_on_oauth_when_enabled(apps, monkeypatch):
     assert "web_search_multi" not in {t["name"] for t in lan_tools}
     assert len(lan_tools) == 29
     assert "web_search_multi" in {t["name"] for t in normal_tools}
-    assert len(normal_tools) == 49
+    assert len(normal_tools) == 50
 
 
 def test_direct_call_blocked_on_lan_openclaw_legacy_and_disabled_oauth(apps, monkeypatch):

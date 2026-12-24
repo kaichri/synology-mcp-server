@@ -10,9 +10,10 @@ Security model:
   an allowlisted operator identity (``OPENPORTFOLIO_OPERATORS``, sha256 ``ck_owner`` digests).
   An empty allowlist keeps the tools disabled (fail-closed).
 - Two separate OpenPortfolio API client keys: a read key (``portfolio:read``) for read tools and an
-  optional write key (``operations:prepare`` / ``imports:preview``) for proposals. Neither key can
+  optional write key (``operations:prepare`` / ``imports:preview`` / ``parqet:sync``). Neither key can
   write to the ledger: every financial or master-data write is only *proposed* here and executes
-  after the owner approves the exact payload in the OpenPortfolio UI.
+  after the owner approves the exact payload in the OpenPortfolio UI. ``sync`` only starts
+  OpenPortfolio's own Parqet sync; whether that run may apply changes is a setting of the owner there.
 - One tool call is one upstream request, except for the explicitly bounded cash-account
   aggregation: no retries, no redirects, shared deadlines and response budgets, tokens never
   logged or echoed.
@@ -592,7 +593,43 @@ async def import_preview(source_type, target_account_id, filename, content_base6
                                    "resolutions?}; the owner must approve it in OpenPortfolio."}
 
 
+_SYNC_NEXT = {
+    "PENDING_APPROVAL": "Nothing was applied. The owner reviews and confirms the changes in OpenPortfolio (Integrationen).",
+    "BLOCKED": "Nothing was applied: the data did not pass OpenPortfolio's checks. Read the blockers with "
+               "openportfolio_imports view=parqet_sync, batch_id=<runId>.",
+    "FAILED": "Report error.code and error.message. Do not repeat the call in a loop.",
+    "SKIPPED": "An open preview of the owner comes first. Do not repeat the call in a loop.",
+}
+_SYNC_RUNNING = ("A sync is running; no second one was started. Read automation.lastResult with openportfolio_imports "
+                 "view=parqet_sync instead of calling openportfolio_sync again.")
+_SYNC_REFUSED = {
+    "PARQET_EXTERNAL_SYNC_DISABLED": "External sync triggers are switched off. Only the owner can switch them on in "
+                                     "OpenPortfolio (Integrationen).",
+    "INSUFFICIENT_SCOPE": "The OpenPortfolio write key has no parqet:sync scope. The operator must rotate the "
+                          "ck-mcp-write key.",
+}
+
+
+async def sync():
+    try:
+        result = await _request("POST", "/api/v1/integrations/parqet/trigger", write=True, json_body={},
+                                minimum_timeout=SYNC_TIMEOUT_SECONDS)
+    except Fault as fault:
+        hint = _SYNC_REFUSED.get(fault.details.get("upstream_code"))
+        if hint:
+            fault.details["detail"] = hint
+        raise
+    check(isinstance(result, dict) and isinstance(result.get("status"), str), "RESPONSE", dispatch="possibly_sent")
+    status = result["status"]
+    hint = _SYNC_RUNNING if status in ("RUNNING", "ALREADY_RUNNING") else _SYNC_NEXT.get(status)
+    return {"data": result, **({"next": hint} if hint else {})}
+
+
 _UNCLEAR_HINTS = {
+    "sync": (
+        "No usable answer from OpenPortfolio. The sync may be running or finished: read automation.running and "
+        "automation.lastResult with openportfolio_imports view=parqet_sync before calling again."
+    ),
     "operation_prepare": (
         "No usable answer from OpenPortfolio. A proposal may exist: list openportfolio_operations and match "
         "the same requestId before resending (there is no request_id filter); repeating the same requestId "
@@ -619,7 +656,7 @@ async def dispatch(operation, *args):
             error["detail"] = ("OpenPortfolio is not configured for this CK MCP instance (OPENPORTFOLIO_URL, "
                                "OPENPORTFOLIO_READ_TOKEN_FILE, OPENPORTFOLIO_OPERATORS).")
         elif fault.code == "WRITE_NOT_CONFIGURED":
-            error["detail"] = "Proposals need OPENPORTFOLIO_WRITE_TOKEN_FILE with a separate write-scoped key."
+            error["detail"] = "Proposals and syncs need OPENPORTFOLIO_WRITE_TOKEN_FILE with a separate write-scoped key."
         elif fault.code == "FORBIDDEN":
             error["detail"] = "This OAuth identity is not an allowlisted OpenPortfolio operator."
         elif fault.details.get("dispatch") == "possibly_sent":
