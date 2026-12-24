@@ -84,7 +84,7 @@ Status: released and deployed on 2026-12-24. See the [v0.8.0 release notes](docs
 
 ## v0.9.0 — Parqet Proxy and OpenClaw Read Access
 
-Status: prepared, not released. See the [v0.9.0 release notes](docs/releases/v0.9.0.md).
+Status: released on 2026-12-24. See the [v0.9.0 release notes](docs/releases/v0.9.0.md).
 
 - [x] Transparent proxy for the official Parqet MCP server with its own private integration; access by CK MCP scopes only.
 - [x] Compared with the official server: identical tool list, all read tools and errors; write tools in a test portfolio.

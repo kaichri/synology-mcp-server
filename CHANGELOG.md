@@ -5,7 +5,7 @@ Keep a Changelog and the project uses semantic versioning for public releases.
 
 ## [Unreleased]
 
-## [0.9.0] - Unreleased
+## [0.9.0] - 2026-12-24
 
 **v0.9.0 – Parqet Proxy and OpenClaw Read Access**
 
