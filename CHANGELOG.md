@@ -5,7 +5,7 @@ Keep a Changelog and the project uses semantic versioning for public releases.
 
 ## [Unreleased]
 
-## [0.9.1] - Unreleased
+## [0.9.1] - 2026-12-24
 
 **v0.9.1 – Parqet Sign-in in Chromium Browsers**
 
