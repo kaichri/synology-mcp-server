@@ -594,7 +594,7 @@ async def import_preview(source_type, target_account_id, filename, content_base6
 
 
 _SYNC_NEXT = {
-    "PENDING_APPROVAL": "Nothing was applied. The owner reviews and confirms the changes in OpenPortfolio (Integrationen).",
+    "PENDING_APPROVAL": "Nothing was applied. The owner reviews and confirms the changes in OpenPortfolio (Einstellungen).",
     "BLOCKED": "Nothing was applied: the data did not pass OpenPortfolio's checks. Read the blockers with "
                "openportfolio_imports view=parqet_sync, batch_id=<runId>.",
     "FAILED": "Report error.code and error.message. Do not repeat the call in a loop.",
@@ -604,7 +604,7 @@ _SYNC_RUNNING = ("A sync is running; no second one was started. Read automation.
                  "view=parqet_sync instead of calling openportfolio_sync again.")
 _SYNC_REFUSED = {
     "PARQET_EXTERNAL_SYNC_DISABLED": "External sync triggers are switched off. Only the owner can switch them on in "
-                                     "OpenPortfolio (Integrationen).",
+                                     "OpenPortfolio (Einstellungen).",
     "INSUFFICIENT_SCOPE": "The OpenPortfolio write key has no parqet:sync scope. The operator must rotate the "
                           "ck-mcp-write key.",
 }
