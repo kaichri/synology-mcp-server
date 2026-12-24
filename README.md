@@ -254,8 +254,8 @@ CK MCP can read a private [OpenPortfolio](https://github.com/kaichri/open-portfo
 existing REST API and propose bookings that the OpenPortfolio owner approves in the OpenPortfolio UI. The 15
 `openportfolio_*` tools are OAuth-only, hidden and refused on the LAN listener, and additionally limited to an
 operator allowlist. OpenPortfolio has no MCP endpoint; CK MCP never accesses its database. An unset
-`OPENPORTFOLIO_URL` disables the tools without affecting anything else. The separate Parqet connector is not
-part of CK MCP and is unaffected. Setup, network path (HTTPS via the reverse proxy, NAT loopback), keys and
+`OPENPORTFOLIO_URL` disables the tools without affecting anything else. The connection of OpenPortfolio to Parqet
+is independent of the [Parqet proxy](#parqet-proxy-optional) of CK MCP. Setup, network path (HTTPS via the reverse proxy, NAT loopback), keys and
 tool reference: [docs/openportfolio-integration.md](docs/openportfolio-integration.md). M6.4e closed the
 remaining M6.4c findings (SC-07, SC-01, SC-02). The v0.7.0 release added the simplified NAS-Admin deployment
 path, API-client lifecycle and registry-directory migration. The v0.7.1 follow-up adds the independent
@@ -265,6 +265,12 @@ the owner approves or rejects in the OpenPortfolio UI; CK MCP cannot book direct
 adds the Parqet sync of OpenPortfolio v0.2.0 to the existing tools; see the
 [v0.8.0 release notes](docs/releases/v0.8.0.md). Evidence and deployment
 details outside the integration document are kept in the operator's private archive.
+
+## Parqet proxy (optional)
+
+CK MCP can mirror all tools of the official Parqet MCP server unchanged, so that clients need no separate Parqet
+connection. The owner connects a private Parqet integration at `/oauth/parqet`. Read-only tools need `mcp:read`, all
+others `mcp:write`; the tool counts in this document do not include them. See [docs/parqet-proxy.md](docs/parqet-proxy.md).
 
 ## Synology Reverse Proxy
 

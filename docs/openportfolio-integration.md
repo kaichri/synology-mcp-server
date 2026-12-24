@@ -15,13 +15,13 @@ checks were performed on DSM and which were qualified only locally. Each deploym
 operator approval.
 
 CK MCP connects AI clients to a private [OpenPortfolio](https://github.com/kaichri/open-portfolio) instance,
-similar to how the separate Parqet connector works for Parqet. CK MCP is a technical **API client of the
+independently of the [Parqet proxy](parqet-proxy.md). CK MCP is a technical **API client of the
 existing OpenPortfolio REST API** (`/api/v1`):
 
 - OpenPortfolio has **no MCP endpoint** and runs unchanged as its single container.
 - CK MCP never accesses the OpenPortfolio database, receipts, backups or secrets.
 - All financial calculations stay in OpenPortfolio; CK MCP passes the REST results through.
-- The Parqet connector is not part of CK MCP and is not changed by this integration.
+- The connection of OpenPortfolio to Parqet is its own and not shared with the Parqet proxy of CK MCP.
 
 ```
 AI client ──OAuth (mcp:read / mcp:write)──▶ CK MCP ──HTTPS + opk_ key──▶ Synology reverse proxy ──▶ OpenPortfolio /api/v1

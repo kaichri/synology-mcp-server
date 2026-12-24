@@ -5,6 +5,16 @@ Keep a Changelog and the project uses semantic versioning for public releases.
 
 ## [Unreleased]
 
+### Added
+
+- Parqet proxy: mirrors all tools of the official Parqet MCP server for OAuth clients, unchanged and without a tool list.
+  Read-only tools need `mcp:read`, all others `mcp:write`. The owner connects a private Parqet integration at
+  `/oauth/parqet`; without a connection nothing changes. See [docs/parqet-proxy.md](docs/parqet-proxy.md).
+
+### Changed
+
+- The Dockerfile copies two new modules, so the NAS helpers need one `nas update` before this version can be deployed.
+
 ## [0.8.0] - 2026-12-24
 
 **v0.8.0 – OpenPortfolio Parqet Sync**

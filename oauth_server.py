@@ -426,7 +426,8 @@ class OAuthService(AuthorizationServer):
         labels = {"mcp:read": "MCP-Tools zum Lesen und Abrufen verwenden",
                   "mcp:write": ("Schreibende Werkzeuge verwenden: Worker-Aufträge (können Cloud-Kosten verursachen), "
                                 "OpenClaw (Cron-Jobs erstellen, ändern, ausführen und löschen, dazu Modelle, "
-                                "Ressourcen und Forum-Themen) und OpenRouter-Einstellungen"),
+                                "Ressourcen und Forum-Themen), OpenRouter-Einstellungen und, falls verbunden, alle "
+                                "schreibenden Parqet-Werkzeuge (auch endgültiges Löschen von Aktivitäten)"),
                   "mcp:admin:read": "Worker-Administration lesen (Anbieter, Konfiguration, Nutzung, Verlauf)",
                   "mcp:admin:write": "Worker-Administration ändern (Konfiguration und Anbieter; nur nach ausdrücklicher Betreiberfreigabe)",
                   "offline_access": "Verbindung ohne erneute Anmeldung automatisch erneuern"}
@@ -462,6 +463,13 @@ Verbindung ohne erneute Anmeldung automatisch erneuern</label>
         return await run_in_threadpool(self.authorize_post_sync, dict(form),
                                       request.cookies.get(COOKIE, ""), request.headers.get("origin"))
 
+    def owner_login(self, form):
+        try:
+            valid = PasswordHasher().verify(self.config.password_hash, form.get("password", ""))
+        except (VerificationError, InvalidHashError):
+            valid = False
+        return valid and secrets.compare_digest(form.get("username", "").encode(), self.config.username.encode())
+
     def authorize_post_sync(self, form, cookie, origin):
         if origin != self.config.public_base_url:
             return self.error("invalid_request", 403, "consent_origin_mismatch")
@@ -488,11 +496,7 @@ Verbindung ohne erneute Anmeldung automatisch erneuern</label>
         if form.get("decision") == "deny":
             user = None
         else:
-            try:
-                valid = PasswordHasher().verify(self.config.password_hash, form.get("password", ""))
-            except (VerificationError, InvalidHashError):
-                valid = False
-            if not valid or not secrets.compare_digest(form.get("username", "").encode(), self.config.username.encode()):
+            if not self.owner_login(form):
                 return self.error("access_denied", 403)
             user = self.config.username
         req = self.oauth_request("GET", "/oauth/authorize", pending_params)

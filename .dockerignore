@@ -20,3 +20,5 @@
 !worker_client.py
 !worker_admin.py
 !openportfolio_client.py
+!parqet_proxy.py
+!parqet_signin.py

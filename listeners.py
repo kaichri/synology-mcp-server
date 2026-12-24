@@ -15,6 +15,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
 from mcp.types import CallToolResult, TextContent
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -28,6 +29,8 @@ from oauth_server import (
     SCOPE_WRITE,
     OAuthService,
 )
+from parqet_proxy import ParqetProxy, is_read_only
+import parqet_signin
 
 
 # ------------------------------------------------------------
@@ -302,6 +305,8 @@ class ToolSecurityMetadata:
                 description = scope + " scope is required"
                 challenge = auth_challenge(oauth.config, "insufficient_scope", description, scope=scope)
                 return tool_error(description, challenge)
+            if identity and await oauth.parqet.handles(tool_name):
+                return await self.parqet_call(ctx, oauth, tool_name, scopes)
         from openclaw_models import actor
         marker = actor.set(identity)
         try:
@@ -312,6 +317,15 @@ class ToolSecurityMetadata:
             external = oauth is not None
             scopes = (ctx.request.scope.get("mcp_oauth_scopes") or set()) if ctx.request is not None else set()
             tools = []
+            mirrored = []
+            if external and identity:
+                # Parqet tools as Parqet describes them; only the security schemes are those of CK MCP.
+                for tool in await oauth.parqet.listed():
+                    scope = SCOPE_READ if is_read_only(tool) else SCOPE_WRITE
+                    if scope in scopes:
+                        schemes = [{"type": "oauth2", "scopes": [scope]}]
+                        mirrored.append({**tool, "securitySchemes": schemes,
+                                         "_meta": {**(tool.get("_meta") or {}), "securitySchemes": schemes}})
             for tool in result["tools"]:
                 if search_client and tool.get("name") not in OPENCLAW_SEARCH_TOOLS:
                     continue
@@ -341,7 +355,19 @@ class ToolSecurityMetadata:
                     "securitySchemes": schemes,
                     "_meta": {**tool.get("_meta", {}), "securitySchemes": schemes},
                 })
-            return {**result, "tools": tools}
+            return {**result, "tools": tools + mirrored}
+        return result
+
+    @staticmethod
+    async def parqet_call(ctx, oauth, name, scopes):
+        params = ctx.params if isinstance(ctx.params, dict) else vars(ctx.params)
+        result = await oauth.parqet.call(name, params.get("arguments"), SCOPE_WRITE in scopes)
+        if result is None:
+            description = SCOPE_WRITE + " scope is required"
+            return tool_error(description, auth_challenge(oauth.config, "insufficient_scope", description,
+                                                          scope=SCOPE_WRITE))
+        if ctx.protocol_version in MODERN_PROTOCOL_VERSIONS:
+            return {"resultType": "complete", **result}
         return result
 
 
@@ -609,6 +635,8 @@ def create_apps(mcp, config):
     # Only LAN app: the reverse proxy on 8001 does not expose this endpoint.
     lan.router.routes.append(Route("/healthz", health))
     external.router.routes.extend(oauth.routes())
+    oauth.parqet = ParqetProxy(oauth.store, mcp.list_tools)
+    external.router.routes.extend(parqet_signin.Pages(oauth, oauth.parqet).routes())
     external.add_middleware(ExternalAuthorization, oauth=oauth)
     return lan, external, oauth
 

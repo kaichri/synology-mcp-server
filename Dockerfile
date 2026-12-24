@@ -32,6 +32,7 @@ COPY openclaw_client.py openclaw_models.py openrouter.py ./
 COPY openclaw_resources.py ./
 COPY worker_client.py worker_admin.py ./
 COPY openportfolio_client.py ./
+COPY parqet_proxy.py parqet_signin.py ./
 
 RUN groupadd --gid 10001 mcp && useradd --uid 10001 --gid mcp --no-create-home mcp && \
     mkdir -p /data && chown mcp:mcp /data
