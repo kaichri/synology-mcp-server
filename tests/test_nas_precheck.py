@@ -353,11 +353,11 @@ def test_stop_is_only_trusted_with_the_completion_proof(value, accepted):
 
 
 def test_update_is_bound_to_the_installed_release():
-    """The next update replaces the files installed with v0.9.0, not an older baseline."""
+    """The next update replaces the files installed with v0.10.0, not an older baseline."""
     expected = {
         "control.py": "9936c632435067595b052782a1d5c65abf727ca42071eff4bc8b01f6b90290f5",
         "operations.py": "c91f0a44e81ab204fb8e69833725de6830de9987fd8a49c88a3c5f73f72c001c",
-        "resources.py": "3b6dac70f0b225b47a8eeb134f66b74136d4bfb049c919ecd88531963004d876",
+        "resources.py": "1383c7598124558ba9b06e09175559af5321a6c70cfc155b3f3163e101a3e2a1",
         "backup.py": "0ad4d1d6677cd3b546b8457b301ea5bb9c527888bf387da331415bca41a31b11",
         "release.py": "08053864061241086fbfb73d31df34d12728c7d1b29f090fc804f5ee3b4ff28a",
         "ck-mcp.Dockerfile": "ca112d199cdff4a6821a2cf3f4d1468fb136b17d05c2e30a7cdd3f130195ca04",
