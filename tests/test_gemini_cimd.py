@@ -1100,6 +1100,12 @@ def test_disabling_gemini_allow_write_immediately_blocks_existing_write_tokens(t
     oauth_w.store.close()
 
     # Switch MCP_OAUTH_GEMINI_ALLOW_WRITE back to False
+    # Also issue an in-flight write authorization code while write is still enabled (B-L-01)
+    _, ext_code, oauth_code = create_apps(mcp, cfg_write)
+    with TestClient(ext_code, base_url=BASE) as public_code:
+        in_flight_write_code = authorize_code(public_code, scope="mcp:read mcp:write offline_access")
+    oauth_code.store.close()
+
     cfg_ro = OAuthConfig(
         BASE, "owner", password_hash, database=db_path,
         gemini_client_id=GEMINI_CLIENT_ID, gemini_redirect_uri=GEMINI_REDIRECT,
@@ -1108,6 +1114,15 @@ def test_disabling_gemini_allow_write_immediately_blocks_existing_write_tokens(t
     _, ext_ro, oauth_ro = create_apps(mcp, cfg_ro)
     try:
         with TestClient(ext_ro, base_url=BASE) as public_ro:
+            # In-flight Gemini WRITE authorization code is rejected at token exchange (B-L-01)
+            code_denied = public_ro.post("/oauth/token", data={
+                "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+                "code": in_flight_write_code, "redirect_uri": GEMINI_REDIRECT,
+                "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+            })
+            assert code_denied.status_code == 400
+            assert code_denied.json()["error"] == "invalid_grant"
+
             # Existing Gemini WRITE access & refresh tokens are immediately rejected
             assert public_ro.get("/mcp", headers={"Authorization": "Bearer " + gw_tok["access_token"]}).status_code == 401
             assert public_ro.post("/oauth/token", data={

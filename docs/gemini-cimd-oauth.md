@@ -30,7 +30,8 @@ On a Synology NAS managed by `nas-admin` ([NAS runbook](nas-deployment-managemen
 
 - **Enable read-only (default):** Pass both CIMD variables with matching `<PROVIDER_ID>` (and optionally `"MCP_OAUTH_GEMINI_ALLOW_WRITE": "false"`).
 - **Enable write opt-in:** Requires active, valid Gemini CIMD configuration (either in the same overlay or already present on `ck-mcp`) plus `"MCP_OAUTH_GEMINI_ALLOW_WRITE": "true"`.
-- **Reset to read-only:** Pass `"MCP_OAUTH_GEMINI_ALLOW_WRITE": "false"`. Existing Gemini write access and refresh tokens are immediately rejected while read-only Gemini, ChatGPT, and Claude tokens remain valid.
+- **Provider ID rotation / change (B-L-02):** Whenever changing `MCP_OAUTH_GEMINI_CLIENT_ID` and `MCP_OAUTH_GEMINI_REDIRECT_URI` to a new provider ID, always specify `"MCP_OAUTH_GEMINI_ALLOW_WRITE"` explicitly (`"false"` or `"true"`) in the same overlay rather than relying on an inherited value.
+- **Reset to read-only:** Pass `"MCP_OAUTH_GEMINI_ALLOW_WRITE": "false"`. Existing Gemini write access tokens, write refresh tokens, and in-flight write authorization codes are immediately suspended while read-only Gemini, ChatGPT, and Claude tokens remain valid.
 - **Disable Gemini:** Pass both CIMD variables as `""` (automatically clears `MCP_OAUTH_GEMINI_ALLOW_WRITE` as well).
 
 ## Permission Model: Read-Only Default vs. Optional Write Parity
@@ -69,21 +70,23 @@ On a Synology NAS managed by `nas-admin` ([NAS runbook](nas-deployment-managemen
 The SQLite schema of `/data/oauth.sqlite3` is **unchanged**, preserving compatibility with `nas-admin`'s `schema` rollback strategy. No new generic administration infrastructure is added and no global `revoke-all` is required.
 
 > [!IMPORTANT]
-> **Deactivation is not permanent revocation.** Clearing `MCP_OAUTH_GEMINI_CLIENT_ID` and `MCP_OAUTH_GEMINI_REDIRECT_URI` immediately blocks Gemini access and refresh tokens on images that include `OAuthService.verify_access()` client-allowlist enforcement, but leaves `revoked=0` in `/data/oauth.sqlite3`.
+> **Temporary flag suspension vs. permanent revocation (B-I-01):**
+> - Setting `MCP_OAUTH_GEMINI_ALLOW_WRITE=false` or clearing `MCP_OAUTH_GEMINI_CLIENT_ID`/`MCP_OAUTH_GEMINI_REDIRECT_URI` is a **temporary suspension** enforced in runtime code (`verify_access`, `authenticate_refresh_token`, `query_authorization_code`). It immediately blocks affected tokens/codes on v0.11.0+, but leaves `revoked=0` in `/data/oauth.sqlite3`.
+> - Running `oauth_admin.py revoke-client` is a **permanent revocation** persisted in SQLite (`tokens.revoked=1`, `codes.used=1`, pending flows deleted, metadata cache cleared). Neither re-enabling the flag nor rolling back to an older container image can re-activate permanently revoked grants.
 
 ### Authorized Operational Procedure (Existing NAS Management Boundary)
 
-1. **Immediate Deactivation (ChatGPT & Claude unaffected):**
-   - Apply a `ck-mcp` overlay via `nas plan configure ck-mcp` → `nas apply configure ck-mcp --approved <Plan-Hash>` with both `MCP_OAUTH_GEMINI_CLIENT_ID: ""` and `MCP_OAUTH_GEMINI_REDIRECT_URI: ""`.
-   - `OAuthService.verify_access()` rejects Gemini access tokens immediately and `/oauth/token` rejects Gemini refresh tokens immediately; ChatGPT and Claude tokens remain valid.
-2. **Permanent Client-Specific Revocation (required before predecessor rollback or permanent offboarding):**
+1. **Immediate Temporary Suspension (ChatGPT & Claude unaffected):**
+   - Apply a `ck-mcp` overlay via `nas plan configure ck-mcp` → `nas apply configure ck-mcp --approved <Plan-Hash>` with `"MCP_OAUTH_GEMINI_ALLOW_WRITE": "false"` (to suspend write grants only) or both `MCP_OAUTH_GEMINI_CLIENT_ID: ""` and `MCP_OAUTH_GEMINI_REDIRECT_URI: ""` (to suspend Gemini completely).
+   - `verify_access()`, `authenticate_refresh_token()`, and `query_authorization_code()` immediately reject the suspended Gemini tokens/codes; ChatGPT and Claude tokens remain valid.
+2. **Permanent Client-Specific Revocation (required before rollback to any predecessor version or permanent offboarding):**
    - Execute `oauth_admin.py revoke-client` inside the running `ck-mcp` container (or offline against `/data/oauth.sqlite3`) via authorized NAS admin access:
      ```bash
      docker exec synology-mcp python oauth_admin.py revoke-client --client-id "https://accountlinking.google.com/clientidmetadata/user_bound_provider/user_bound_custom-mcp-<PROVIDER_ID>"
      ```
    - Permanently sets `tokens.revoked=1` and `codes.used=1` for that exact `client_id`, deletes pending consent entries for that client, and removes its cached metadata. ChatGPT, Claude, and legacy bearer tokens are untouched. Re-enabling Gemini later never re-activates revoked tokens.
-3. **Rollback to a Predecessor Container (`nas plan rollback ck-mcp`):**
-   - **Always run step 2 (`revoke-client`) before rolling back** to a predecessor image that predates the `verify_access()` client-allowlist check. Once persisted in SQLite (`revoked=1`), the predecessor container also rejects all Gemini access and refresh tokens immediately while ChatGPT and Claude continue working.
+3. **Rollback to Any Predecessor Container (`nas plan rollback ck-mcp`) (B-M-01):**
+   - **Always run step 2 (`revoke-client`) before rolling back** to **any** predecessor version that does not fully enforce the current Gemini write policy (including images predating `verify_access()` client-allowlist checks or predating `MCP_OAUTH_GEMINI_ALLOW_WRITE=false` enforcement on access tokens, refresh tokens, and in-flight authorization codes). Once persisted in SQLite (`revoked=1`), every predecessor version also rejects all Gemini grants immediately while ChatGPT and Claude continue working.
 4. **Restoring an Older `/data` Backup:**
    - A `/data` backup taken while Gemini grants were active (`revoked=0`) does not contain later revocations. Before exposing the external listener after restoring such a backup, keep Gemini deactivated and run `oauth_admin.py revoke-client --client-id "<GEMINI_CLIENT_ID>"` against the restored database so revoked Gemini grants cannot be silently re-activated.
 

@@ -228,6 +228,9 @@ class CodeGrant(AuthorizationCodeGrant):
         if row["used"]:
             self.server.store.execute("UPDATE tokens SET revoked=1 WHERE family=?", (row["hash"],))
             return None
+        if (self.server.is_read_only_client(row["client"])
+                and not set(row["scope"].split()) <= READ_ONLY_CLIENT_SCOPES):
+            return None
         self.server.validate_resource(self.request.payload.data)
         return Credential(**dict(row))
 
