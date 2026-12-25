@@ -264,6 +264,7 @@ class OAuthConfig:
     openclaw_search_token: str = field(default="", repr=False)
     gemini_client_id: str = ""
     gemini_redirect_uri: str = ""
+    gemini_allow_write: bool = False
 
     def __post_init__(self):
         try:
@@ -306,6 +307,12 @@ class OAuthConfig:
                     "OPENCLAW_SEARCH_CLIENT_TOKEN must differ from MCP_AUTH_TOKEN"
                 )
         validate_gemini_cimd(self.gemini_client_id, self.gemini_redirect_uri)
+        if not isinstance(self.gemini_allow_write, bool):
+            raise ValueError("MCP_OAUTH_GEMINI_ALLOW_WRITE must be true or false")
+        if self.gemini_allow_write and not self.gemini_enabled:
+            raise ValueError(
+                "MCP_OAUTH_GEMINI_ALLOW_WRITE requires MCP_OAUTH_GEMINI_CLIENT_ID and MCP_OAUTH_GEMINI_REDIRECT_URI"
+            )
 
     @property
     def gemini_enabled(self) -> bool:
@@ -333,4 +340,5 @@ class OAuthConfig:
             openclaw_search_token=search_token,
             gemini_client_id=os.environ.get("MCP_OAUTH_GEMINI_CLIENT_ID", "").strip(),
             gemini_redirect_uri=os.environ.get("MCP_OAUTH_GEMINI_REDIRECT_URI", "").strip(),
+            gemini_allow_write=boolean_env("MCP_OAUTH_GEMINI_ALLOW_WRITE", False),
         )

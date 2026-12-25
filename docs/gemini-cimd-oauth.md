@@ -13,25 +13,36 @@ Configure both variables in the ignored local environment (never commit real pro
 ```dotenv
 MCP_OAUTH_GEMINI_CLIENT_ID=https://accountlinking.google.com/clientidmetadata/user_bound_provider/user_bound_custom-mcp-<PROVIDER_ID>
 MCP_OAUTH_GEMINI_REDIRECT_URI=https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<PROVIDER_ID>
+MCP_OAUTH_GEMINI_ALLOW_WRITE=false
 ```
 
 ### Fail-Closed Startup Validation
 
-- Either **both** variables are empty/unset (disabled), or **both** must be set and valid.
+- Either **both** `MCP_OAUTH_GEMINI_CLIENT_ID` and `MCP_OAUTH_GEMINI_REDIRECT_URI` are empty/unset (disabled), or **both** must be set and valid.
 - `MCP_OAUTH_GEMINI_CLIENT_ID` must match `https://accountlinking.google.com/clientidmetadata/user_bound_provider/user_bound_custom-mcp-[A-Za-z0-9_-]{8,128}`.
 - `MCP_OAUTH_GEMINI_REDIRECT_URI` must match `https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-[A-Za-z0-9_-]{8,128}`.
 - Both must share the **exact same `<PROVIDER_ID>` suffix**. Wildcards, query strings, fragments, non-canonical URLs, and non-matching IDs fail closed at startup.
+- `MCP_OAUTH_GEMINI_ALLOW_WRITE` defaults to `false` and accepts only `"true"` or `"false"`. Setting it to `"true"` without an active, valid Gemini CIMD configuration fails closed at startup.
 
 ### Managed NAS Overlay (`nas-admin`)
 
-On a Synology NAS managed by `nas-admin` ([NAS runbook](nas-deployment-management.md)), `ck-mcp` overlays accept `MCP_OAUTH_GEMINI_CLIENT_ID` and `MCP_OAUTH_GEMINI_REDIRECT_URI` **strictly as an atomic pair** (no new secret mounts, no generic env var allowlist):
+On a Synology NAS managed by `nas-admin` ([NAS runbook](nas-deployment-management.md)), `ck-mcp` overlays accept `MCP_OAUTH_GEMINI_CLIENT_ID` and `MCP_OAUTH_GEMINI_REDIRECT_URI` **strictly as an atomic pair**, plus the optional boolean `MCP_OAUTH_GEMINI_ALLOW_WRITE` (`"true"` or `"false"`, no new secret mounts, no generic env var allowlist):
 
-- **Enable:** Pass both variables with matching `<PROVIDER_ID>`.
-- **Disable:** Pass both variables as `""` (removes both from the container environment cleanly).
+- **Enable read-only (default):** Pass both CIMD variables with matching `<PROVIDER_ID>` (and optionally `"MCP_OAUTH_GEMINI_ALLOW_WRITE": "false"`).
+- **Enable write opt-in:** Requires active, valid Gemini CIMD configuration (either in the same overlay or already present on `ck-mcp`) plus `"MCP_OAUTH_GEMINI_ALLOW_WRITE": "true"`.
+- **Reset to read-only:** Pass `"MCP_OAUTH_GEMINI_ALLOW_WRITE": "false"`. Existing Gemini write access and refresh tokens are immediately rejected while read-only Gemini, ChatGPT, and Claude tokens remain valid.
+- **Disable Gemini:** Pass both CIMD variables as `""` (automatically clears `MCP_OAUTH_GEMINI_ALLOW_WRITE` as well).
 
-## Read-Only Permission Matrix for Gemini
+## Permission Model: Read-Only Default vs. Optional Write Parity
 
-Gemini is enforced as strictly read-only at three independent layers: `/oauth/authorize` (`invalid_scope` for any write/admin scope), `tools/list` (hiding all non-allowed tools), and `tools/call` (server-side `insufficient_scope` and fail-closed `read_only_client_may_use` gate).
+- **Default (`MCP_OAUTH_GEMINI_ALLOW_WRITE=false`):** Strictly read-only at three independent layers: `/oauth/authorize` (`invalid_scope` for any write/admin scope), `tools/list` (hiding all non-allowed tools), and `tools/call` (server-side `insufficient_scope` and fail-closed `read_only_client_may_use` gate).
+- **Optional Write Parity (`MCP_OAUTH_GEMINI_ALLOW_WRITE=true`):** Reuses the existing ChatGPT/Claude regular permission model (`mcp:read`, `mcp:write`, `offline_access`):
+  - Existing read-only tokens stay strictly read-only and cannot escalate on refresh.
+  - Calling a `SCOPE_WRITE` tool with a read-only token returns **HTTP `403 Forbidden`** with `WWW-Authenticate: Bearer ..., error="insufficient_scope", scope="mcp:read mcp:write"` and `_meta["mcp/www_authenticate"]` without executing the tool.
+  - `mcp:write` is granted only after explicit owner login and consent displaying the German write warning.
+  - `mcp:admin:read` and `mcp:admin:write` remain **permanently excluded** for Gemini.
+  - Additional tool/operator gates (`OPENPORTFOLIO_OPERATORS`, `WORKER_MCP_ADMIN_*_OPERATORS`, `SEARCH_PROVIDER_GRANTS`, `OPENCLAW_ALLOW_WRITE`, `OPENCLAW_ALLOW_RESOURCE_WRITE`) remain enforced unchanged.
+  - Switching `MCP_OAUTH_GEMINI_ALLOW_WRITE` back to `false` immediately invalidates existing Gemini write access tokens (`verify_access`) and write refresh tokens (`authenticate_refresh_token`).
 
 | Category | Tools | Side Effects | Gemini `tools/list` | Gemini `tools/call` |
 | --- | --- | --- | --- | --- |
@@ -75,6 +86,20 @@ The SQLite schema of `/data/oauth.sqlite3` is **unchanged**, preserving compatib
    - **Always run step 2 (`revoke-client`) before rolling back** to a predecessor image that predates the `verify_access()` client-allowlist check. Once persisted in SQLite (`revoked=1`), the predecessor container also rejects all Gemini access and refresh tokens immediately while ChatGPT and Claude continue working.
 4. **Restoring an Older `/data` Backup:**
    - A `/data` backup taken while Gemini grants were active (`revoked=0`) does not contain later revocations. Before exposing the external listener after restoring such a backup, keep Gemini deactivated and run `oauth_admin.py revoke-client --client-id "<GEMINI_CLIENT_ID>"` against the restored database so revoked Gemini grants cannot be silently re-activated.
+
+## Live Acceptance Test Plan (`gemini.google.com`)
+
+After an approved NAS deployment, execute the following live acceptance sequence against the real Google Gemini web interface:
+
+1. **Initial OAuth connection:** Add the custom MCP connector in `gemini.google.com` using the existing public MCP URL (`https://<host>/mcp`) with empty Client ID and Client Secret fields. Verify the CK MCP consent page shows the Google callback host and `mcp:read` only, then sign in.
+2. **Read-only MCP tool call:** Invoke a read-only tool (e.g., `current_time`, `web_search`) and confirm a valid response.
+3. **Write tool call with read-only token (with `MCP_OAUTH_GEMINI_ALLOW_WRITE=true`):** Trigger a reversible write tool (e.g., an OpenClaw test cron job or harmless reversible update) while holding only `mcp:read`. Verify CK MCP blocks execution with HTTP `403 insufficient_scope`.
+4. **Observe Gemini's HTTP 403 step-up reaction:**
+   - **If Gemini triggers step-up:** Proceed to step 5.
+   - **If Gemini does not support HTTP 403 step-up:** Do **not** implement an insecure workaround (such as silently broadening the global `401` challenge or weakening scope enforcement). Document the observed Gemini client limitation and keep Gemini in read-only mode (`MCP_OAUTH_GEMINI_ALLOW_WRITE=false`).
+5. **Re-consent with `mcp:write`:** Verify the consent screen explicitly shows the German `mcp:write` warning and approve consent.
+6. **Authorized write tool call:** Repeat the reversible, low-risk test write operation, verify success, and revert the test change.
+7. **Deactivation & revocation:** Reset `MCP_OAUTH_GEMINI_ALLOW_WRITE=false` (confirm immediate rejection of the Gemini write token) and/or run `oauth_admin.py revoke-client --client-id "<GEMINI_CLIENT_ID>"`; verify ChatGPT and Claude continue working without re-login.
 
 ## Maintenance Notes
 

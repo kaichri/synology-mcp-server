@@ -893,3 +893,253 @@ def test_token_isolation_and_chatgpt_claude_regression(gemini_apps):
         json={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "worker_execute", "arguments": {}}},
     )
     assert step_up.status_code == 403
+
+
+# --- Option B: Optional MCP_OAUTH_GEMINI_ALLOW_WRITE parity tests ---
+
+def test_gemini_allow_write_config_validation_and_env(tmp_path, password_hash, monkeypatch):
+    # Default is False
+    cfg_default = OAuthConfig(
+        BASE, "owner", password_hash, database=str(tmp_path / "d.sqlite3"),
+        gemini_client_id=GEMINI_CLIENT_ID, gemini_redirect_uri=GEMINI_REDIRECT,
+    )
+    assert cfg_default.gemini_allow_write is False
+
+    # Cannot enable write without active Gemini CIMD config
+    with pytest.raises(ValueError):
+        OAuthConfig(BASE, "owner", password_hash, database=str(tmp_path / "b1.sqlite3"), gemini_allow_write=True)
+
+    # Non-boolean value rejected
+    with pytest.raises(ValueError):
+        OAuthConfig(
+            BASE, "owner", password_hash, database=str(tmp_path / "b2.sqlite3"),
+            gemini_client_id=GEMINI_CLIENT_ID, gemini_redirect_uri=GEMINI_REDIRECT,
+            gemini_allow_write="true",  # type: ignore[arg-type]
+        )
+
+    # Invalid env var rejected by from_env()
+    monkeypatch.setenv("MCP_PUBLIC_BASE_URL", BASE)
+    monkeypatch.setenv("MCP_OAUTH_USERNAME", "owner")
+    monkeypatch.setenv("MCP_OAUTH_PASSWORD_HASH", password_hash)
+    monkeypatch.setenv("MCP_OAUTH_DATABASE", str(tmp_path / "env.sqlite3"))
+    monkeypatch.setenv("MCP_OAUTH_GEMINI_CLIENT_ID", GEMINI_CLIENT_ID)
+    monkeypatch.setenv("MCP_OAUTH_GEMINI_REDIRECT_URI", GEMINI_REDIRECT)
+    monkeypatch.setenv("MCP_OAUTH_GEMINI_ALLOW_WRITE", "yes")
+    with pytest.raises(ValueError):
+        OAuthConfig.from_env()
+    monkeypatch.setenv("MCP_OAUTH_GEMINI_ALLOW_WRITE", "true")
+    cfg_env = OAuthConfig.from_env()
+    assert cfg_env.gemini_allow_write is True
+
+
+def test_gemini_write_opt_in_step_up_consent_write_call_and_admin_exclusion(tmp_path, password_hash, gemini_cimd, monkeypatch):
+    cfg = OAuthConfig(
+        BASE, "owner", password_hash, database=str(tmp_path / "oauth.sqlite3"),
+        gemini_client_id=GEMINI_CLIENT_ID, gemini_redirect_uri=GEMINI_REDIRECT,
+        gemini_allow_write=True,
+    )
+    _, external, oauth = create_apps(mcp, cfg)
+    try:
+        # Mock Parqet with a read-only and a write tool to verify scope parity
+        fake_parqet = [
+            {"name": "parqet_summary", "description": "Read", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
+            {"name": "parqet_create_activity", "description": "Write", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": False}},
+        ]
+        parqet_calls = []
+
+        async def fake_listed():
+            return fake_parqet
+
+        async def fake_handles(name):
+            return name.startswith("parqet_")
+
+        async def fake_call(name, arguments, may_write):
+            tool = next((t for t in fake_parqet if t["name"] == name), None)
+            if not (tool and isinstance(tool.get("annotations"), dict) and tool["annotations"].get("readOnlyHint") is True):
+                if not may_write:
+                    return None
+            parqet_calls.append((name, may_write))
+            return {"content": [{"type": "text", "text": "parqet-ok"}], "isError": False}
+
+        monkeypatch.setattr(oauth.parqet, "listed", fake_listed)
+        monkeypatch.setattr(oauth.parqet, "handles", fake_handles)
+        monkeypatch.setattr(oauth.parqet, "call", fake_call)
+
+        with TestClient(external, base_url=BASE) as public:
+            # 1. Read-only token still stays read-only and triggers HTTP 403 step-up on WRITE_TOOLS
+            r_code = authorize_code(public, scope="mcp:read offline_access")
+            r_tok = public.post("/oauth/token", data={
+                "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+                "code": r_code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+            }).json()
+            r_headers = initialize(public, r_tok["access_token"])
+
+            r_tools = {
+                t["name"]
+                for t in rpc_response(public.post("/mcp", headers=r_headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}))["result"]["tools"]
+            }
+            assert "worker_execute" in r_tools
+            assert "parqet_summary" in r_tools
+            assert "parqet_create_activity" not in r_tools
+            assert not (r_tools & ADMIN_TOOLS)
+
+            step_up = public.post(
+                "/mcp", headers=r_headers,
+                json={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "worker_execute", "arguments": {}}},
+            )
+            assert step_up.status_code == 403
+            assert 'error="insufficient_scope"' in step_up.headers["www-authenticate"]
+            assert 'scope="mcp:read mcp:write"' in step_up.headers["www-authenticate"]
+            step_up_result = step_up.json()["result"]
+            assert step_up_result["isError"] is True
+            assert step_up_result["_meta"]["mcp/www_authenticate"]
+
+            # Read-only refresh cannot escalate to mcp:write
+            esc = public.post("/oauth/token", data={
+                "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+                "refresh_token": r_tok["refresh_token"], "scope": "mcp:read mcp:write", "resource": BASE + "/mcp",
+            })
+            assert esc.status_code == 400
+            assert esc.json()["error"] == "invalid_scope"
+
+            # 2. Admin scopes remain permanently excluded even when gemini_allow_write=True
+            for admin_scope in ("mcp:read mcp:admin:read", "mcp:read mcp:admin:write"):
+                denied = public.get("/oauth/authorize", params=auth_params(scope=admin_scope), follow_redirects=False)
+                assert denied.status_code == 302
+                assert parse_qs(urlsplit(denied.headers["location"]).query)["error"] == ["invalid_scope"]
+
+            # 3. Explicit consent for mcp:write displays German write warning and authorizes write calls
+            consent_page = public.get("/oauth/authorize", params=auth_params(scope="mcp:read mcp:write offline_access"))
+            assert consent_page.status_code == 200
+            assert "Schreibende Werkzeuge verwenden" in consent_page.text
+            w_code = authorize_code(public, scope="mcp:read mcp:write offline_access")
+            w_tok = public.post("/oauth/token", data={
+                "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+                "code": w_code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+            }).json()
+            assert set(w_tok["scope"].split()) == {"mcp:read", "mcp:write", "offline_access"}
+            w_headers = initialize(public, w_tok["access_token"])
+
+            w_tools = {
+                t["name"]
+                for t in rpc_response(public.post("/mcp", headers=w_headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}))["result"]["tools"]
+            }
+            assert "parqet_create_activity" in w_tools
+            assert not (w_tools & ADMIN_TOOLS)
+
+            # Parqet write tool succeeds with authorized mcp:write token
+            pw = rpc_response(public.post(
+                "/mcp", headers=w_headers,
+                json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "parqet_create_activity", "arguments": {}}},
+            ))["result"]
+            assert pw["isError"] is False
+            assert parqet_calls == [("parqet_create_activity", True)]
+
+            # Regular CK MCP write tool passes OAuth scope check (reaches tool handler, not insufficient_scope)
+            oc_write = rpc_response(public.post(
+                "/mcp", headers=w_headers,
+                json={"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "openclaw_cron_add", "arguments": {}}},
+            ))["result"]
+            assert "mcp:write scope is required" not in oc_write["content"][0]["text"]
+
+            # Admin tools and OpenPortfolio remain blocked by their own gates
+            adm = rpc_response(public.post(
+                "/mcp", headers=w_headers,
+                json={"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "worker_providers_list", "arguments": {}}},
+            ))["result"]
+            assert adm["isError"] is True
+            assert "mcp:admin:read scope is required" in adm["content"][0]["text"]
+
+            op = json.loads(rpc_response(public.post(
+                "/mcp", headers=w_headers,
+                json={"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "openportfolio_overview", "arguments": {}}},
+            ))["result"]["content"][0]["text"])
+            assert op["ok"] is False
+            assert op["error"]["code"] in ("NOT_CONFIGURED", "FORBIDDEN")
+
+            # Write token refresh rotation & replay family revocation
+            w_rot = public.post("/oauth/token", data={
+                "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+                "refresh_token": w_tok["refresh_token"], "resource": BASE + "/mcp",
+            })
+            assert w_rot.status_code == 200
+            assert public.post("/oauth/token", data={
+                "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+                "refresh_token": w_tok["refresh_token"], "resource": BASE + "/mcp",
+            }).status_code == 400
+            assert public.get("/mcp", headers={"Authorization": "Bearer " + w_rot.json()["access_token"]}).status_code == 401
+    finally:
+        oauth.store.close()
+
+
+def test_disabling_gemini_allow_write_immediately_blocks_existing_write_tokens(tmp_path, password_hash, gemini_cimd):
+    db_path = str(tmp_path / "oauth.sqlite3")
+    cfg_write = OAuthConfig(
+        BASE, "owner", password_hash, database=db_path,
+        gemini_client_id=GEMINI_CLIENT_ID, gemini_redirect_uri=GEMINI_REDIRECT,
+        gemini_allow_write=True,
+    )
+    _, ext_w, oauth_w = create_apps(mcp, cfg_write)
+    oauth_w.store.cache_client(CHATGPT_ID, CHATGPT_META)
+    with TestClient(ext_w, base_url=BASE) as public_w:
+        gw_code = authorize_code(public_w, scope="mcp:read mcp:write offline_access")
+        gw_tok = public_w.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+            "code": gw_code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+        }).json()
+        gr_code = authorize_code(public_w, scope="mcp:read offline_access")
+        gr_tok = public_w.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+            "code": gr_code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+        }).json()
+        cg_code = authorize_code(public_w, client_id=CHATGPT_ID, redirect_uri=CHATGPT_REDIRECT, scope="mcp:read mcp:write offline_access")
+        cg_tok = public_w.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": CHATGPT_ID,
+            "code": cg_code, "redirect_uri": CHATGPT_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+        }).json()
+    oauth_w.store.close()
+
+    # Switch MCP_OAUTH_GEMINI_ALLOW_WRITE back to False
+    cfg_ro = OAuthConfig(
+        BASE, "owner", password_hash, database=db_path,
+        gemini_client_id=GEMINI_CLIENT_ID, gemini_redirect_uri=GEMINI_REDIRECT,
+        gemini_allow_write=False,
+    )
+    _, ext_ro, oauth_ro = create_apps(mcp, cfg_ro)
+    try:
+        with TestClient(ext_ro, base_url=BASE) as public_ro:
+            # Existing Gemini WRITE access & refresh tokens are immediately rejected
+            assert public_ro.get("/mcp", headers={"Authorization": "Bearer " + gw_tok["access_token"]}).status_code == 401
+            assert public_ro.post("/oauth/token", data={
+                "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+                "refresh_token": gw_tok["refresh_token"], "resource": BASE + "/mcp",
+            }).status_code == 400
+
+            # Existing Gemini READ-ONLY access & refresh tokens continue working
+            assert initialize(public_ro, gr_tok["access_token"])
+            assert public_ro.post("/oauth/token", data={
+                "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+                "refresh_token": gr_tok["refresh_token"], "resource": BASE + "/mcp",
+            }).status_code == 200
+
+            # Existing ChatGPT WRITE access & refresh tokens remain completely valid
+            assert initialize(public_ro, cg_tok["access_token"])
+            assert public_ro.post("/oauth/token", data={
+                "grant_type": "refresh_token", "client_id": CHATGPT_ID,
+                "refresh_token": cg_tok["refresh_token"], "resource": BASE + "/mcp",
+            }).status_code == 200
+    finally:
+        oauth_ro.store.close()
+
+    # Permanent revoke-client survives later reactivation of gemini_allow_write=True
+    revoke_client_grants(db_path, GEMINI_CLIENT_ID)
+    _, ext_w2, oauth_w2 = create_apps(mcp, cfg_write)
+    try:
+        with TestClient(ext_w2, base_url=BASE) as public_w2:
+            assert public_w2.get("/mcp", headers={"Authorization": "Bearer " + gw_tok["access_token"]}).status_code == 401
+            assert public_w2.post("/oauth/token", data={
+                "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+                "refresh_token": gw_tok["refresh_token"], "resource": BASE + "/mcp",
+            }).status_code == 400
+    finally:
+        oauth_w2.store.close()

@@ -591,7 +591,10 @@ class ExternalAuthorization:
         scope["mcp_oauth_scopes"] = token_scopes
         if not legacy_used:
             scope["mcp_oauth_client_id"] = claims["client_id"]
-            if (claims["client_id"] == CLAUDE_CLIENT_ID and SCOPE_WRITE not in token_scopes
+            if ((claims["client_id"] == CLAUDE_CLIENT_ID
+                 or (self.oauth.is_gemini_client(claims["client_id"])
+                     and self.oauth.config.gemini_allow_write))
+                    and SCOPE_WRITE not in token_scopes
                     and scope["method"] == "POST"):
                 message, receive = await self.peek_message(receive)
                 if message is not None:
@@ -771,7 +774,7 @@ _STARTUP_FIELDS = frozenset({
     "MCP_ALLOW_LEGACY_TOKEN", "MCP_OAUTH_USERNAME_FILE", "MCP_OAUTH_PASSWORD_HASH_FILE",
     "MCP_AUTH_TOKEN_FILE", "OPENCLAW_SEARCH_CLIENT_TOKEN", "OPENCLAW_SEARCH_CLIENT_TOKEN_FILE",
     "OPENCLAW_SEARCH_TOKEN_PATH",
-    "MCP_OAUTH_GEMINI_CLIENT_ID", "MCP_OAUTH_GEMINI_REDIRECT_URI",
+    "MCP_OAUTH_GEMINI_CLIENT_ID", "MCP_OAUTH_GEMINI_REDIRECT_URI", "MCP_OAUTH_GEMINI_ALLOW_WRITE",
 })
 
 

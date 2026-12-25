@@ -133,3 +133,48 @@ def test_gemini_overlay_rejects_partial_mismatched_and_arbitrary_env(bad_env):
 def test_gemini_overlay_rejected_on_other_services():
     with pytest.raises(ops.Rejected):
         resources.validate_overlay("worker-mcp", ENABLE_PROFILE)
+
+
+def test_gemini_allow_write_overlay_lifecycle_and_fail_closed(ck, monkeypatch):
+    calls = []
+    engine(ck, monkeypatch, calls)
+
+    # Cannot enable MCP_OAUTH_GEMINI_ALLOW_WRITE=true without active Gemini CIMD
+    with pytest.raises(ops.Rejected):
+        resources.overlay("ck-mcp", copy.deepcopy(ck.items[CK]), {"environment": {"MCP_OAUTH_GEMINI_ALLOW_WRITE": "true"}})
+    with pytest.raises(ops.Rejected):
+        resources.validate_overlay("ck-mcp", {"environment": {
+            "MCP_OAUTH_GEMINI_CLIENT_ID": "",
+            "MCP_OAUTH_GEMINI_REDIRECT_URI": "",
+            "MCP_OAUTH_GEMINI_ALLOW_WRITE": "true",
+        }})
+    for bad_val in ("yes", "1", "", True, False, 1):
+        with pytest.raises(ops.Rejected):
+            resources.validate_overlay("ck-mcp", {"environment": {"MCP_OAUTH_GEMINI_ALLOW_WRITE": bad_val}})
+
+    # Enable Gemini CIMD + allow_write=true together
+    control.run("configure", packet("configure", "ck-mcp", {"environment": {
+        "MCP_OAUTH_GEMINI_CLIENT_ID": GEMINI_CLIENT_ID,
+        "MCP_OAUTH_GEMINI_REDIRECT_URI": GEMINI_REDIRECT,
+        "MCP_OAUTH_GEMINI_ALLOW_WRITE": "true",
+    }}))
+    env = dict(e.split("=", 1) for e in ck.items[CK]["Config"]["Env"] if "=" in e)
+    assert env["MCP_OAUTH_GEMINI_ALLOW_WRITE"] == "true"
+
+    # Reset allow_write back to false while keeping Gemini CIMD active
+    control.run("configure", packet("configure", "ck-mcp", {"environment": {"MCP_OAUTH_GEMINI_ALLOW_WRITE": "false"}}))
+    env = dict(e.split("=", 1) for e in ck.items[CK]["Config"]["Env"] if "=" in e)
+    assert env["MCP_OAUTH_GEMINI_ALLOW_WRITE"] == "false"
+    assert env["MCP_OAUTH_GEMINI_CLIENT_ID"] == GEMINI_CLIENT_ID
+
+    # Rollback restores allow_write=true predecessor
+    control.run("rollback", packet("rollback"))
+    env = dict(e.split("=", 1) for e in ck.items[CK]["Config"]["Env"] if "=" in e)
+    assert env["MCP_OAUTH_GEMINI_ALLOW_WRITE"] == "true"
+
+    # Disabling Gemini CIMD automatically clears MCP_OAUTH_GEMINI_ALLOW_WRITE too
+    control.run("configure", packet("configure", "ck-mcp", DISABLE_PROFILE))
+    env = dict(e.split("=", 1) for e in ck.items[CK]["Config"]["Env"] if "=" in e)
+    assert "MCP_OAUTH_GEMINI_CLIENT_ID" not in env
+    assert "MCP_OAUTH_GEMINI_REDIRECT_URI" not in env
+    assert "MCP_OAUTH_GEMINI_ALLOW_WRITE" not in env

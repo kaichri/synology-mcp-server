@@ -49,6 +49,7 @@ OPENPORTFOLIO_ENV_KEYS = (
     OPENPORTFOLIO_READ_ENV, OPENPORTFOLIO_WRITE_ENV,
 )
 GEMINI_CIMD_ENV_KEYS = ("MCP_OAUTH_GEMINI_CLIENT_ID", "MCP_OAUTH_GEMINI_REDIRECT_URI")
+GEMINI_ALLOW_WRITE_ENV = "MCP_OAUTH_GEMINI_ALLOW_WRITE"
 GEMINI_CIMD_CLIENT_ID_RE = re.compile(
     r"https://accountlinking\.google\.com/clientidmetadata/user_bound_provider/(user_bound_custom-mcp-[A-Za-z0-9_-]{8,128})"
 )
@@ -1662,6 +1663,10 @@ def _validate_openportfolio_ck_env(patch, extra_hosts=None):
 
 
 def _validate_gemini_cimd_ck_env(patch):
+    if GEMINI_ALLOW_WRITE_ENV in patch:
+        allow_write = patch[GEMINI_ALLOW_WRITE_ENV]
+        ops.require(type(allow_write) is str and allow_write in ("true", "false"),
+                    "invalid gemini allow write setting")
     present = [k for k in GEMINI_CIMD_ENV_KEYS if k in patch]
     if not present:
         return
@@ -1670,6 +1675,8 @@ def _validate_gemini_cimd_ck_env(patch):
     redirect_uri = patch["MCP_OAUTH_GEMINI_REDIRECT_URI"]
     ops.require(type(client_id) is str and type(redirect_uri) is str, "invalid gemini cimd setting")
     if client_id == "" and redirect_uri == "":
+        ops.require(patch.get(GEMINI_ALLOW_WRITE_ENV) != "true",
+                    "gemini write requires active gemini cimd configuration")
         return
     ops.require(len(client_id) <= 512 and len(redirect_uri) <= 512, "invalid gemini cimd setting")
     client_match = GEMINI_CIMD_CLIENT_ID_RE.fullmatch(client_id)
@@ -1708,7 +1715,7 @@ def validate_overlay(service, changes):
             continue
         if service == "ck-mcp" and key in OPENPORTFOLIO_ENV_KEYS:
             continue
-        if service == "ck-mcp" and key in GEMINI_CIMD_ENV_KEYS:
+        if service == "ck-mcp" and key in (*GEMINI_CIMD_ENV_KEYS, GEMINI_ALLOW_WRITE_ENV):
             continue
         if service == "ck-mcp" and key in (
                 "SEARCH_MULTI_ENABLED", "SEARCH_AGGREGATION_ENABLED", "SEARCH_PROVIDER_GRANTS",
@@ -1744,9 +1751,19 @@ def overlay(service, item, changes):
             # An OpenPortfolio profile is complete: omitted values are removed, not inherited.
             env = {key: value for key, value in env.items() if not key.startswith("OPENPORTFOLIO_")}
     env.update({key: str(value) for key, value in changes.get("environment", {}).items()})
-    if service == "ck-mcp" and changes.get("environment", {}).get("MCP_OAUTH_GEMINI_CLIENT_ID") == "":
-        for key in GEMINI_CIMD_ENV_KEYS:
-            env.pop(key, None)
+    if service == "ck-mcp":
+        if changes.get("environment", {}).get("MCP_OAUTH_GEMINI_CLIENT_ID") == "":
+            for key in (*GEMINI_CIMD_ENV_KEYS, GEMINI_ALLOW_WRITE_ENV):
+                env.pop(key, None)
+        if env.get(GEMINI_ALLOW_WRITE_ENV) == "true":
+            cid = env.get("MCP_OAUTH_GEMINI_CLIENT_ID", "")
+            redir = env.get("MCP_OAUTH_GEMINI_REDIRECT_URI", "")
+            ops.require(bool(cid) and bool(redir), "gemini write requires active gemini cimd configuration")
+            _validate_gemini_cimd_ck_env({
+                "MCP_OAUTH_GEMINI_CLIENT_ID": cid,
+                "MCP_OAUTH_GEMINI_REDIRECT_URI": redir,
+                GEMINI_ALLOW_WRITE_ENV: "true",
+            })
     for unit in ("OUTPUT_TOKENS", "TIMEOUT_MS"):
         default = int(env.get("WORKER_DEFAULT_" + unit, "0"))
         maximum = int(env.get("WORKER_MAX_" + unit, str(default)))

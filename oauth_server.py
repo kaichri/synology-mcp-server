@@ -43,6 +43,7 @@ ADVERTISED_SCOPES = [SCOPE_READ, SCOPE_WRITE, SCOPE_OFFLINE]
 SCOPES = [SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN_READ, SCOPE_ADMIN_WRITE, SCOPE_OFFLINE]
 ADMIN_SCOPES = frozenset({SCOPE_ADMIN_READ, SCOPE_ADMIN_WRITE})
 READ_ONLY_CLIENT_SCOPES = frozenset({SCOPE_READ, SCOPE_OFFLINE})
+GEMINI_WRITE_CLIENT_SCOPES = frozenset({SCOPE_READ, SCOPE_WRITE, SCOPE_OFFLINE})
 GEMINI_METADATA_REDIRECT_HOSTS = (
     "oauth-redirect.googleusercontent.com",
     "oauth-redirect-sandbox.googleusercontent.com",
@@ -123,12 +124,13 @@ class Client(ClientMixin):
                 and "authorization_code" in self.metadata.get("grant_types", ["authorization_code"]))
 
 
-class ReadOnlyCIMDClient(Client):
-    """CIMD public client pinned to one exact redirect URI and read-only scopes."""
+class GeminiCIMDClient(Client):
+    """CIMD public client pinned to one exact redirect URI and bounded non-admin scopes."""
 
-    def __init__(self, client_id, metadata, allowed_redirect_uri):
+    def __init__(self, client_id, metadata, allowed_redirect_uri, *, allow_write=False):
         super().__init__(client_id, metadata)
         self.allowed_redirect_uri = allowed_redirect_uri
+        self.allow_write = allow_write
 
     def check_redirect_uri(self, uri):
         return (
@@ -138,9 +140,10 @@ class ReadOnlyCIMDClient(Client):
         )
 
     def get_allowed_scope(self, scope):
+        allowed = GEMINI_WRITE_CLIENT_SCOPES if self.allow_write else READ_ONLY_CLIENT_SCOPES
         scopes = scope.split() if scope else [SCOPE_READ]
-        if not set(scopes) <= READ_ONLY_CLIENT_SCOPES:
-            raise InvalidScopeError("This client is restricted to read-only scopes")
+        if not set(scopes) <= allowed:
+            raise InvalidScopeError("Requested scope is not allowed for this client")
         return " ".join(scopes)
 
 
@@ -252,6 +255,9 @@ class RefreshGrant(RefreshTokenGrant):
             return None
         if row["revoked"]:
             return None
+        if (self.server.is_read_only_client(row["client"])
+                and not set(row["scope"].split()) <= READ_ONLY_CLIENT_SCOPES):
+            return None
         data = self.request.payload.data
         if "resource" in data and data["resource"] != row["resource"]:
             raise InvalidRequestError("resource must match the stored MCP endpoint")
@@ -316,11 +322,16 @@ class OAuthService(AuthorizationServer):
         )
 
     def is_read_only_client(self, client_id):
-        return self.is_gemini_client(client_id)
+        return self.is_gemini_client(client_id) and not self.config.gemini_allow_write
 
     def _build_client(self, client_id, metadata, is_gemini):
         if is_gemini:
-            return ReadOnlyCIMDClient(client_id, metadata, self.config.gemini_redirect_uri)
+            return GeminiCIMDClient(
+                client_id,
+                metadata,
+                self.config.gemini_redirect_uri,
+                allow_write=self.config.gemini_allow_write,
+            )
         return Client(client_id, metadata)
 
     def query_client(self, client_id):
@@ -448,6 +459,9 @@ class OAuthService(AuthorizationServer):
                             options={"require": ["iss", "aud", "exp", "iat", "sub", "jti", "scope", "client_id"]})
         if not self.is_allowed_client_id(claims["client_id"]):
             raise jwt.InvalidTokenError("Client is not enabled")
+        if (self.is_read_only_client(claims["client_id"])
+                and not set(claims["scope"].split()) <= READ_ONLY_CLIENT_SCOPES):
+            raise jwt.InvalidTokenError("Write scope is disabled for this client")
         row = self.store.one("SELECT * FROM tokens WHERE jti=?", (claims["jti"],))
         if (not row or row["revoked"] or row["username"] != self.config.username
                 or claims["sub"] != row["username"] or claims["client_id"] != row["client"]
