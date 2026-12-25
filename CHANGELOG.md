@@ -5,6 +5,33 @@ Keep a Changelog and the project uses semantic versioning for public releases.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-25
+
+**v0.11.0 – Google Gemini CIMD OAuth Connector**
+
+See the [v0.11.0 release notes](docs/releases/v0.11.0.md). No Docker images are published.
+
+### Added
+
+- Optional exact-allowlist CIMD support for the Google Gemini web custom MCP connector (`MCP_OAUTH_GEMINI_CLIENT_ID`,
+  `MCP_OAUTH_GEMINI_REDIRECT_URI`), disabled by default, with mandatory PKCE `S256`, exact single production redirect-URI
+  pinning, and client-specific `state` length up to 4096 characters (ChatGPT and Claude remain at 2048).
+- Optional write opt-in `MCP_OAUTH_GEMINI_ALLOW_WRITE=false` (default `false`): defaults to strict read-only (write and
+  unclassified local tools hidden in `tools/list` and blocked server-side); when set to `true`, reuses the regular
+  ChatGPT/Claude `mcp:read`/`mcp:write` consent and HTTP `403 insufficient_scope` step-up model while keeping admin scopes
+  permanently excluded. Switching back to `false` immediately suspends existing Gemini write access tokens, refresh tokens,
+  and in-flight write authorization codes.
+- Client-specific permanent revocation command `python oauth_admin.py revoke-client --client-id <id>` (revokes only the
+  selected client's tokens, codes, pending flows, and metadata cache without affecting ChatGPT, Claude, or the SQLite schema).
+- `OAuthService.verify_access()` now verifies that the token's `client_id` is still enabled.
+- Bounded `nas-admin` `ck-mcp` overlay support for `MCP_OAUTH_GEMINI_CLIENT_ID`, `MCP_OAUTH_GEMINI_REDIRECT_URI` (atomic pair),
+  and `MCP_OAUTH_GEMINI_ALLOW_WRITE` (`"true"`/`"false"`, requires active Gemini CIMD configuration).
+
+### Changed
+
+- Existing ChatGPT, Claude, OpenClaw, OpenPortfolio, Parqet, Worker, LAN, ports, mounts, and `/data/oauth.sqlite3` schema
+  remain unchanged.
+
 ## [0.10.0] - 2026-12-25
 
 **v0.10.0 – OpenPortfolio Sync Trigger**
