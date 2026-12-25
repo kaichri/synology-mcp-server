@@ -59,11 +59,7 @@ def test_tool_auth_challenge_keeps_transport_status(apps, kind):
     assert body["id"] == 44 and body["jsonrpc"] == "2.0" and body["result"]["isError"] is True
     challenge = body["result"]["_meta"]["mcp/www_authenticate"][0]
     assert f'resource_metadata="{BASE}/.well-known/oauth-protected-resource"' in challenge
-    if kind == "scope":
-        assert 'scope="mcp:read"' in challenge and 'scope="mcp:read"' in response.headers["www-authenticate"]
-    else:
-        assert "scope=" not in challenge and "scope=" not in response.headers["www-authenticate"]
-    assert 'error_description="' in challenge
+    assert 'scope="mcp:read"' in challenge and 'error_description="' in challenge
     assert ('error="insufficient_scope"' if kind == "scope" else 'error="invalid_token"') in challenge
     assert "test-invalid-token" not in response.text
     assert f'resource_metadata="{BASE}/.well-known/oauth-protected-resource"' in response.headers["www-authenticate"]

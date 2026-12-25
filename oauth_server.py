@@ -593,6 +593,9 @@ Verbindung ohne erneute Anmeldung automatisch erneuern</label>
         return response
 
     def _post_redirect_page(self, location):
+        # Precondition: `location` must be a previously fully validated OAuth
+        # callback URL (produced by Authlib after check_redirect_uri() and iss
+        # binding). Never pass unvalidated user input here.
         # Not a 302 redirect: Chromium applies form-action across the entire POST
         # redirect chain and silently blocks multi-hop callbacks (such as Google's
         # oauth-redirect.googleusercontent.com -> gemini.google.com). A 200 HTML

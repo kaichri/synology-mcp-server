@@ -451,9 +451,12 @@ def auth_challenge(config, error=None, description=None, scope=None):
 
 
 def _initial_auth_scope(config):
-    # In Gemini read-only mode, hint mcp:read on 401 so clients falling back to
-    # scopes_supported do not request mcp:write and fail closed with invalid_scope.
-    return SCOPE_READ if (config.gemini_enabled and not config.gemini_allow_write) else None
+    # Omit scope on 401 only when Gemini write opt-in is active so clients
+    # without HTTP 403 step-up discover scopes_supported; keep scope="mcp:read"
+    # when Gemini is disabled or in read-only mode.
+    if config.gemini_enabled and config.gemini_allow_write:
+        return None
+    return SCOPE_READ
 
 
 PROTOCOL_VERSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")

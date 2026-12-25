@@ -218,8 +218,7 @@ def test_lan_without_auth_and_external_requires_auth(apps):
     response = initialize(public)
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == (
-        f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource"')
-    assert "scope=" not in response.headers["www-authenticate"]
+        f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource", scope="mcp:read"')
     assert "result" in rpc_response(initialize(lan))
 
 
@@ -436,8 +435,7 @@ def test_claude_oauth_and_mcp_flow(apps, claude_cimd):
     _, public, oauth = apps
     discovery = initialize(public)
     assert discovery.status_code == 401
-    assert f'resource_metadata="{BASE}/.well-known/oauth-protected-resource"' in discovery.headers["www-authenticate"]
-    assert "scope=" not in discovery.headers["www-authenticate"]
+    assert 'scope="mcp:read"' in discovery.headers["www-authenticate"]
     resource = public.get("/.well-known/oauth-protected-resource").json()
     assert resource["resource"] == BASE + "/mcp"
     assert resource["authorization_servers"] == [BASE]

@@ -28,7 +28,7 @@ from exa_provider import Config as ExaConfig, ExaError, ExaRouter, RemoteExaMcpP
 # ============================================================
 
 mcp = MCPServer(
-    name="CK MCP",
+    name="Synology MCP",
 )
 
 

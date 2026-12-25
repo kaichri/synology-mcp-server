@@ -1165,8 +1165,51 @@ def test_disabling_gemini_allow_write_immediately_blocks_existing_write_tokens(t
         oauth_w2.store.close()
 
 
+@pytest.mark.parametrize("gemini_enabled,gemini_allow_write,expected_scope", [
+    (False, False, "mcp:read"),
+    (False, True, "mcp:read"),
+    (True, False, "mcp:read"),
+    (True, True, None),
+])
+def test_v0111_initial_401_scope_matrix(tmp_path, password_hash, gemini_enabled, gemini_allow_write, expected_scope):
+    """M-01: 401 omits scope only when both gemini_enabled and gemini_allow_write are True."""
+    from types import SimpleNamespace
+    from listeners import _initial_auth_scope
+    assert _initial_auth_scope(SimpleNamespace(
+        gemini_enabled=gemini_enabled, gemini_allow_write=gemini_allow_write
+    )) == expected_scope
+    if gemini_allow_write and not gemini_enabled:
+        with pytest.raises(ValueError, match="MCP_OAUTH_GEMINI_ALLOW_WRITE"):
+            OAuthConfig(
+                BASE, "owner", password_hash, database=str(tmp_path / "oauth_matrix.sqlite3"), legacy_token="",
+                gemini_client_id="", gemini_redirect_uri="", gemini_allow_write=True,
+            )
+        return
+    cfg = OAuthConfig(
+        BASE, "owner", password_hash, database=str(tmp_path / "oauth_matrix.sqlite3"), legacy_token="",
+        gemini_client_id=GEMINI_CLIENT_ID if gemini_enabled else "",
+        gemini_redirect_uri=GEMINI_REDIRECT if gemini_enabled else "",
+        gemini_allow_write=gemini_allow_write,
+    )
+    assert _initial_auth_scope(cfg) == expected_scope
+    _, ext, oauth = create_apps(mcp, cfg)
+    try:
+        with TestClient(ext, base_url=BASE) as public:
+            unauth = public.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                               "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                                                          "clientInfo": {"name": "client", "version": "1"}}},
+                                 headers={"Accept": "application/json, text/event-stream"})
+            assert unauth.status_code == 401
+            expected_header = f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource"'
+            if expected_scope:
+                expected_header += f', scope="{expected_scope}"'
+            assert unauth.headers["www-authenticate"] == expected_header
+    finally:
+        oauth.store.close()
+
+
 def test_v0111_401_scope_discovery_depends_on_allow_write_and_preserves_403_step_up(tmp_path, password_hash, gemini_cimd):
-    """401 omits scope when Gemini write is enabled (or Gemini disabled) and keeps scope=mcp:read in Gemini read-only mode."""
+    """401 omits scope only when Gemini write is enabled; read-only mode keeps scope=mcp:read and 403 step-up is preserved."""
     db_path = str(tmp_path / "oauth_v0111.sqlite3")
     cfg_ro = OAuthConfig(
         BASE, "owner", password_hash, database=db_path, legacy_token="",
@@ -1253,8 +1296,8 @@ def test_v0111_401_scope_discovery_depends_on_allow_write_and_preserves_403_step
         oauth_w.store.close()
 
 
-def test_v0111_server_info_name_is_ck_mcp(gemini_apps):
-    """Initialize exposes unified serverInfo.name='CK MCP' on both LAN and OAuth listeners."""
+def test_v0111_server_info_name_is_preserved_and_oauth_pages_use_ck_mcp(gemini_apps):
+    """L-01: Technical serverInfo.name stays 'Synology MCP' while OAuth consent/redirect pages show 'CK MCP'."""
     lan, public, _, _ = gemini_apps
     lan_init = rpc_response(lan.post(
         "/mcp",
@@ -1263,7 +1306,7 @@ def test_v0111_server_info_name_is_ck_mcp(gemini_apps):
                          "clientInfo": {"name": "lan-test", "version": "1"}}},
         headers={"Accept": "application/json, text/event-stream"},
     ))
-    assert lan_init["result"]["serverInfo"]["name"] == "CK MCP"
+    assert lan_init["result"]["serverInfo"]["name"] == "Synology MCP"
 
     code = authorize_code(public)
     tok = public.post("/oauth/token", data={
@@ -1279,4 +1322,4 @@ def test_v0111_server_info_name_is_ck_mcp(gemini_apps):
         headers={"Accept": "application/json, text/event-stream",
                  "Authorization": "Bearer " + tok["access_token"]},
     ))
-    assert ext_init["result"]["serverInfo"]["name"] == "CK MCP"
+    assert ext_init["result"]["serverInfo"]["name"] == "Synology MCP"

@@ -36,10 +36,10 @@ On a Synology NAS managed by `nas-admin` ([NAS runbook](nas-deployment-managemen
 
 ## Permission Model: Read-Only Default vs. Optional Write Parity
 
-- **Visible Server Name:** The MCP `initialize` response (`serverInfo.name`) and the OAuth consent/redirect pages use the unified display name **`CK MCP`**.
-- **Initial HTTP `401` Scope Discovery & Chromium Callback Compatibility (`v0.11.1`):**
-  - When `MCP_OAUTH_GEMINI_ALLOW_WRITE=true` (or when Gemini is disabled), unauthenticated HTTP `401` responses on `/mcp` send `WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-protected-resource"` without forcing `scope="mcp:read"`. Per the MCP 2025-11-25 Authorization Specification, clients fall back to `scopes_supported` (`["mcp:read", "mcp:write"]`) from Protected Resource Metadata so clients without interactive HTTP `403` step-up (such as Gemini Web) can request `mcp:write` during initial consent.
-  - When Gemini is enabled in read-only mode (`MCP_OAUTH_GEMINI_ALLOW_WRITE=false`), HTTP `401` keeps `scope="mcp:read"` so new Gemini read-only connections do not request `mcp:write` and fail closed with `invalid_scope`.
+- **Visible OAuth Pages vs. Technical MCP Server Name (L-01):** The technical MCP `initialize` identifier (`serverInfo.name`) remains `"Synology MCP"` to preserve existing connector identities, while the visible OAuth consent and redirect pages display **`CK MCP`** / **`CK MCP Anmeldung`**.
+- **Initial HTTP `401` Scope Discovery & Chromium Callback Compatibility (`v0.11.1`, M-01):**
+  - Only when **both** Gemini CIMD is enabled **and** `MCP_OAUTH_GEMINI_ALLOW_WRITE=true`, unauthenticated HTTP `401` responses on `/mcp` send `WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-protected-resource"` without `scope="mcp:read"`. Per the MCP 2025-11-25 Authorization Specification, clients fall back to `scopes_supported` (`["mcp:read", "mcp:write"]`) from Protected Resource Metadata so clients without interactive HTTP `403` step-up (such as Gemini Web) can request `mcp:write` during initial consent.
+  - Whenever Gemini is disabled **or** `MCP_OAUTH_GEMINI_ALLOW_WRITE=false`, HTTP `401` keeps `scope="mcp:read"` unchanged (preserving existing ChatGPT, Claude, and Gemini read-only discovery behavior).
   - Existing HTTP `403 insufficient_scope` responses (`scope="mcp:read"` / `scope="mcp:read mcp:write"`) remain unchanged, and existing read-only tokens are never escalated automatically.
   - `POST /oauth/authorize` delivers the validated OAuth callback as an HTTP `200` HTML page with `Refresh: 0;url=<callback>` and strict `Content-Security-Policy: ... form-action 'self'` (matching `parqet_signin.py`), avoiding Chromium's silent `form-action` block on multi-hop redirects (`oauth-redirect.googleusercontent.com` → `gemini.google.com`) in Chrome and Edge without weakening CSP.
 - **Default (`MCP_OAUTH_GEMINI_ALLOW_WRITE=false`):** Strictly read-only at three independent layers: `/oauth/authorize` (`invalid_scope` for any write/admin scope), `tools/list` (hiding all non-allowed tools), and `tools/call` (server-side `insufficient_scope` and fail-closed `read_only_client_may_use` gate).
@@ -96,19 +96,20 @@ The SQLite schema of `/data/oauth.sqlite3` is **unchanged**, preserving compatib
 4. **Restoring an Older `/data` Backup:**
    - A `/data` backup taken while Gemini grants were active (`revoked=0`) does not contain later revocations. Before exposing the external listener after restoring such a backup, keep Gemini deactivated and run `oauth_admin.py revoke-client --client-id "<GEMINI_CLIENT_ID>"` against the restored database so revoked Gemini grants cannot be silently re-activated.
 
-## Live Acceptance Test Plan (`gemini.google.com`)
+## Live Acceptance Test Plan (`gemini.google.com`) (L-02)
 
-After an approved NAS deployment, execute the following live acceptance sequence against the real Google Gemini web interface:
+After an approved NAS deployment, execute the following live acceptance sequence against the real Google Gemini web interface (tested in Firefox, Chrome, and Edge):
 
-1. **Initial OAuth connection:** Add the custom MCP connector in `gemini.google.com` using the existing public MCP URL (`https://<host>/mcp`) with empty Client ID and Client Secret fields. Verify the CK MCP consent page shows the Google callback host and `mcp:read` only, then sign in.
-2. **Read-only MCP tool call:** Invoke a read-only tool (e.g., `current_time`, `web_search`) and confirm a valid response.
-3. **Write tool call with read-only token (with `MCP_OAUTH_GEMINI_ALLOW_WRITE=true`):** Trigger a reversible write tool (e.g., an OpenClaw test cron job or harmless reversible update) while holding only `mcp:read`. Verify CK MCP blocks execution with HTTP `403 insufficient_scope`.
-4. **Observe Gemini's HTTP 403 step-up reaction:**
-   - **If Gemini triggers step-up:** Proceed to step 5.
-   - **If Gemini does not support HTTP 403 step-up:** Do **not** implement an insecure workaround (such as silently broadening the global `401` challenge or weakening scope enforcement). Document the observed Gemini client limitation and keep Gemini in read-only mode (`MCP_OAUTH_GEMINI_ALLOW_WRITE=false`).
-5. **Re-consent with `mcp:write`:** Verify the consent screen explicitly shows the German `mcp:write` warning and approve consent.
-6. **Authorized write tool call:** Repeat the reversible, low-risk test write operation, verify success, and revert the test change.
-7. **Deactivation & revocation:** Reset `MCP_OAUTH_GEMINI_ALLOW_WRITE=false` (confirm immediate rejection of the Gemini write token) and/or run `oauth_admin.py revoke-client --client-id "<GEMINI_CLIENT_ID>"`; verify ChatGPT and Claude continue working without re-login.
+1. **OAuth authorization (two valid paths depending on client behavior):**
+   - **Variant A – Initial explicit Read/Write consent (`MCP_OAUTH_GEMINI_ALLOW_WRITE=true`):** Connect or reconnect the custom MCP connector using `https://<host>/mcp` with empty Client ID and Client Secret fields. Verify the CK MCP consent page shows the Google callback host and **explicitly displays the German `mcp:write` warning**, then approve consent.
+   - **Variant B – Initial Read consent + Write step-up:** Connect with `mcp:read` only, verify read-only tool calls succeed, invoke a write tool with the read-only token, confirm CK MCP blocks it with HTTP `403 insufficient_scope`, and — if the client initiates step-up — approve the subsequent consent screen displaying the German `mcp:write` warning.
+2. **Read-only MCP tool call:** Invoke a read-only tool (e.g., `current_time`, `web_search`, `openclaw_resources_list`, `openclaw_resource_get`) and confirm a valid response.
+3. **Controlled non-persisting write permission test (`dry_run=true`):**
+   - Read a writable config resource via `openclaw_resources_list` and `openclaw_resource_get` to obtain its `resource_id`, current `revision`, and current `data`.
+   - Call `openclaw_resource_update` once with the **exact unchanged `content`**, `expected_revision` set to the current revision, and **`dry_run=true`**.
+   - Verify HTTP `200` and non-persisting validation output (`wouldChange: false`, no file changes).
+   - **Never perform persisting test modifications (`dry_run=false`, test cron jobs, or other mutating writes) without separate explicit operator approval.**
+4. **Deactivation, rollback, and revocation:** Reset `MCP_OAUTH_GEMINI_ALLOW_WRITE=false` (confirm immediate rejection of the Gemini write token) and/or run `oauth_admin.py revoke-client --client-id "<GEMINI_CLIENT_ID>"`; verify ChatGPT and Claude continue working without re-login. Note that a plain container image rollback to `v0.11.0` does **not** revoke already-issued Gemini write grants in `/data/oauth.sqlite3`.
 
 ## Maintenance Notes
 
