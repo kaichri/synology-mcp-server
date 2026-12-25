@@ -36,6 +36,12 @@ On a Synology NAS managed by `nas-admin` ([NAS runbook](nas-deployment-managemen
 
 ## Permission Model: Read-Only Default vs. Optional Write Parity
 
+- **Visible Server Name:** The MCP `initialize` response (`serverInfo.name`) and the OAuth consent/redirect pages use the unified display name **`CK MCP`**.
+- **Initial HTTP `401` Scope Discovery & Chromium Callback Compatibility (`v0.11.1`):**
+  - When `MCP_OAUTH_GEMINI_ALLOW_WRITE=true` (or when Gemini is disabled), unauthenticated HTTP `401` responses on `/mcp` send `WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-protected-resource"` without forcing `scope="mcp:read"`. Per the MCP 2025-11-25 Authorization Specification, clients fall back to `scopes_supported` (`["mcp:read", "mcp:write"]`) from Protected Resource Metadata so clients without interactive HTTP `403` step-up (such as Gemini Web) can request `mcp:write` during initial consent.
+  - When Gemini is enabled in read-only mode (`MCP_OAUTH_GEMINI_ALLOW_WRITE=false`), HTTP `401` keeps `scope="mcp:read"` so new Gemini read-only connections do not request `mcp:write` and fail closed with `invalid_scope`.
+  - Existing HTTP `403 insufficient_scope` responses (`scope="mcp:read"` / `scope="mcp:read mcp:write"`) remain unchanged, and existing read-only tokens are never escalated automatically.
+  - `POST /oauth/authorize` delivers the validated OAuth callback as an HTTP `200` HTML page with `Refresh: 0;url=<callback>` and strict `Content-Security-Policy: ... form-action 'self'` (matching `parqet_signin.py`), avoiding Chromium's silent `form-action` block on multi-hop redirects (`oauth-redirect.googleusercontent.com` → `gemini.google.com`) in Chrome and Edge without weakening CSP.
 - **Default (`MCP_OAUTH_GEMINI_ALLOW_WRITE=false`):** Strictly read-only at three independent layers: `/oauth/authorize` (`invalid_scope` for any write/admin scope), `tools/list` (hiding all non-allowed tools), and `tools/call` (server-side `insufficient_scope` and fail-closed `read_only_client_may_use` gate).
 - **Optional Write Parity (`MCP_OAUTH_GEMINI_ALLOW_WRITE=true`):** Reuses the existing ChatGPT/Claude regular permission model (`mcp:read`, `mcp:write`, `offline_access`):
   - Existing read-only tokens stay strictly read-only and cannot escalate on refresh.

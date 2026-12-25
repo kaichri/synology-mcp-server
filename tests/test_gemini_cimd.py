@@ -154,14 +154,19 @@ def authorize_code(public, client_id=GEMINI_CLIENT_ID, redirect_uri=GEMINI_REDIR
     params = auth_params(client_id=client_id, redirect_uri=redirect_uri, **changes)
     response = public.get("/oauth/authorize", params=params, follow_redirects=False)
     assert response.status_code == 200, response.text
-    assert f"form-action 'self' https://{urlsplit(redirect_uri).hostname};" in response.headers["content-security-policy"]
+    assert "form-action 'self';" in response.headers["content-security-policy"]
     fields = dict(re.findall(r'name="(request_id|csrf)" value="([^"]+)"', response.text))
     fields.update(username="owner", password=PASSWORD, decision="allow")
     if "offline_access" in params.get("scope", "").split():
         fields["offline_access"] = "1"
     response = public.post("/oauth/authorize", data=fields, headers={"Origin": BASE}, follow_redirects=False)
-    assert response.status_code == 302, response.text
-    callback = urlsplit(response.headers["location"])
+    assert response.status_code == 200, response.text
+    refresh = response.headers.get("refresh", "")
+    assert refresh.startswith("0;url="), response.headers
+    assert "form-action 'self';" in response.headers["content-security-policy"]
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    callback = urlsplit(refresh.removeprefix("0;url="))
     assert callback._replace(query="").geturl() == redirect_uri
     query = parse_qs(callback.query)
     assert query["state"] == [params["state"]]
@@ -1158,3 +1163,120 @@ def test_disabling_gemini_allow_write_immediately_blocks_existing_write_tokens(t
             }).status_code == 400
     finally:
         oauth_w2.store.close()
+
+
+def test_v0111_401_scope_discovery_depends_on_allow_write_and_preserves_403_step_up(tmp_path, password_hash, gemini_cimd):
+    """401 omits scope when Gemini write is enabled (or Gemini disabled) and keeps scope=mcp:read in Gemini read-only mode."""
+    db_path = str(tmp_path / "oauth_v0111.sqlite3")
+    cfg_ro = OAuthConfig(
+        BASE, "owner", password_hash, database=db_path, legacy_token="",
+        gemini_client_id=GEMINI_CLIENT_ID, gemini_redirect_uri=GEMINI_REDIRECT, gemini_allow_write=False,
+    )
+    cfg_write = OAuthConfig(
+        BASE, "owner", password_hash, database=db_path, legacy_token="",
+        gemini_client_id=GEMINI_CLIENT_ID, gemini_redirect_uri=GEMINI_REDIRECT, gemini_allow_write=True,
+    )
+
+    # 1. Read-only mode: 401 keeps scope="mcp:read" so new Gemini read-only connections do not fail with invalid_scope.
+    _, ext_ro, oauth_ro = create_apps(mcp, cfg_ro)
+    try:
+        with TestClient(ext_ro, base_url=BASE) as public_ro:
+            unauth_ro = public_ro.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                                     "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                                                                "clientInfo": {"name": "gemini", "version": "1"}}},
+                                       headers={"Accept": "application/json, text/event-stream"})
+            assert unauth_ro.status_code == 401
+            assert unauth_ro.headers["www-authenticate"] == (
+                f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource", scope="mcp:read"')
+            # Explicit write request still fails closed in read-only mode.
+            denied_write = public_ro.get("/oauth/authorize", params=auth_params(scope="mcp:read mcp:write offline_access"),
+                                         follow_redirects=False)
+            assert denied_write.status_code == 302
+            assert parse_qs(urlsplit(denied_write.headers["location"]).query)["error"] == ["invalid_scope"]
+            # Read-only grant succeeds cleanly and is preserved across mode change.
+            ro_code = authorize_code(public_ro, scope="mcp:read offline_access")
+            ro_resp = public_ro.post("/oauth/token", data={
+                "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+                "code": ro_code, "redirect_uri": GEMINI_REDIRECT,
+                "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+            })
+            assert ro_resp.status_code == 200
+            ro_tok = ro_resp.json()
+            assert ro_tok["scope"] == "mcp:read offline_access"
+    finally:
+        oauth_ro.store.close()
+
+    # 2. Write-enabled mode: 401 omits scope="mcp:read" so clients discover scopes_supported (mcp:read, mcp:write).
+    _, ext_w, oauth_w = create_apps(mcp, cfg_write)
+    try:
+        with TestClient(ext_w, base_url=BASE) as public_w:
+            unauth_w = public_w.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                                   "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                                                              "clientInfo": {"name": "gemini", "version": "1"}}},
+                                     headers={"Accept": "application/json, text/event-stream"})
+            assert unauth_w.status_code == 401
+            assert unauth_w.headers["www-authenticate"] == (
+                f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource"')
+            assert "scope=" not in unauth_w.headers["www-authenticate"]
+
+            prm = public_w.get("/.well-known/oauth-protected-resource").json()
+            assert prm["scopes_supported"] == ["mcp:read", "mcp:write"]
+
+            # Existing read-only token is NOT escalated and still triggers 403 insufficient_scope on write calls.
+            ro_headers = initialize(public_w, ro_tok["access_token"])
+            step_up = public_w.post("/mcp", json={"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                                                  "params": {"name": "openclaw_resource_update", "arguments": {}}},
+                                    headers=ro_headers)
+            assert step_up.status_code == 403
+            assert 'error="insufficient_scope"' in step_up.headers["www-authenticate"]
+            assert 'scope="mcp:read mcp:write"' in step_up.headers["www-authenticate"]
+
+            # New Gemini authorization with discovered scopes displays write warning and uses Refresh redirect page.
+            consent = public_w.get("/oauth/authorize", params=auth_params(scope="mcp:read mcp:write offline_access"))
+            assert consent.status_code == 200
+            assert "Schreibende Werkzeuge verwenden" in consent.text
+            assert "form-action 'self';" in consent.headers["content-security-policy"]
+            assert "<title>CK MCP Anmeldung</title>" in consent.text
+            assert "<h1>CK MCP</h1>" in consent.text
+            assert "Synology MCP" not in consent.text
+
+            # Deny on POST also uses 200 + Refresh (Chromium form-action safe).
+            deny_fields = dict(re.findall(r'name="(request_id|csrf)" value="([^"]+)"', consent.text))
+            deny_fields["decision"] = "deny"
+            denied = public_w.post("/oauth/authorize", data=deny_fields, headers={"Origin": BASE}, follow_redirects=False)
+            assert denied.status_code == 200
+            assert denied.headers["refresh"].startswith("0;url=" + GEMINI_REDIRECT + "?")
+            assert "form-action 'self';" in denied.headers["content-security-policy"]
+            deny_q = parse_qs(urlsplit(denied.headers["refresh"].removeprefix("0;url=")).query)
+            assert deny_q["error"] == ["access_denied"] and deny_q["iss"] == [BASE]
+    finally:
+        oauth_w.store.close()
+
+
+def test_v0111_server_info_name_is_ck_mcp(gemini_apps):
+    """Initialize exposes unified serverInfo.name='CK MCP' on both LAN and OAuth listeners."""
+    lan, public, _, _ = gemini_apps
+    lan_init = rpc_response(lan.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
+              "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                         "clientInfo": {"name": "lan-test", "version": "1"}}},
+        headers={"Accept": "application/json, text/event-stream"},
+    ))
+    assert lan_init["result"]["serverInfo"]["name"] == "CK MCP"
+
+    code = authorize_code(public)
+    tok = public.post("/oauth/token", data={
+        "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+        "code": code, "redirect_uri": GEMINI_REDIRECT,
+        "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+    }).json()
+    ext_init = rpc_response(public.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
+              "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                         "clientInfo": {"name": "gemini-test", "version": "1"}}},
+        headers={"Accept": "application/json, text/event-stream",
+                 "Authorization": "Bearer " + tok["access_token"]},
+    ))
+    assert ext_init["result"]["serverInfo"]["name"] == "CK MCP"

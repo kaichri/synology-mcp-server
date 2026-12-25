@@ -438,14 +438,22 @@ class ToolSecurityMetadata:
         return result
 
 
-def auth_challenge(config, error=None, description=None, scope="mcp:read"):
+def auth_challenge(config, error=None, description=None, scope=None):
     value = ('Bearer resource_metadata="' + config.public_base_url
-             + f'/.well-known/oauth-protected-resource", scope="{scope}"')
+             + '/.well-known/oauth-protected-resource"')
+    if scope:
+        value += f', scope="{scope}"'
     if error:
         value += f', error="{error}"'
     if description:
         value += f', error_description="{description}"'
     return value
+
+
+def _initial_auth_scope(config):
+    # In Gemini read-only mode, hint mcp:read on 401 so clients falling back to
+    # scopes_supported do not request mcp:write and fail closed with invalid_scope.
+    return SCOPE_READ if (config.gemini_enabled and not config.gemini_allow_write) else None
 
 
 PROTOCOL_VERSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -569,14 +577,15 @@ class ExternalAuthorization:
         if not valid:
             if insufficient:
                 error = "insufficient_scope"
-            challenge = auth_challenge(self.oauth.config, error)
+            challenge_scope = SCOPE_READ if insufficient else _initial_auth_scope(self.oauth.config)
+            challenge = auth_challenge(self.oauth.config, error, scope=challenge_scope)
             body = {"error": error or "unauthorized"}
             # Keep the transport 401/403. Attach the SDK's tool-error result only
             # for identifiable tools/call requests; never execute an unauthenticated RPC.
             message = await self.rejected_tool_call(scope, receive)
             if message is not None:
                 description = "mcp:read scope is required" if insufficient else "Authenticate to access the private MCP server"
-                tool_challenge = auth_challenge(self.oauth.config, error or "invalid_token", description)
+                tool_challenge = auth_challenge(self.oauth.config, error or "invalid_token", description, scope=challenge_scope)
                 result = CallToolResult(content=[TextContent(type="text", text=description)],
                                         is_error=True, meta={"mcp/www_authenticate": [tool_challenge]})
                 body = {"jsonrpc": "2.0", "id": message["id"],

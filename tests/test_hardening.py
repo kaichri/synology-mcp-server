@@ -59,7 +59,11 @@ def test_tool_auth_challenge_keeps_transport_status(apps, kind):
     assert body["id"] == 44 and body["jsonrpc"] == "2.0" and body["result"]["isError"] is True
     challenge = body["result"]["_meta"]["mcp/www_authenticate"][0]
     assert f'resource_metadata="{BASE}/.well-known/oauth-protected-resource"' in challenge
-    assert 'scope="mcp:read"' in challenge and 'error_description="' in challenge
+    if kind == "scope":
+        assert 'scope="mcp:read"' in challenge and 'scope="mcp:read"' in response.headers["www-authenticate"]
+    else:
+        assert "scope=" not in challenge and "scope=" not in response.headers["www-authenticate"]
+    assert 'error_description="' in challenge
     assert ('error="insufficient_scope"' if kind == "scope" else 'error="invalid_token"') in challenge
     assert "test-invalid-token" not in response.text
     assert f'resource_metadata="{BASE}/.well-known/oauth-protected-resource"' in response.headers["www-authenticate"]
@@ -249,7 +253,9 @@ def test_oauth_security_headers_and_login_ux(apps):
         assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
         assert response.headers["permissions-policy"] == "camera=(), microphone=(), geolocation=()"
     page = responses[0].text
-    assert "Synology MCP Server" in page and "Ein MCP-Client möchte" in page
+    assert "<title>CK MCP Anmeldung</title>" in page
+    assert "<h1>CK MCP</h1>" in page and "Ein MCP-Client möchte" in page
+    assert "Synology MCP" not in page
     assert "Zugriff erlauben" in page and "Abbrechen" in page
     assert "automatisch erneuern" in page and "Lesen und Abrufen" in page
     assert CLIENT not in page and "<script" not in page

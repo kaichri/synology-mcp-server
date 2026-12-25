@@ -91,6 +91,16 @@ def auth_params(**changes):
     return params
 
 
+def post_redirect_target(response):
+    assert response.status_code == 200, response.text
+    refresh = response.headers.get("refresh", "")
+    assert refresh.startswith("0;url="), response.headers
+    assert "form-action 'self';" in response.headers["content-security-policy"]
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    return refresh.removeprefix("0;url=")
+
+
 def authorize(public, **changes):
     response = public.get("/oauth/authorize", params=auth_params(**changes), follow_redirects=False)
     assert response.status_code == 200, response.text
@@ -99,8 +109,7 @@ def authorize(public, **changes):
     if "offline_access" in auth_params(**changes)["scope"].split():
         fields["offline_access"] = "1"
     response = public.post("/oauth/authorize", data=fields, headers={"Origin": BASE}, follow_redirects=False)
-    assert response.status_code == 302, response.text
-    callback = urlsplit(response.headers["location"])
+    callback = urlsplit(post_redirect_target(response))
     assert callback._replace(query="").geturl() == auth_params(**changes)["redirect_uri"]
     query = parse_qs(callback.query)
     assert query["state"] == ["a-random-client-state"]
@@ -124,7 +133,7 @@ def test_login_referrer_policy_preserves_origin_and_rejects_null(apps, claude_ci
     response = public.get("/oauth/authorize", params=auth_params(client_id=client_id, redirect_uri=callback))
     assert response.status_code == 200
     assert response.headers["referrer-policy"] == "strict-origin"
-    assert f"form-action 'self' https://{host};" in response.headers["content-security-policy"]
+    assert "form-action 'self';" in response.headers["content-security-policy"]
     assert f"<strong>{host}</strong>" in response.text
     fields = dict(re.findall(r'name="(request_id|csrf)" value="([^"]+)"', response.text))
     fields.update(username="owner", password=PASSWORD, decision="allow")
@@ -132,9 +141,9 @@ def test_login_referrer_policy_preserves_origin_and_rejects_null(apps, claude_ci
     assert rejected.status_code == 403
     assert rejected.json()["error"] == "invalid_request"
     accepted = public.post("/oauth/authorize", data=fields, headers={"Origin": BASE}, follow_redirects=False)
-    assert accepted.status_code == 302
-    assert f"form-action 'self' https://{host};" in accepted.headers["content-security-policy"]
-    assert urlsplit(accepted.headers["location"]).hostname == host
+    target = post_redirect_target(accepted)
+    assert urlsplit(target).hostname == host
+    assert f"<strong>{host}</strong>" in accepted.text
 
 
 def tokens(public, **changes):
@@ -209,7 +218,8 @@ def test_lan_without_auth_and_external_requires_auth(apps):
     response = initialize(public)
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == (
-        f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource", scope="mcp:read"')
+        f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource"')
+    assert "scope=" not in response.headers["www-authenticate"]
     assert "result" in rpc_response(initialize(lan))
 
 
@@ -426,7 +436,8 @@ def test_claude_oauth_and_mcp_flow(apps, claude_cimd):
     _, public, oauth = apps
     discovery = initialize(public)
     assert discovery.status_code == 401
-    assert 'scope="mcp:read"' in discovery.headers["www-authenticate"]
+    assert f'resource_metadata="{BASE}/.well-known/oauth-protected-resource"' in discovery.headers["www-authenticate"]
+    assert "scope=" not in discovery.headers["www-authenticate"]
     resource = public.get("/.well-known/oauth-protected-resource").json()
     assert resource["resource"] == BASE + "/mcp"
     assert resource["authorization_servers"] == [BASE]
@@ -635,9 +646,16 @@ def test_denied_consent(apps):
     fields = dict(re.findall(r'name="(request_id|csrf)" value="([^"]+)"', response.text))
     fields["decision"] = "deny"
     response = public.post("/oauth/authorize", data=fields, headers={"Origin": BASE}, follow_redirects=False)
-    assert response.status_code == 302
-    params = parse_qs(urlsplit(response.headers["location"]).query)
+    params = parse_qs(urlsplit(post_redirect_target(response)).query)
     assert params["error"] == ["access_denied"] and params["iss"] == [BASE]
+
+
+def test_post_redirect_page_rejects_crlf(apps):
+    _, _, oauth = apps
+    for bad in ("https://chatgpt.com/cb\r\nX-Injected: 1", "https://chatgpt.com/cb\nX-Injected: 1"):
+        resp = oauth._post_redirect_page(bad)
+        assert resp.status_code == 500
+        assert "refresh" not in resp.headers
 
 
 def test_persistence_and_credentials_hashed(apps, config):
@@ -1040,9 +1058,9 @@ def test_offline_checkbox_final_scope_and_binding(apps, monkeypatch, requested, 
     if checked:
         fields["offline_access"] = "1"
     response = public.post("/oauth/authorize", data=fields, headers={"Origin": BASE}, follow_redirects=False)
-    assert response.status_code == 302
-    assert response.headers["location"].startswith(REDIRECT + "?")
-    params = parse_qs(urlsplit(response.headers["location"]).query)
+    target = post_redirect_target(response)
+    assert target.startswith(REDIRECT + "?")
+    params = parse_qs(urlsplit(target).query)
     assert params["state"] == ["a-random-client-state"]
     code = params["code"][0]
     row = oauth.store.one("SELECT * FROM codes WHERE hash=?", (digest(code),))
@@ -1068,9 +1086,9 @@ def test_offline_checkbox_rejects_invalid_values(apps, selection):
     fields = dict(re.findall(r'name="(request_id|csrf)" value="([^"]+)"', response.text))
     fields.update(username="owner", password=PASSWORD, decision="allow", offline_access=selection)
     response = public.post("/oauth/authorize", data=fields, headers={"Origin": BASE}, follow_redirects=False)
-    assert response.status_code in (302, 400)
-    if response.status_code == 302:
-        assert parse_qs(urlsplit(response.headers["location"]).query)["error"] == ["invalid_request"]
+    assert response.status_code in (200, 400)
+    if response.status_code == 200:
+        assert parse_qs(urlsplit(post_redirect_target(response)).query)["error"] == ["invalid_request"]
     assert oauth.store.one("SELECT COUNT(*) FROM codes")[0] == 0
 
 

@@ -290,7 +290,7 @@ def test_oauth_and_sdk_session_logs_are_canary_free(apps, capfd, level):
     assert_clean(text, *sessions, grant["access_token"], grant.get("refresh_token"))
     assert "code=" not in text and "state=" not in text
     assert "MCP session created" in text and "MCP session terminated" in text
-    assert "HTTP request GET -> 200" in text and "HTTP request POST -> 302" in text
+    assert "HTTP request GET -> 200" in text and "HTTP request POST -> 200" in text
 
 
 def test_cimd_fetch_url_is_not_logged(capfd, level):

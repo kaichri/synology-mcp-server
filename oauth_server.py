@@ -71,11 +71,6 @@ def valid_redirect(client_id, uri):
     return bool(CHATGPT_CLIENT_ID.fullmatch(client_id) and CHATGPT_REDIRECT.fullmatch(uri))
 
 
-def consent_csp(callback_host):
-    return SECURITY_HEADERS["Content-Security-Policy"].replace(
-        "form-action 'self'", f"form-action 'self' https://{callback_host}")
-
-
 def _valid_gemini_metadata_redirect(client_id, uri):
     if not isinstance(uri, str) or len(uri) > 512:
         return False
@@ -421,9 +416,6 @@ class OAuthService(AuthorizationServer):
             params.append(("iss", self.config.public_base_url))
             headers["Location"] = urlunsplit(parts._replace(query=urlencode(params)))
         headers.update(SECURITY_HEADERS)
-        if "Location" in headers:
-            # Chromium checks form-action across the POST redirect chain.
-            headers["Content-Security-Policy"] = consent_csp(parts.hostname)
         if isinstance(body, dict):
             return JSONResponse(body, status_code=status, headers=headers)
         return Response(body, status_code=status, headers=headers)
@@ -527,8 +519,8 @@ class OAuthService(AuthorizationServer):
                   "offline_access": "Verbindung ohne erneute Anmeldung automatisch erneuern"}
         permissions = "".join("<li>" + escape(labels[s]) + "</li>" for s in scope.split()
                               if s != "offline_access")
-        page = f'''<!doctype html><html lang="de"><meta charset="utf-8"><title>MCP Anmeldung</title>
-<h1>Synology MCP Server</h1><p>Ein MCP-Client möchte auf deinen privaten MCP-Server zugreifen.</p>
+        page = f'''<!doctype html><html lang="de"><meta charset="utf-8"><title>CK MCP Anmeldung</title>
+<h1>CK MCP</h1><p>Ein MCP-Client möchte auf deinen privaten CK MCP-Server zugreifen.</p>
 <p>Nach der Anmeldung geht es zurück zu <strong>{escape(callback_host)}</strong>.</p>
 <p>Mit deiner Anmeldung erlaubst du folgende Berechtigungen:</p><ul>{permissions}</ul>
 <form method="post" action="{escape(self.config.public_base_url)}/oauth/authorize">
@@ -543,8 +535,7 @@ Verbindung ohne erneute Anmeldung automatisch erneuern</label>
 <button name="decision" value="deny" formnovalidate>Abbrechen</button></form></html>'''
         # Form POSTs need the real Origin for CSRF validation. Never disclose
         # the authorization URL's path or query in the Referer header.
-        response = HTMLResponse(page, headers={**SECURITY_HEADERS,
-            "Referrer-Policy": "strict-origin", "Content-Security-Policy": consent_csp(callback_host)})
+        response = HTMLResponse(page, headers={**SECURITY_HEADERS, "Referrer-Policy": "strict-origin"})
         response.set_cookie(COOKIE, csrf, max_age=300, secure=True, httponly=True, samesite="lax", path="/")
         return response
 
@@ -596,8 +587,26 @@ Verbindung ohne erneute Anmeldung automatisch erneuern</label>
         req = self.oauth_request("GET", "/oauth/authorize", pending_params)
         with self.resolved_client(req.payload.client_id):
             response = self._authorize_consent(req, form, user, pending_params)
+        if response.status_code == 302 and "location" in response.headers:
+            response = self._post_redirect_page(response.headers["location"])
         response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
         return response
+
+    def _post_redirect_page(self, location):
+        # Not a 302 redirect: Chromium applies form-action across the entire POST
+        # redirect chain and silently blocks multi-hop callbacks (such as Google's
+        # oauth-redirect.googleusercontent.com -> gemini.google.com). A 200 HTML
+        # page with Refresh starts a new navigation, matching parqet_signin.py
+        # without weakening Content-Security-Policy.
+        if "\r" in location or "\n" in location:
+            return self.error("server_error", 500)
+        host = urlsplit(location).hostname or ""
+        page = (
+            '<!doctype html><html lang="de"><meta charset="utf-8"><title>CK MCP Anmeldung</title>'
+            f'<p>Weiterleitung zu <strong>{html.escape(host)}</strong>.</p>'
+            f'<p><a href="{html.escape(location)}">Weiter</a></p></html>'
+        )
+        return HTMLResponse(page, status_code=200, headers={**SECURITY_HEADERS, "Refresh": "0;url=" + location})
 
     def _authorize_consent(self, req, form, user, pending_params):
         try:
