@@ -16,6 +16,40 @@ from argon2 import extract_parameters, Type
 
 
 OPENCLAW_SEARCH_TOKEN_PATH = "/openclaw-job-configs/.openclaw-search-token"
+GEMINI_CIMD_CLIENT_ID_RE = re.compile(
+    r"https://accountlinking\.google\.com/clientidmetadata/user_bound_provider/(user_bound_custom-mcp-[A-Za-z0-9_-]{8,128})"
+)
+GEMINI_CIMD_REDIRECT_URI_RE = re.compile(
+    r"https://oauth-redirect\.googleusercontent\.com/r/(user_bound_custom-mcp-[A-Za-z0-9_-]{8,128})"
+)
+
+
+def validate_gemini_cimd(client_id: str, redirect_uri: str) -> tuple[str, str]:
+    if not client_id and not redirect_uri:
+        return "", ""
+    client_match = (
+        GEMINI_CIMD_CLIENT_ID_RE.fullmatch(client_id)
+        if isinstance(client_id, str) and len(client_id) <= 512
+        else None
+    )
+    if not client_match:
+        raise ValueError(
+            "MCP_OAUTH_GEMINI_CLIENT_ID must be an exact Google accountlinking CIMD URL"
+        )
+    redirect_match = (
+        GEMINI_CIMD_REDIRECT_URI_RE.fullmatch(redirect_uri)
+        if isinstance(redirect_uri, str) and len(redirect_uri) <= 512
+        else None
+    )
+    if not redirect_match:
+        raise ValueError(
+            "MCP_OAUTH_GEMINI_REDIRECT_URI must be an exact Google oauth-redirect URI"
+        )
+    if client_match.group(1) != redirect_match.group(1):
+        raise ValueError(
+            "MCP_OAUTH_GEMINI_REDIRECT_URI must match the provider ID of MCP_OAUTH_GEMINI_CLIENT_ID"
+        )
+    return client_id, redirect_uri
 
 
 def _valid_search_token(value):
@@ -228,6 +262,8 @@ class OAuthConfig:
     legacy_token: str = ""
     allow_legacy_token: bool = True
     openclaw_search_token: str = field(default="", repr=False)
+    gemini_client_id: str = ""
+    gemini_redirect_uri: str = ""
 
     def __post_init__(self):
         try:
@@ -269,6 +305,11 @@ class OAuthConfig:
                 raise ValueError(
                     "OPENCLAW_SEARCH_CLIENT_TOKEN must differ from MCP_AUTH_TOKEN"
                 )
+        validate_gemini_cimd(self.gemini_client_id, self.gemini_redirect_uri)
+
+    @property
+    def gemini_enabled(self) -> bool:
+        return bool(self.gemini_client_id and self.gemini_redirect_uri)
 
     @property
     def resource(self):
@@ -290,4 +331,6 @@ class OAuthConfig:
             legacy_token=secret("MCP_AUTH_TOKEN"),
             allow_legacy_token=boolean_env("MCP_ALLOW_LEGACY_TOKEN", True),
             openclaw_search_token=search_token,
+            gemini_client_id=os.environ.get("MCP_OAUTH_GEMINI_CLIENT_ID", "").strip(),
+            gemini_redirect_uri=os.environ.get("MCP_OAUTH_GEMINI_REDIRECT_URI", "").strip(),
         )

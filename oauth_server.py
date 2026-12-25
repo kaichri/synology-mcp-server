@@ -1,7 +1,8 @@
 """Authlib authorization-code/PKCE and refresh grants, adapted to Starlette.
 
-CIMD is restricted to trusted ChatGPT and Claude client IDs.
-No DCR endpoint, implicit grant, password grant or bearer-token forwarding.
+CIMD is restricted to trusted ChatGPT, Claude, and optionally an exact
+configured Google Gemini client ID. No DCR endpoint, implicit grant, password
+grant or bearer-token forwarding.
 """
 from contextlib import contextmanager
 import html
@@ -41,6 +42,12 @@ SCOPE_OFFLINE = "offline_access"
 ADVERTISED_SCOPES = [SCOPE_READ, SCOPE_WRITE, SCOPE_OFFLINE]
 SCOPES = [SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN_READ, SCOPE_ADMIN_WRITE, SCOPE_OFFLINE]
 ADMIN_SCOPES = frozenset({SCOPE_ADMIN_READ, SCOPE_ADMIN_WRITE})
+READ_ONLY_CLIENT_SCOPES = frozenset({SCOPE_READ, SCOPE_OFFLINE})
+GEMINI_METADATA_REDIRECT_HOSTS = (
+    "oauth-redirect.googleusercontent.com",
+    "oauth-redirect-sandbox.googleusercontent.com",
+    "oauth-redirect-test.googleusercontent.com",
+)
 COOKIE = "__Host-mcp-consent"
 SECURITY_HEADERS = {
     "Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer",
@@ -66,6 +73,17 @@ def valid_redirect(client_id, uri):
 def consent_csp(callback_host):
     return SECURITY_HEADERS["Content-Security-Policy"].replace(
         "form-action 'self'", f"form-action 'self' https://{callback_host}")
+
+
+def _valid_gemini_metadata_redirect(client_id, uri):
+    if not isinstance(uri, str) or len(uri) > 512:
+        return False
+    provider_id = client_id.rsplit("/", 1)[-1]
+    return uri in {
+        f"https://{host}/{prefix}/{provider_id}"
+        for host in GEMINI_METADATA_REDIRECT_HOSTS
+        for prefix in ("r", "a")
+    }
 
 
 class Client(ClientMixin):
@@ -103,6 +121,27 @@ class Client(ClientMixin):
         # Trusted CIMD documents may omit refresh_token despite using refresh.
         return (grant_type in {"authorization_code", "refresh_token"}
                 and "authorization_code" in self.metadata.get("grant_types", ["authorization_code"]))
+
+
+class ReadOnlyCIMDClient(Client):
+    """CIMD public client pinned to one exact redirect URI and read-only scopes."""
+
+    def __init__(self, client_id, metadata, allowed_redirect_uri):
+        super().__init__(client_id, metadata)
+        self.allowed_redirect_uri = allowed_redirect_uri
+
+    def check_redirect_uri(self, uri):
+        return (
+            isinstance(uri, str)
+            and uri == self.allowed_redirect_uri
+            and uri in self.metadata["redirect_uris"]
+        )
+
+    def get_allowed_scope(self, scope):
+        scopes = scope.split() if scope else [SCOPE_READ]
+        if not set(scopes) <= READ_ONLY_CLIENT_SCOPES:
+            raise InvalidScopeError("This client is restricted to read-only scopes")
+        return " ".join(scopes)
 
 
 class Credential(SimpleNamespace):
@@ -163,7 +202,7 @@ class CodeGrant(AuthorizationCodeGrant):
     def validate_authorization_request(self):
         redirect = super().validate_authorization_request()
         data = self.request.payload.data
-        if not data.get("state") or len(data["state"]) > 2048:
+        if not data.get("state") or len(data["state"]) > 4096:
             raise InvalidRequestError("state is required", redirect_uri=redirect)
         self.server.validate_resource(data, redirect)
         return redirect
@@ -261,19 +300,37 @@ class OAuthService(AuthorizationServer):
         finally:
             del self._resolved.snapshot
 
+    def is_gemini_client(self, client_id):
+        return (
+            self.config.gemini_enabled
+            and isinstance(client_id, str)
+            and secrets.compare_digest(client_id, self.config.gemini_client_id)
+        )
+
+    def is_read_only_client(self, client_id):
+        return self.is_gemini_client(client_id)
+
+    def _build_client(self, client_id, metadata, is_gemini):
+        if is_gemini:
+            return ReadOnlyCIMDClient(client_id, metadata, self.config.gemini_redirect_uri)
+        return Client(client_id, metadata)
+
     def query_client(self, client_id):
         snapshot = getattr(self._resolved, "snapshot", None)
         if snapshot is not None:
             # Fail closed for any other client ID instead of resolving it under the lock.
             return snapshot[1] if client_id == snapshot[0] else None
+        is_gemini = self.is_gemini_client(client_id)
         if not isinstance(client_id, str) or (
-                client_id != CLAUDE_CLIENT_ID and not CHATGPT_CLIENT_ID.fullmatch(client_id)):
+                not is_gemini
+                and client_id != CLAUDE_CLIENT_ID
+                and not CHATGPT_CLIENT_ID.fullmatch(client_id)):
             return None
         now = time.time()
         cached = self.store.one("SELECT * FROM clients WHERE id=?", (client_id,))
         if cached and cached["fetched"] + 3600 > now:
-            return Client(client_id, json.loads(cached["metadata"]))
-        stale_client = (Client(client_id, json.loads(cached["metadata"]))
+            return self._build_client(client_id, json.loads(cached["metadata"]), is_gemini)
+        stale_client = (self._build_client(client_id, json.loads(cached["metadata"]), is_gemini)
                         if cached and cached["fetched"] + 86400 > now else None)
         try:
             # Exact trusted origin, no redirects, no ambient proxy credentials, bounded body.
@@ -292,14 +349,24 @@ class OAuthService(AuthorizationServer):
             if metadata.get("client_id") != client_id:
                 return None
             redirects = metadata.get("redirect_uris")
-            if (not isinstance(redirects, list) or not 1 <= len(redirects) <= 20
-                    or not all(valid_redirect(client_id, uri) for uri in redirects)):
-                return None
-            if client_id == CLAUDE_CLIENT_ID:
+            if is_gemini:
+                if (not isinstance(redirects, list) or not 1 <= len(redirects) <= 20
+                        or not all(_valid_gemini_metadata_redirect(client_id, uri) for uri in redirects)
+                        or self.config.gemini_redirect_uri not in redirects):
+                    return None
                 name = metadata.get("client_name")
                 if (not isinstance(name, str) or not name.strip()
                         or metadata.get("token_endpoint_auth_method") != "none"):
                     return None
+            else:
+                if (not isinstance(redirects, list) or not 1 <= len(redirects) <= 20
+                        or not all(valid_redirect(client_id, uri) for uri in redirects)):
+                    return None
+                if client_id == CLAUDE_CLIENT_ID:
+                    name = metadata.get("client_name")
+                    if (not isinstance(name, str) or not name.strip()
+                            or metadata.get("token_endpoint_auth_method") != "none"):
+                        return None
             methods = metadata.get("token_endpoint_auth_methods_supported")
             if methods is None:
                 methods = [metadata.get("token_endpoint_auth_method", "none")]
@@ -312,7 +379,7 @@ class OAuthService(AuthorizationServer):
                     or not isinstance(response_types, list) or "code" not in response_types):
                 return None
             self.store.cache_client(client_id, metadata)
-            return Client(client_id, metadata)
+            return self._build_client(client_id, metadata, is_gemini)
         except httpx.TransportError:
             return stale_client
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):

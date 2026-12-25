@@ -334,6 +334,8 @@ class ToolSecurityMetadata:
         if ctx.method == "tools/list" and isinstance(result, dict) and "tools" in result:
             external = oauth is not None
             scopes = (ctx.request.scope.get("mcp_oauth_scopes") or set()) if ctx.request is not None else set()
+            client_id = ctx.request.scope.get("mcp_oauth_client_id") if ctx.request is not None else None
+            read_only_client = bool(external and oauth.is_read_only_client(client_id))
             tools = []
             mirrored = []
             if external and identity:
@@ -361,6 +363,8 @@ class ToolSecurityMetadata:
                     if tool.get("name") in ADMIN_WRITE_TOOLS and SCOPE_ADMIN_WRITE not in scopes:
                         continue
                     req_scope = required_scope(tool.get("name"))
+                    if read_only_client and req_scope != SCOPE_READ:
+                        continue
                     schemes = [{"type": "oauth2", "scopes": [req_scope]}]
                 else:
                     schemes = [{"type": "noauth"}]
@@ -541,6 +545,7 @@ class ExternalAuthorization:
         scope["mcp_external_oauth"] = self.oauth
         scope["mcp_oauth_scopes"] = token_scopes
         if not legacy_used:
+            scope["mcp_oauth_client_id"] = claims["client_id"]
             if (claims["client_id"] == CLAUDE_CLIENT_ID and SCOPE_WRITE not in token_scopes
                     and scope["method"] == "POST"):
                 message, receive = await self.peek_message(receive)
@@ -721,6 +726,7 @@ _STARTUP_FIELDS = frozenset({
     "MCP_ALLOW_LEGACY_TOKEN", "MCP_OAUTH_USERNAME_FILE", "MCP_OAUTH_PASSWORD_HASH_FILE",
     "MCP_AUTH_TOKEN_FILE", "OPENCLAW_SEARCH_CLIENT_TOKEN", "OPENCLAW_SEARCH_CLIENT_TOKEN_FILE",
     "OPENCLAW_SEARCH_TOKEN_PATH",
+    "MCP_OAUTH_GEMINI_CLIENT_ID", "MCP_OAUTH_GEMINI_REDIRECT_URI",
 })
 
 
