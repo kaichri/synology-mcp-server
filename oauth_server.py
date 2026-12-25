@@ -305,7 +305,7 @@ class OAuthService(AuthorizationServer):
         return (
             self.config.gemini_enabled
             and isinstance(client_id, str)
-            and secrets.compare_digest(client_id, self.config.gemini_client_id)
+            and client_id == self.config.gemini_client_id
         )
 
     def is_allowed_client_id(self, client_id):

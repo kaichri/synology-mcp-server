@@ -55,20 +55,28 @@ Gemini is enforced as strictly read-only at three independent layers: `/oauth/au
 
 ## Deactivation, Client-Specific Revocation & Rollback
 
-The SQLite schema of `/data/oauth.sqlite3` is **unchanged**, preserving full compatibility with `nas-admin`'s `schema` rollback strategy.
+The SQLite schema of `/data/oauth.sqlite3` is **unchanged**, preserving compatibility with `nas-admin`'s `schema` rollback strategy. No new generic administration infrastructure is added and no global `revoke-all` is required.
 
-1. **Immediate Deactivation (no global `revoke-all` needed):**
-   - Deactivate Gemini via `nas plan configure ck-mcp` with both `MCP_OAUTH_GEMINI_CLIENT_ID: ""` and `MCP_OAUTH_GEMINI_REDIRECT_URI: ""`.
-   - `OAuthService.verify_access()` checks `is_allowed_client_id(claims["client_id"])`, so existing Gemini **access tokens** and **refresh tokens** are rejected immediately after restart, while ChatGPT and Claude tokens remain valid.
-2. **Permanent Client-Specific Revocation (survives reactivation & predecessor rollback):**
-   - Run offline inside the container or against `/data/oauth.sqlite3`:
+> [!IMPORTANT]
+> **Deactivation is not permanent revocation.** Clearing `MCP_OAUTH_GEMINI_CLIENT_ID` and `MCP_OAUTH_GEMINI_REDIRECT_URI` immediately blocks Gemini access and refresh tokens on images that include `OAuthService.verify_access()` client-allowlist enforcement, but leaves `revoked=0` in `/data/oauth.sqlite3`.
+
+### Authorized Operational Procedure (Existing NAS Management Boundary)
+
+1. **Immediate Deactivation (ChatGPT & Claude unaffected):**
+   - Apply a `ck-mcp` overlay via `nas plan configure ck-mcp` → `nas apply configure ck-mcp --approved <Plan-Hash>` with both `MCP_OAUTH_GEMINI_CLIENT_ID: ""` and `MCP_OAUTH_GEMINI_REDIRECT_URI: ""`.
+   - `OAuthService.verify_access()` rejects Gemini access tokens immediately and `/oauth/token` rejects Gemini refresh tokens immediately; ChatGPT and Claude tokens remain valid.
+2. **Permanent Client-Specific Revocation (required before predecessor rollback or permanent offboarding):**
+   - Execute `oauth_admin.py revoke-client` inside the running `ck-mcp` container (or offline against `/data/oauth.sqlite3`) via authorized NAS admin access:
      ```bash
-     python oauth_admin.py revoke-client --client-id "https://accountlinking.google.com/clientidmetadata/user_bound_provider/user_bound_custom-mcp-<PROVIDER_ID>"
+     docker exec synology-mcp python oauth_admin.py revoke-client --client-id "https://accountlinking.google.com/clientidmetadata/user_bound_provider/user_bound_custom-mcp-<PROVIDER_ID>"
      ```
-   - Permanently marks all Gemini tokens as `revoked=1`, marks Gemini codes as `used=1`, deletes pending Gemini consent flows, and clears cached Gemini metadata—without affecting ChatGPT, Claude, or the legacy bearer token. Re-enabling Gemini later never re-activates revoked tokens.
-3. **Rollback to Predecessor Container:**
-   - Run `oauth_admin.py revoke-client` **before** rolling back to a predecessor image that predates the `verify_access()` client-allowlist check. Once revoked in SQLite, even the predecessor container rejects all Gemini access and refresh tokens immediately. (Without prior `revoke-client`, the predecessor rejects refresh tokens immediately, while unexpired access tokens would remain valid until their remaining TTL of at most `MCP_ACCESS_TOKEN_SECONDS`.)
+   - Permanently sets `tokens.revoked=1` and `codes.used=1` for that exact `client_id`, deletes pending consent entries for that client, and removes its cached metadata. ChatGPT, Claude, and legacy bearer tokens are untouched. Re-enabling Gemini later never re-activates revoked tokens.
+3. **Rollback to a Predecessor Container (`nas plan rollback ck-mcp`):**
+   - **Always run step 2 (`revoke-client`) before rolling back** to a predecessor image that predates the `verify_access()` client-allowlist check. Once persisted in SQLite (`revoked=1`), the predecessor container also rejects all Gemini access and refresh tokens immediately while ChatGPT and Claude continue working.
+4. **Restoring an Older `/data` Backup:**
+   - A `/data` backup taken while Gemini grants were active (`revoked=0`) does not contain later revocations. Before exposing the external listener after restoring such a backup, keep Gemini deactivated and run `oauth_admin.py revoke-client --client-id "<GEMINI_CLIENT_ID>"` against the restored database so revoked Gemini grants cannot be silently re-activated.
 
 ## Maintenance Notes
 
-- **Windows SQLite temp-dir behavior (L-03):** Existing Windows test runs can leave SQLite WAL/SHM handles open briefly in shared temp directories; running `pytest` with a dedicated `--basetemp` directory avoids transient Windows file-lock collisions. This is tracked as a separate existing maintenance topic unrelated to Gemini CIMD.
+- **SQLite URI path encoding (L-03):** Opening SQLite paths via `file:` URIs without proper URI path encoding is a cross-platform issue (affecting paths with special characters across operating systems). It is tracked as a separate maintenance item with no unrelated changes in this release.
+- **Windows vs. Linux test coverage:** On Windows hosts, 14 skip messages cover 200 Linux/POSIX-specific test cases (POSIX ownership/modes/locks, Linux root fixtures, `SIGKILL`, `resource`), which are executed separately in a Linux environment.

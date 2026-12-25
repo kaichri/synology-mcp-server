@@ -37,7 +37,16 @@ GEMINI_CLIENT_ID = f"https://accountlinking.google.com/clientidmetadata/user_bou
 GEMINI_REDIRECT = f"https://oauth-redirect.googleusercontent.com/r/{TEST_PROVIDER_ID}"
 GEMINI_SANDBOX_REDIRECT = f"https://oauth-redirect-sandbox.googleusercontent.com/r/{TEST_PROVIDER_ID}"
 GEMINI_TEST_REDIRECT = f"https://oauth-redirect-test.googleusercontent.com/r/{TEST_PROVIDER_ID}"
+GEMINI_SANDBOX_ALT_REDIRECT = f"https://oauth-redirect-sandbox.googleusercontent.com/a/{TEST_PROVIDER_ID}"
+GEMINI_TEST_ALT_REDIRECT = f"https://oauth-redirect-test.googleusercontent.com/a/{TEST_PROVIDER_ID}"
 GEMINI_ALT_PATH_REDIRECT = f"https://oauth-redirect.googleusercontent.com/a/{TEST_PROVIDER_ID}"
+GEMINI_NON_PROD_REDIRECTS = (
+    GEMINI_SANDBOX_REDIRECT,
+    GEMINI_TEST_REDIRECT,
+    GEMINI_SANDBOX_ALT_REDIRECT,
+    GEMINI_TEST_ALT_REDIRECT,
+    GEMINI_ALT_PATH_REDIRECT,
+)
 OTHER_GEMINI_CLIENT_ID = "https://accountlinking.google.com/clientidmetadata/user_bound_provider/user_bound_custom-mcp-99999999999999999999other"
 
 GEMINI_META = {
@@ -47,8 +56,8 @@ GEMINI_META = {
         GEMINI_SANDBOX_REDIRECT,
         GEMINI_TEST_REDIRECT,
         GEMINI_REDIRECT,
-        f"https://oauth-redirect-sandbox.googleusercontent.com/a/{TEST_PROVIDER_ID}",
-        f"https://oauth-redirect-test.googleusercontent.com/a/{TEST_PROVIDER_ID}",
+        GEMINI_SANDBOX_ALT_REDIRECT,
+        GEMINI_TEST_ALT_REDIRECT,
         GEMINI_ALT_PATH_REDIRECT,
     ],
     "token_endpoint_auth_method": "none",
@@ -347,15 +356,45 @@ def test_gemini_cimd_full_oauth_flow_refresh_and_revoke(gemini_apps):
 
 
 @pytest.mark.parametrize("disallowed_redirect", [
-    GEMINI_SANDBOX_REDIRECT,
-    GEMINI_TEST_REDIRECT,
-    GEMINI_ALT_PATH_REDIRECT,
+    *GEMINI_NON_PROD_REDIRECTS,
     "https://evil.example/cb",
 ])
 def test_gemini_cimd_pins_runtime_redirect_to_exact_configured_uri(gemini_apps, disallowed_redirect):
     _, public, _, _ = gemini_apps
     resp = public.get("/oauth/authorize", params=auth_params(redirect_uri=disallowed_redirect))
     assert resp.status_code == 400
+
+
+@pytest.mark.parametrize("non_ascii_id", [
+    "gemini-ümlaut",
+    f"https://accountlinking.google.com/clientidmetadata/user_bound_provider/{TEST_PROVIDER_ID}-ü",
+    "https://accountlinking.google.com/clientidmetadata/user_bound_provider/user_bound_custom-mcp-🔐",
+])
+def test_non_ascii_client_id_rejected_cleanly_without_500(gemini_apps, non_ascii_id):
+    _, public, oauth, requested = gemini_apps
+
+    auth_resp = public.get("/oauth/authorize", params=auth_params(client_id=non_ascii_id))
+    assert auth_resp.status_code == 400
+    assert auth_resp.json()["error"] == "invalid_client"
+
+    token_resp = public.post("/oauth/token", data={
+        "grant_type": "authorization_code",
+        "client_id": non_ascii_id,
+        "code": "fake-code",
+        "redirect_uri": GEMINI_REDIRECT,
+        "code_verifier": VERIFIER,
+        "resource": BASE + "/mcp",
+    })
+    assert token_resp.status_code in (400, 401)
+    assert token_resp.json()["error"] == "invalid_client"
+
+    revoke_resp = public.post("/oauth/revoke", data={"client_id": non_ascii_id, "token": "fake-token"})
+    assert revoke_resp.status_code == 401
+    assert revoke_resp.json()["error"] == "invalid_client"
+
+    assert oauth.is_gemini_client(non_ascii_id) is False
+    assert oauth.is_allowed_client_id(non_ascii_id) is False
+    assert requested == []
 
 
 def test_gemini_cimd_enforces_pkce_resource_and_read_only_scopes(gemini_apps):
@@ -677,8 +716,8 @@ def test_gemini_code_binding_replay_and_scope_escalation_blocked(gemini_apps):
     _, public, _, _ = gemini_apps
     code = authorize_code(public)
 
-    # Wrong redirect_uri (including Google sandbox URI) -> rejected
-    for bad_redir in (GEMINI_SANDBOX_REDIRECT, GEMINI_TEST_REDIRECT, GEMINI_ALT_PATH_REDIRECT):
+    # Wrong redirect_uri (all 5 non-production Google URIs) -> rejected on /oauth/token
+    for bad_redir in GEMINI_NON_PROD_REDIRECTS:
         assert public.post("/oauth/token", data={
             "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
             "code": code, "redirect_uri": bad_redir, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
