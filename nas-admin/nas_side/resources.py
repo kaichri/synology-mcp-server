@@ -48,6 +48,13 @@ OPENPORTFOLIO_ENV_KEYS = (
     "OPENPORTFOLIO_URL", "OPENPORTFOLIO_OPERATORS", "OPENPORTFOLIO_TIMEOUT_SECONDS",
     OPENPORTFOLIO_READ_ENV, OPENPORTFOLIO_WRITE_ENV,
 )
+GEMINI_CIMD_ENV_KEYS = ("MCP_OAUTH_GEMINI_CLIENT_ID", "MCP_OAUTH_GEMINI_REDIRECT_URI")
+GEMINI_CIMD_CLIENT_ID_RE = re.compile(
+    r"https://accountlinking\.google\.com/clientidmetadata/user_bound_provider/(user_bound_custom-mcp-[A-Za-z0-9_-]{8,128})"
+)
+GEMINI_CIMD_REDIRECT_URI_RE = re.compile(
+    r"https://oauth-redirect\.googleusercontent\.com/r/(user_bound_custom-mcp-[A-Za-z0-9_-]{8,128})"
+)
 OPENPORTFOLIO_UID = 10001
 OPENPORTFOLIO_GID = 10001
 DNS_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
@@ -1654,6 +1661,23 @@ def _validate_openportfolio_ck_env(patch, extra_hosts=None):
         _validate_openportfolio_extra_hosts(extra_hosts, hostname)
 
 
+def _validate_gemini_cimd_ck_env(patch):
+    present = [k for k in GEMINI_CIMD_ENV_KEYS if k in patch]
+    if not present:
+        return
+    ops.require(len(present) == len(GEMINI_CIMD_ENV_KEYS), "incomplete gemini cimd configuration")
+    client_id = patch["MCP_OAUTH_GEMINI_CLIENT_ID"]
+    redirect_uri = patch["MCP_OAUTH_GEMINI_REDIRECT_URI"]
+    ops.require(type(client_id) is str and type(redirect_uri) is str, "invalid gemini cimd setting")
+    if client_id == "" and redirect_uri == "":
+        return
+    ops.require(len(client_id) <= 512 and len(redirect_uri) <= 512, "invalid gemini cimd setting")
+    client_match = GEMINI_CIMD_CLIENT_ID_RE.fullmatch(client_id)
+    redirect_match = GEMINI_CIMD_REDIRECT_URI_RE.fullmatch(redirect_uri)
+    ops.require(bool(client_match) and bool(redirect_match) and client_match.group(1) == redirect_match.group(1),
+                "invalid gemini cimd setting")
+
+
 def validate_overlay(service, changes):
     if scoped_profile(service, changes):
         return
@@ -1669,6 +1693,7 @@ def validate_overlay(service, changes):
     ops.require(isinstance(patch, dict), "invalid environment")
     if service == "ck-mcp":
         _validate_openportfolio_ck_env(patch, changes.get("extra_hosts"))
+        _validate_gemini_cimd_ck_env(patch)
     for key, value in patch.items():
         if service == "worker-mcp" and key.startswith(("WORKER_ROUTE_", "WORKER_ROUTES")):
             _validate_worker_setting(key, value)
@@ -1682,6 +1707,8 @@ def validate_overlay(service, changes):
             ops.require(value == PRECHECK_TARGET, "invalid precheck token path")
             continue
         if service == "ck-mcp" and key in OPENPORTFOLIO_ENV_KEYS:
+            continue
+        if service == "ck-mcp" and key in GEMINI_CIMD_ENV_KEYS:
             continue
         if service == "ck-mcp" and key in (
                 "SEARCH_MULTI_ENABLED", "SEARCH_AGGREGATION_ENABLED", "SEARCH_PROVIDER_GRANTS",
@@ -1717,6 +1744,9 @@ def overlay(service, item, changes):
             # An OpenPortfolio profile is complete: omitted values are removed, not inherited.
             env = {key: value for key, value in env.items() if not key.startswith("OPENPORTFOLIO_")}
     env.update({key: str(value) for key, value in changes.get("environment", {}).items()})
+    if service == "ck-mcp" and changes.get("environment", {}).get("MCP_OAUTH_GEMINI_CLIENT_ID") == "":
+        for key in GEMINI_CIMD_ENV_KEYS:
+            env.pop(key, None)
     for unit in ("OUTPUT_TOKENS", "TIMEOUT_MS"):
         default = int(env.get("WORKER_DEFAULT_" + unit, "0"))
         maximum = int(env.get("WORKER_MAX_" + unit, str(default)))

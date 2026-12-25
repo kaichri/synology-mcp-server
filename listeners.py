@@ -277,6 +277,48 @@ def required_scope(name):
 STEP_UP_BODY_BYTES = 1 << 20
 
 
+# Explicitly classified read-only local CK MCP tools for read-only OAuth clients
+# (such as Google Gemini). Unknown or newly registered local tools fail closed
+# until deliberately reviewed and classified here. OpenPortfolio read tools also
+# require the client's ck_owner digest to be explicitly allowlisted in
+# OPENPORTFOLIO_OPERATORS. Parqet mirrored tools remain governed solely by
+# CK MCP scopes (readOnlyHint: true -> mcp:read, everything else -> mcp:write).
+READ_ONLY_CLIENT_LOCAL_TOOLS = frozenset({
+    "current_time",
+    "web_search",
+    "web_deep_search",
+    "web_fetch",
+    "web_search_and_fetch",
+    "web_search_multi",
+    "youtube_metadata",
+    "youtube_transcript",
+    "youtube_comments",
+    "x_search",
+    "x_read_post",
+    "x_read_thread",
+    "x_search_user",
+    "openrouter_get",
+    "openclaw_status",
+    "openclaw_agents_list",
+    "openclaw_models_get",
+    "openclaw_cron_list",
+    "openclaw_cron_get",
+    "openclaw_cron_runs",
+    "openclaw_resources_list",
+    "openclaw_resource_get",
+    "openclaw_topics_get",
+    "worker_status",
+})
+
+
+def read_only_client_may_use(name, identity):
+    """Fail-closed local tool gate for read-only OAuth clients."""
+    if name in OPENPORTFOLIO_TOOLS:
+        from openportfolio_client import is_operator
+        return required_scope(name) == SCOPE_READ and bool(identity) and is_operator(identity)
+    return name in READ_ONLY_CLIENT_LOCAL_TOOLS
+
+
 def openclaw_may_use(name):
     """CK MCP's own tools that the OpenClaw client may see and call, on top of the scope check."""
     if name in OPENPORTFOLIO_TOOLS:
@@ -325,6 +367,9 @@ class ToolSecurityMetadata:
                 return tool_error(description, challenge)
             if identity and await oauth.parqet.handles(tool_name):
                 return await self.parqet_call(ctx, oauth, tool_name, scopes)
+            client_id = ctx.request.scope.get("mcp_oauth_client_id") if ctx.request is not None else None
+            if client_id is not None and oauth.is_read_only_client(client_id) and not read_only_client_may_use(tool_name, identity):
+                return tool_error("This tool is not permitted for read-only clients")
         from openclaw_models import actor
         marker = actor.set(identity)
         try:
@@ -335,7 +380,7 @@ class ToolSecurityMetadata:
             external = oauth is not None
             scopes = (ctx.request.scope.get("mcp_oauth_scopes") or set()) if ctx.request is not None else set()
             client_id = ctx.request.scope.get("mcp_oauth_client_id") if ctx.request is not None else None
-            read_only_client = bool(external and oauth.is_read_only_client(client_id))
+            read_only_client = bool(external and client_id is not None and oauth.is_read_only_client(client_id))
             tools = []
             mirrored = []
             if external and identity:
@@ -363,7 +408,7 @@ class ToolSecurityMetadata:
                     if tool.get("name") in ADMIN_WRITE_TOOLS and SCOPE_ADMIN_WRITE not in scopes:
                         continue
                     req_scope = required_scope(tool.get("name"))
-                    if read_only_client and req_scope != SCOPE_READ:
+                    if read_only_client and (req_scope != SCOPE_READ or not read_only_client_may_use(tool.get("name"), identity)):
                         continue
                     schemes = [{"type": "oauth2", "scopes": [req_scope]}]
                 else:

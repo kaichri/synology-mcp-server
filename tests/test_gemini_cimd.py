@@ -13,8 +13,17 @@ import jwt
 import pytest
 from starlette.testclient import TestClient
 
-from listeners import ADMIN_TOOLS, WRITE_TOOLS, create_apps
+from listeners import (
+    ADMIN_READ_TOOLS,
+    ADMIN_TOOLS,
+    OPENPORTFOLIO_TOOLS,
+    READ_ONLY_CLIENT_LOCAL_TOOLS,
+    WRITE_TOOLS,
+    create_apps,
+)
+from oauth_admin import revoke_client_grants
 from oauth_config import OAuthConfig, validate_gemini_cimd
+from oauth_store import digest
 from server import mcp
 
 BASE = "https://mcp.example.com"
@@ -415,15 +424,360 @@ def test_gemini_cimd_hides_write_tools_and_blocks_direct_calls(gemini_apps):
         assert result["isError"] is True, tool_name
         assert "scope is required" in result["content"][0]["text"], tool_name
 
-    # OpenPortfolio stays isolated via ck_owner
+    # OpenPortfolio tools are BOTH hidden from tools/list AND blocked on direct tools/call
+    assert not (names & OPENPORTFOLIO_TOOLS)
     op_resp = public.post(
         "/mcp",
         headers=headers,
         json={"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "openportfolio_overview", "arguments": {}}},
     )
-    op_payload = json.loads(rpc_response(op_resp)["result"]["content"][0]["text"])
-    assert op_payload["ok"] is False
-    assert op_payload["error"]["code"] in ("NOT_CONFIGURED", "FORBIDDEN")
+    op_result = rpc_response(op_resp)["result"]
+    assert op_result["isError"] is True
+    assert "not permitted for read-only clients" in op_result["content"][0]["text"]
+
+    # Unknown / unclassified local tools are blocked fail-closed
+    unk_resp = public.post(
+        "/mcp",
+        headers=headers,
+        json={"jsonrpc": "2.0", "id": 100, "method": "tools/call", "params": {"name": "unclassified_future_tool", "arguments": {}}},
+    )
+    unk_result = rpc_response(unk_resp)["result"]
+    assert unk_result["isError"] is True
+    assert "not permitted for read-only clients" in unk_result["content"][0]["text"]
+
+
+def test_all_registered_tools_are_explicitly_classified():
+    schemas = json.load(open("tests/tool_schemas.json", encoding="utf-8"))
+    registered = set(schemas.keys() if isinstance(schemas, dict) else [t["name"] for t in schemas]) | {"web_search_multi"}
+    classified = READ_ONLY_CLIENT_LOCAL_TOOLS | OPENPORTFOLIO_TOOLS | WRITE_TOOLS | ADMIN_READ_TOOLS
+    assert registered <= classified, f"Unclassified tools: {registered - classified}"
+    assert not (READ_ONLY_CLIENT_LOCAL_TOOLS & WRITE_TOOLS)
+    assert not (READ_ONLY_CLIENT_LOCAL_TOOLS & ADMIN_TOOLS)
+
+
+def test_gemini_parqet_mirrored_tools_enforce_read_only_hint(gemini_apps, monkeypatch):
+    _, public, oauth, _ = gemini_apps
+    fake_tools = [
+        {"name": "parqet_portfolio_summary", "description": "Read summary", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
+        {"name": "parqet_activity_create", "description": "Create activity", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": False}},
+        {"name": "parqet_unannotated_action", "description": "Unknown", "inputSchema": {"type": "object"}},
+    ]
+
+    async def fake_listed():
+        return fake_tools
+
+    async def fake_handles(name):
+        return name.startswith("parqet_")
+
+    async def fake_call(name, arguments, may_write):
+        tool = next((t for t in fake_tools if t["name"] == name), None)
+        if not (tool and isinstance(tool.get("annotations"), dict) and tool["annotations"].get("readOnlyHint") is True):
+            if not may_write:
+                return None
+        return {"content": [{"type": "text", "text": "ok"}], "isError": False}
+
+    monkeypatch.setattr(oauth.parqet, "listed", fake_listed)
+    monkeypatch.setattr(oauth.parqet, "handles", fake_handles)
+    monkeypatch.setattr(oauth.parqet, "call", fake_call)
+
+    code = authorize_code(public)
+    tok = public.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "client_id": GEMINI_CLIENT_ID,
+            "code": code,
+            "redirect_uri": GEMINI_REDIRECT,
+            "code_verifier": VERIFIER,
+            "resource": BASE + "/mcp",
+        },
+    ).json()
+    headers = initialize(public, tok["access_token"])
+
+    listed = rpc_response(
+        public.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    )["result"]["tools"]
+    names = {t["name"] for t in listed}
+    assert "parqet_portfolio_summary" in names
+    assert "parqet_activity_create" not in names
+    assert "parqet_unannotated_action" not in names
+
+    # Read-only Parqet tool succeeds
+    ok = rpc_response(public.post(
+        "/mcp", headers=headers,
+        json={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "parqet_portfolio_summary", "arguments": {}}},
+    ))["result"]
+    assert ok["isError"] is False
+
+    # Write, unannotated, and unknown Parqet tools are rejected with insufficient_scope
+    for idx, name in enumerate(("parqet_activity_create", "parqet_unannotated_action", "parqet_unknown_tool"), start=4):
+        denied = rpc_response(public.post(
+            "/mcp", headers=headers,
+            json={"jsonrpc": "2.0", "id": idx, "method": "tools/call", "params": {"name": name, "arguments": {}}},
+        ))["result"]
+        assert denied["isError"] is True, name
+        assert "mcp:write scope is required" in denied["content"][0]["text"], name
+
+
+# --- WP2 (M-02): Deactivation, client-specific revocation & reactivation ---
+
+def test_gemini_deactivation_invalidates_access_and_refresh_tokens_without_affecting_chatgpt(tmp_path, password_hash, gemini_cimd):
+    db_path = str(tmp_path / "oauth.sqlite3")
+    cfg_on = OAuthConfig(
+        BASE, "owner", password_hash, database=db_path,
+        gemini_client_id=GEMINI_CLIENT_ID, gemini_redirect_uri=GEMINI_REDIRECT,
+    )
+    _, ext_on, oauth_on = create_apps(mcp, cfg_on)
+    oauth_on.store.cache_client(CHATGPT_ID, CHATGPT_META)
+    with TestClient(ext_on, base_url=BASE) as public_on:
+        g_code = authorize_code(public_on)
+        g_tok = public_on.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+            "code": g_code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+        }).json()
+        cg_code = authorize_code(public_on, client_id=CHATGPT_ID, redirect_uri=CHATGPT_REDIRECT)
+        cg_tok = public_on.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": CHATGPT_ID,
+            "code": cg_code, "redirect_uri": CHATGPT_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+        }).json()
+    oauth_on.store.close()
+
+    # Deactivate Gemini (unset env vars) on the same SQLite database
+    cfg_off = OAuthConfig(BASE, "owner", password_hash, database=db_path)
+    _, ext_off, oauth_off = create_apps(mcp, cfg_off)
+    try:
+        with TestClient(ext_off, base_url=BASE) as public_off:
+            # Gemini access token is immediately rejected
+            assert public_off.post(
+                "/mcp",
+                headers={"Authorization": "Bearer " + g_tok["access_token"], "Accept": "application/json, text/event-stream"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
+            ).status_code == 401
+            # Gemini refresh token is immediately rejected
+            ref_denied = public_off.post("/oauth/token", data={
+                "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+                "refresh_token": g_tok["refresh_token"], "resource": BASE + "/mcp",
+            })
+            assert ref_denied.status_code in (400, 401)
+            assert ref_denied.json()["error"] == "invalid_client"
+            # ChatGPT access & refresh tokens remain valid
+            cg_headers = initialize(public_off, cg_tok["access_token"])
+            assert not rpc_response(public_off.post(
+                "/mcp", headers=cg_headers,
+                json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "current_time", "arguments": {}}},
+            ))["result"]["isError"]
+            assert public_off.post("/oauth/token", data={
+                "grant_type": "refresh_token", "client_id": CHATGPT_ID,
+                "refresh_token": cg_tok["refresh_token"], "resource": BASE + "/mcp",
+            }).status_code == 200
+    finally:
+        oauth_off.store.close()
+
+
+def test_revoke_client_permanently_revokes_only_gemini_and_survives_reactivation(tmp_path, password_hash, gemini_cimd):
+    db_path = str(tmp_path / "oauth.sqlite3")
+    cfg = OAuthConfig(
+        BASE, "owner", password_hash, database=db_path,
+        gemini_client_id=GEMINI_CLIENT_ID, gemini_redirect_uri=GEMINI_REDIRECT,
+    )
+    _, ext, oauth = create_apps(mcp, cfg)
+    oauth.store.cache_client(CHATGPT_ID, CHATGPT_META)
+    oauth.store.cache_client(CLAUDE_ID, CLAUDE_META)
+    with TestClient(ext, base_url=BASE) as public:
+        g_code = authorize_code(public)
+        g_tok = public.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+            "code": g_code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+        }).json()
+        cg_code = authorize_code(public, client_id=CHATGPT_ID, redirect_uri=CHATGPT_REDIRECT)
+        cg_tok = public.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": CHATGPT_ID,
+            "code": cg_code, "redirect_uri": CHATGPT_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+        }).json()
+        cl_code = authorize_code(public, client_id=CLAUDE_ID, redirect_uri=CLAUDE_REDIRECT)
+        cl_tok = public.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": CLAUDE_ID,
+            "code": cl_code, "redirect_uri": CLAUDE_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+        }).json()
+    oauth.store.close()
+
+    tokens_revoked, _, _ = revoke_client_grants(db_path, GEMINI_CLIENT_ID)
+    assert tokens_revoked == 1
+
+    # Re-enable Gemini on the same DB: revoked Gemini tokens stay permanently invalid
+    _, ext2, oauth2 = create_apps(mcp, cfg)
+    try:
+        with TestClient(ext2, base_url=BASE) as public2:
+            assert public2.get("/mcp", headers={"Authorization": "Bearer " + g_tok["access_token"]}).status_code == 401
+            assert public2.post("/oauth/token", data={
+                "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+                "refresh_token": g_tok["refresh_token"], "resource": BASE + "/mcp",
+            }).status_code == 400
+            # ChatGPT & Claude tokens remain completely valid
+            assert initialize(public2, cg_tok["access_token"])
+            assert initialize(public2, cl_tok["access_token"])
+    finally:
+        oauth2.store.close()
+
+
+# --- WP4 (L-01): State-length boundary tests ---
+
+def test_state_length_limits_preserved_for_chatgpt_claude_and_extended_for_gemini(gemini_apps):
+    _, public, _, _ = gemini_apps
+    for cid, redir in ((CHATGPT_ID, CHATGPT_REDIRECT), (CLAUDE_ID, CLAUDE_REDIRECT)):
+        assert public.get("/oauth/authorize", params=auth_params(client_id=cid, redirect_uri=redir, state="x" * 2048)).status_code == 200
+        too_long = public.get("/oauth/authorize", params=auth_params(client_id=cid, redirect_uri=redir, state="x" * 2049), follow_redirects=False)
+        assert too_long.status_code == 302
+        assert parse_qs(urlsplit(too_long.headers["location"]).query)["error"] == ["invalid_request"]
+
+    assert public.get("/oauth/authorize", params=auth_params(state="g" * 4096)).status_code == 200
+    g_too_long = public.get("/oauth/authorize", params=auth_params(state="g" * 4097), follow_redirects=False)
+    assert g_too_long.status_code == 302
+    assert parse_qs(urlsplit(g_too_long.headers["location"]).query)["error"] == ["invalid_request"]
+
+
+# --- WP5 (L-02): Refresh replay, code binding, scope escalation, SSRF/TLS/cache proofs ---
+
+def test_gemini_refresh_token_replay_revokes_entire_family_without_affecting_chatgpt(gemini_apps):
+    _, public, _, _ = gemini_apps
+    g_code = authorize_code(public)
+    tok1 = public.post("/oauth/token", data={
+        "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+        "code": g_code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+    }).json()
+    cg_code = authorize_code(public, client_id=CHATGPT_ID, redirect_uri=CHATGPT_REDIRECT)
+    cg_tok = public.post("/oauth/token", data={
+        "grant_type": "authorization_code", "client_id": CHATGPT_ID,
+        "code": cg_code, "redirect_uri": CHATGPT_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+    }).json()
+
+    tok2 = public.post("/oauth/token", data={
+        "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+        "refresh_token": tok1["refresh_token"], "resource": BASE + "/mcp",
+    }).json()
+    assert tok2["refresh_token"] != tok1["refresh_token"]
+
+    # Replay spent refresh token tok1 -> rejected AND revokes tok2 (entire family)
+    replay = public.post("/oauth/token", data={
+        "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+        "refresh_token": tok1["refresh_token"], "resource": BASE + "/mcp",
+    })
+    assert replay.status_code == 400
+    assert replay.json()["error"] == "invalid_grant"
+    assert public.get("/mcp", headers={"Authorization": "Bearer " + tok2["access_token"]}).status_code == 401
+    assert public.post("/oauth/token", data={
+        "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+        "refresh_token": tok2["refresh_token"], "resource": BASE + "/mcp",
+    }).status_code == 400
+    # ChatGPT token remains unaffected
+    assert initialize(public, cg_tok["access_token"])
+
+
+def test_gemini_code_binding_replay_and_scope_escalation_blocked(gemini_apps):
+    _, public, _, _ = gemini_apps
+    code = authorize_code(public)
+
+    # Wrong redirect_uri (including Google sandbox URI) -> rejected
+    for bad_redir in (GEMINI_SANDBOX_REDIRECT, GEMINI_TEST_REDIRECT, GEMINI_ALT_PATH_REDIRECT):
+        assert public.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+            "code": code, "redirect_uri": bad_redir, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+        }).status_code == 400
+
+    # Wrong PKCE verifier -> rejected
+    assert public.post("/oauth/token", data={
+        "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+        "code": code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": "z" * 64, "resource": BASE + "/mcp",
+    }).status_code == 400
+
+    # Wrong resource -> rejected
+    assert public.post("/oauth/token", data={
+        "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+        "code": code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": VERIFIER, "resource": "https://other.example/mcp",
+    }).status_code == 400
+
+    # Cross-client code exchange -> rejected
+    assert public.post("/oauth/token", data={
+        "grant_type": "authorization_code", "client_id": CHATGPT_ID,
+        "code": code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+    }).status_code == 400
+
+    # Valid exchange succeeds, then code replay revokes the issued token family
+    tok = public.post("/oauth/token", data={
+        "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+        "code": code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+    }).json()
+    assert "access_token" in tok
+
+    # Scope escalation on refresh -> rejected
+    for esc_scope in ("mcp:read mcp:write", "mcp:write", "mcp:read mcp:admin:read"):
+        esc = public.post("/oauth/token", data={
+            "grant_type": "refresh_token", "client_id": GEMINI_CLIENT_ID,
+            "refresh_token": tok["refresh_token"], "scope": esc_scope, "resource": BASE + "/mcp",
+        })
+        assert esc.status_code == 400, esc_scope
+        assert esc.json()["error"] == "invalid_scope", esc_scope
+
+    # Authorization code replay revokes the issued family
+    assert public.post("/oauth/token", data={
+        "grant_type": "authorization_code", "client_id": GEMINI_CLIENT_ID,
+        "code": code, "redirect_uri": GEMINI_REDIRECT, "code_verifier": VERIFIER, "resource": BASE + "/mcp",
+    }).status_code == 400
+    assert public.get("/mcp", headers={"Authorization": "Bearer " + tok["access_token"]}).status_code == 401
+
+
+def test_gemini_cimd_transport_hardening_url_normalization_and_cache_fallback(tmp_path, password_hash, monkeypatch):
+    # URL normalization edge cases fail closed
+    for bad_id in (
+        GEMINI_CLIENT_ID.upper(),
+        GEMINI_CLIENT_ID.replace("https://accountlinking.google.com", "https://accountlinking.google.com:443"),
+        GEMINI_CLIENT_ID + "/",
+        GEMINI_CLIENT_ID + "/../" + TEST_PROVIDER_ID,
+        GEMINI_CLIENT_ID.replace("/", "%2f"),
+        " " + GEMINI_CLIENT_ID,
+    ):
+        with pytest.raises(ValueError):
+            validate_gemini_cimd(bad_id, GEMINI_REDIRECT)
+
+    cfg = OAuthConfig(
+        BASE, "owner", password_hash, database=str(tmp_path / "oauth.sqlite3"),
+        gemini_client_id=GEMINI_CLIENT_ID, gemini_redirect_uri=GEMINI_REDIRECT,
+    )
+    _, _, oauth = create_apps(mcp, cfg)
+    try:
+        captured_kwargs = {}
+        real_client = httpx.Client
+
+        def spy_client(**kwargs):
+            captured_kwargs.update(kwargs)
+            return real_client(
+                transport=httpx.MockTransport(lambda req: httpx.Response(200, json=GEMINI_META)),
+                **kwargs,
+            )
+
+        monkeypatch.setattr("oauth_server.httpx.Client", spy_client)
+        assert oauth.query_client(GEMINI_CLIENT_ID) is not None
+        assert captured_kwargs["timeout"] == 5
+        assert captured_kwargs["follow_redirects"] is False
+        assert captured_kwargs["trust_env"] is False
+        assert captured_kwargs.get("verify", True) is not False
+
+        # Stale cache fallback (< 86400s) on 503 and ReadTimeout, fail-closed on 404
+        now = int(time.time())
+        oauth.store.execute("INSERT OR REPLACE INTO clients VALUES (?, ?, ?)", (GEMINI_CLIENT_ID, json.dumps(GEMINI_META), now - 7200))
+        monkeypatch.setattr("oauth_server.httpx.Client", lambda **kwargs: real_client(transport=httpx.MockTransport(lambda req: httpx.Response(503)), **kwargs))
+        assert oauth.query_client(GEMINI_CLIENT_ID) is not None
+        monkeypatch.setattr("oauth_server.httpx.Client", lambda **kwargs: real_client(transport=httpx.MockTransport(lambda req: (_ for _ in ()).throw(httpx.ReadTimeout("timeout"))), **kwargs))
+        assert oauth.query_client(GEMINI_CLIENT_ID) is not None
+        monkeypatch.setattr("oauth_server.httpx.Client", lambda **kwargs: real_client(transport=httpx.MockTransport(lambda req: httpx.Response(404)), **kwargs))
+        assert oauth.query_client(GEMINI_CLIENT_ID) is None
+
+        # Expired cache (> 86400s) fails closed on transient errors
+        oauth.store.execute("INSERT OR REPLACE INTO clients VALUES (?, ?, ?)", (GEMINI_CLIENT_ID, json.dumps(GEMINI_META), now - 90000))
+        monkeypatch.setattr("oauth_server.httpx.Client", lambda **kwargs: real_client(transport=httpx.MockTransport(lambda req: httpx.Response(503)), **kwargs))
+        assert oauth.query_client(GEMINI_CLIENT_ID) is None
+    finally:
+        oauth.store.close()
 
 
 def test_token_isolation_and_chatgpt_claude_regression(gemini_apps):

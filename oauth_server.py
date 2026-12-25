@@ -202,7 +202,8 @@ class CodeGrant(AuthorizationCodeGrant):
     def validate_authorization_request(self):
         redirect = super().validate_authorization_request()
         data = self.request.payload.data
-        if not data.get("state") or len(data["state"]) > 4096:
+        max_state = 4096 if self.server.is_gemini_client(data.get("client_id")) else 2048
+        if not data.get("state") or len(data["state"]) > max_state:
             raise InvalidRequestError("state is required", redirect_uri=redirect)
         self.server.validate_resource(data, redirect)
         return redirect
@@ -305,6 +306,13 @@ class OAuthService(AuthorizationServer):
             self.config.gemini_enabled
             and isinstance(client_id, str)
             and secrets.compare_digest(client_id, self.config.gemini_client_id)
+        )
+
+    def is_allowed_client_id(self, client_id):
+        return isinstance(client_id, str) and (
+            client_id == CLAUDE_CLIENT_ID
+            or bool(CHATGPT_CLIENT_ID.fullmatch(client_id))
+            or self.is_gemini_client(client_id)
         )
 
     def is_read_only_client(self, client_id):
@@ -438,6 +446,8 @@ class OAuthService(AuthorizationServer):
         claims = jwt.decode(token, self.store.public_key, algorithms=["RS256"],
                             audience=self.config.resource, issuer=self.config.public_base_url,
                             options={"require": ["iss", "aud", "exp", "iat", "sub", "jti", "scope", "client_id"]})
+        if not self.is_allowed_client_id(claims["client_id"]):
+            raise jwt.InvalidTokenError("Client is not enabled")
         row = self.store.one("SELECT * FROM tokens WHERE jti=?", (claims["jti"],))
         if (not row or row["revoked"] or row["username"] != self.config.username
                 or claims["sub"] != row["username"] or claims["client_id"] != row["client"]
