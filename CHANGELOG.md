@@ -5,7 +5,11 @@ Keep a Changelog and the project uses semantic versioning for public releases.
 
 ## [Unreleased]
 
-Prepared as v0.10.0, see the [release notes](docs/releases/v0.10.0.md).
+## [0.10.0] - 2026-12-25
+
+**v0.10.0 – OpenPortfolio Sync Trigger**
+
+See the [v0.10.0 release notes](docs/releases/v0.10.0.md). No Docker images are published.
 
 ### Added
 

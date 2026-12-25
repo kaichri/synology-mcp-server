@@ -92,6 +92,14 @@ Status: released on 2026-12-24. See the [v0.9.0 release notes](docs/releases/v0.
 - [ ] Separately approved helper update, deployment, Parqet sign-in and acceptance.
 - [ ] Known external limitation: a successful deletion with `parqet_delete_activities` is not proven.
 
+## v0.10.0 — OpenPortfolio Sync Trigger
+
+Status: released on 2026-12-25. See the [v0.10.0 release notes](docs/releases/v0.10.0.md).
+
+- [x] `openportfolio_sync` starts OpenPortfolio's own Parqet sync; no sync logic, schedule or status tool in CK MCP.
+- [x] `nas-admin` gives the scope `parqet:sync` to `ck-mcp-write` only.
+- [ ] Separately approved helper update, key rotation, deployment and acceptance.
+
 ## Later
 
 ### Specialized Research
