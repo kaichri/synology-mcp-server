@@ -111,6 +111,11 @@ After an approved NAS deployment, execute the following live acceptance sequence
    - **Never perform persisting test modifications (`dry_run=false`, test cron jobs, or other mutating writes) without separate explicit operator approval.**
 4. **Deactivation, rollback, and revocation:** Reset `MCP_OAUTH_GEMINI_ALLOW_WRITE=false` (confirm immediate rejection of the Gemini write token) and/or run `oauth_admin.py revoke-client --client-id "<GEMINI_CLIENT_ID>"`; verify ChatGPT and Claude continue working without re-login. Note that a plain container image rollback to `v0.11.0` does **not** revoke already-issued Gemini write grants in `/data/oauth.sqlite3`.
 
+### Live Acceptance Result (`v0.11.1`, 2026-12-25)
+
+- **Overall:** **GO** — Gemini Read/Write **GO** (Chrome & Firefox, 64 tools, explicit OAuth write consent + Google tool consent, non-persisting `openclaw_resource_update` `dry_run=true` on `market-monitor.config` PASS), Claude full regression **PASS** (64 tools, no re-login), ChatGPT read regression **PASS** (no re-login; write not re-tested post-`v0.11.1`). No persisting write tests were performed.
+- **Operational note:** When upgrading an existing read-only Gemini connector to `mcp:write`, **full connector re-registration** in `gemini.google.com` is required (disconnect/reconnect alone keeps the cached read-only scope). The jump from 59 to 64 visible tools reflects the 5 mirrored write-capable Parqet tools that `listeners.py` exposes only once `mcp:write` is present in the access token. See [v0.11.1 release notes](releases/v0.11.1.md) for full details.
+
 ## Maintenance Notes
 
 - **SQLite URI path encoding (L-03):** Opening SQLite paths via `file:` URIs without proper URI path encoding is a cross-platform issue (affecting paths with special characters across operating systems). It is tracked as a separate maintenance item with no unrelated changes in this release.
