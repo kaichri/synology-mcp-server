@@ -5,6 +5,33 @@ Keep a Changelog and the project uses semantic versioning for public releases.
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-25
+
+**v0.11.1 – Gemini Write Scope Discovery & Chromium OAuth Callback Compatibility**
+
+See the [v0.11.1 release notes](docs/releases/v0.11.1.md). No Docker images are published.
+
+### Fixed
+
+- **OAuth 401 scope discovery for Gemini write opt-in (`listeners.py`):** When both Gemini CIMD is enabled and
+  `MCP_OAUTH_GEMINI_ALLOW_WRITE=true`, unauthenticated HTTP `401` responses on `/mcp` omit `scope="mcp:read"` (keeping
+  `resource_metadata`) so clients without interactive HTTP `403` step-up (such as Google Gemini Web) fall back to
+  `scopes_supported` (`["mcp:read", "mcp:write"]`) per MCP 2025-11-25. Whenever Gemini is disabled or
+  `MCP_OAUTH_GEMINI_ALLOW_WRITE=false`, HTTP `401` retains `scope="mcp:read"` unchanged. All HTTP `403 insufficient_scope`
+  challenges, explicit write consent warnings, token isolation, and admin-scope exclusions remain unchanged.
+- **Chromium `form-action` multi-hop callback compatibility (`oauth_server.py`):** `POST /oauth/authorize` delivers
+  previously validated OAuth callback URLs as an HTTP `200` HTML page with `Refresh: 0;url=<callback>` and strict
+  `Content-Security-Policy: ... form-action 'self'` (matching `parqet_signin.py`), fixing silent callback blocks in
+  Chrome and Edge on multi-hop redirects (`oauth-redirect.googleusercontent.com` → `gemini.google.com`) without
+  weakening CSP.
+
+### Changed
+
+- Visible OAuth consent and redirect pages display `CK MCP` / `CK MCP Anmeldung`, while the technical MCP
+  `serverInfo.name` remains `"Synology MCP"` to preserve existing connector identities.
+- Updated live acceptance documentation in `docs/gemini-cimd-oauth.md` for both authorization paths and controlled
+  non-persisting `openclaw_resource_update` (`dry_run=true`) verification.
+
 ## [0.11.0] - 2026-12-25
 
 **v0.11.0 – Google Gemini CIMD OAuth Connector**
