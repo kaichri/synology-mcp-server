@@ -41,7 +41,7 @@ ARCHIVED_RECIPES = {
 INSTALLED_ARTIFACTS = {
     "control.py": "9936c632435067595b052782a1d5c65abf727ca42071eff4bc8b01f6b90290f5",
     "operations.py": "c91f0a44e81ab204fb8e69833725de6830de9987fd8a49c88a3c5f73f72c001c",
-    "resources.py": "1383c7598124558ba9b06e09175559af321a6c70cfc155b3f3163e101a3e2a1",
+    "resources.py": "1383c7598124558ba9b06e09175559af5321a6c70cfc155b3f3163e101a3e2a1",
     "backup.py": LAUNCHERS["backup.py"],
     "release.py": LAUNCHERS["release.py"],
     "ck-mcp.Dockerfile": "ca112d199cdff4a6821a2cf3f4d1468fb136b17d05c2e30a7cdd3f130195ca04",
